@@ -221,8 +221,12 @@ impl Ollama {
 
     /// The `think` value a request will carry: an explicit override, the
     /// user's setting, then the model recipe's default.
-    fn effective_think(&self, over: Option<bool>) -> Option<bool> {
-        over.or(self.think).or(self.recipe.think)
+    fn effective_think(&self, over: Option<bool>, boost: bool) -> Option<bool> {
+        // Adaptive: a model that defaults to not thinking thinks while the
+        // agent is recovering from a failed check. An explicit setting wins.
+        let boosted =
+            (boost && self.thinking_capable && self.recipe.think == Some(false)).then_some(true);
+        over.or(self.think).or(boosted).or(self.recipe.think)
     }
 
     pub fn build_body(&self, req: &ModelRequest, num_ctx: u64) -> Value {
@@ -306,7 +310,7 @@ impl Ollama {
                     .collect(),
             );
         }
-        let think = self.effective_think(think);
+        let think = self.effective_think(think, req.think_boost);
         if let Some(t) = think {
             body["think"] = json!(t);
         }
@@ -330,7 +334,7 @@ impl Ollama {
         req: &ModelRequest,
         on_delta: DeltaSink<'_>,
     ) -> Result<AssistantTurn, ProviderError> {
-        let think = self.effective_think(None);
+        let think = self.effective_think(None, req.think_boost);
         let turn = self.send_inner(req, on_delta, None).await?;
         // A reply spent entirely on thinking: no text, no tool call. Retry
         // once without thinking instead of handing the loop an empty turn.

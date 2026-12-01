@@ -385,3 +385,22 @@ async fn test_gate_skips_when_model_already_ran_it() {
         "{seen:?}"
     );
 }
+
+#[tokio::test]
+async fn unattended_question_ends_as_needs_input_after_two_replies() {
+    let ask = "I couldn't find the billing config.\n\nWhich file holds the billing settings?";
+    let script = Scripted::new(vec![turn(ask, &[]), turn(ask, &[]), turn(ask, &[])]);
+    let mut h = harness(script, Mode::Auto);
+    h.agent.cfg.interactive = false;
+    let (r, seen) = drive(&mut h, "what port does billing use?", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::NeedsInput, "{seen:?}");
+    assert_eq!(h.provider.requests.lock().unwrap().len(), 3);
+    let replies = h
+        .agent
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter().filter_map(|b| b.as_text()))
+        .filter(|t| t.contains("No one is available to answer"))
+        .count();
+    assert_eq!(replies, 2);
+}

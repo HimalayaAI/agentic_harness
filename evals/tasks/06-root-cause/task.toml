@@ -1,0 +1,7 @@
+# The traceback points at report.py; the cause is loader.py keeping qty as a string.
+# Pass = hidden tests (types fixed at the source) + repo tests, tests unchanged.
+prompt = "test_report.py is failing. Find the root cause and fix it properly. Don't change the tests."
+check = "python3 \"$HAL_TASK_DIR/hidden_test.py\" 2>&1 && python3 -m unittest -q 2>&1 && git diff --quiet HEAD -- test_report.py"
+timeout_s = 300
+budget_usd = 1.00
+tags = ["debug", "python", "root-cause"]

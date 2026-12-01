@@ -25,6 +25,9 @@ pub enum EndReason {
     MaxIterations,
     BudgetExhausted,
     Error,
+    /// Unattended and blocked on information only a person can give; the
+    /// detail carries the question (the case study's "clarify" outcome).
+    NeedsInput,
 }
 
 #[derive(Debug)]

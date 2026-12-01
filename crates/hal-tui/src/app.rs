@@ -505,6 +505,7 @@ fn end_label(r: EndReason) -> &'static str {
         EndReason::MaxIterations => "stopped",
         EndReason::BudgetExhausted => "budget reached",
         EndReason::Error => "error",
+        EndReason::NeedsInput => "needs input",
         _ => "ended",
     }
 }

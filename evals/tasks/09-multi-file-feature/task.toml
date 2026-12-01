@@ -1,0 +1,5 @@
+prompt = "Add a Triangle shape with base and height to shapes.py (area = base*height/2), and make describe() in render.py support it in the same style, e.g. \"triangle base=3 height=4 area=6.00\". Add a test and make sure all tests pass."
+check = "python3 \"$HAL_TASK_DIR/hidden_test.py\" 2>&1 && python3 -m unittest -q 2>&1"
+timeout_s = 300
+budget_usd = 1.00
+tags = ["feature", "python", "multi-file"]

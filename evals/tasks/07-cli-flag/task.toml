@@ -1,0 +1,5 @@
+prompt = "Add a --done flag to the `list` command in todo.py that shows only completed items. Existing behaviour must not change. Add a test for it and run it."
+check = "python3 \"$HAL_TASK_DIR/hidden_test.py\" 2>&1"
+timeout_s = 300
+budget_usd = 1.00
+tags = ["feature", "python", "cli"]

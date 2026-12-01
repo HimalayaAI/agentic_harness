@@ -197,10 +197,17 @@ pub async fn run(mut agent: Agent, prompt: &str, args: &RunArgs) -> Result<i32> 
     if let (Some(id), false) = (agent.session_id(), args.json) {
         eprintln!("session {id} · resume with: hal --resume");
     }
+    if o.reason == EndReason::NeedsInput && !args.json {
+        eprintln!(
+            "needs input: {}\nanswer with: hal --resume -p \"<your answer>\"",
+            o.detail.as_deref().unwrap_or("")
+        );
+    }
     Ok(match o.reason {
         EndReason::Done => 0,
         EndReason::Interrupted => 130,
         EndReason::Error => 1,
+        EndReason::NeedsInput => 3,
         _ => 2,
     })
 }

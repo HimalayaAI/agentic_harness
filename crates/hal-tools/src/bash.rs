@@ -142,6 +142,11 @@ impl Tool for Bash {
                 ));
             }
         }
+        if code == 127
+            && let Some(hint) = missing_command_hint(&stderr)
+        {
+            body.push_str(&hint);
+        }
         // Failures first: put stderr before stdout when the command failed.
         let (first, second, fl, sl) = if code != 0 {
             (&stderr, &stdout, "stderr", "stdout")
@@ -161,6 +166,47 @@ impl Tool for Bash {
             is_error: code != 0 || timed_out,
         }
     }
+}
+
+/// `bash: line 1: pytest: command not found` → what to run instead.
+fn missing_command_hint(stderr: &str) -> Option<String> {
+    let name = stderr
+        .lines()
+        .find(|l| l.ends_with("command not found"))?
+        .trim_end_matches(": command not found")
+        .rsplit(": ")
+        .next()?
+        .trim()
+        .to_string();
+    let has = |c: &str| {
+        std::process::Command::new("sh")
+            .args(["-c", &format!("command -v {c} >/dev/null 2>&1")])
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let py_mod = |m: &str| {
+        std::process::Command::new("python3")
+            .args(["-c", &format!("import {m}")])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let alt = match name.as_str() {
+        "pytest" | "py.test" if py_mod("pytest") => Some("python3 -m pytest".to_string()),
+        "pytest" | "py.test" => Some(
+            "python3 -m unittest (pytest is not installed; unittest discovers test_*.py)"
+                .to_string(),
+        ),
+        "python" if has("python3") => Some("python3".into()),
+        "pip" | "pip3" if has("python3") => Some("python3 -m pip".into()),
+        _ => None,
+    };
+    Some(match alt {
+        Some(a) => format!("NOT_INSTALLED: `{name}` is not available here.\nhint: use {a}\n"),
+        None => format!(
+            "NOT_INSTALLED: `{name}` is not available here.\nhint: use a tool that exists (check with `command -v`); \
+             installing packages usually needs network access, which the sandbox doesn't have.\n"
+        ),
+    })
 }
 
 fn first_line(s: &str) -> String {
@@ -197,5 +243,17 @@ mod tests {
             .run(json!({"command":"sleep 5","timeout_ms":1000}), &ctx)
             .await;
         assert!(r.is_error && r.text.contains("TIMEOUT"), "{}", r.text);
+    }
+
+    #[test]
+    fn missing_commands_get_alternatives() {
+        let h = missing_command_hint("bash: line 1: pytest: command not found\n").unwrap();
+        assert!(
+            h.starts_with("NOT_INSTALLED: `pytest`") && h.contains("python3 -m"),
+            "{h}"
+        );
+        let h = missing_command_hint("bash: line 1: frobnicate: command not found").unwrap();
+        assert!(h.contains("command -v"), "{h}");
+        assert!(missing_command_hint("Traceback ...").is_none());
     }
 }

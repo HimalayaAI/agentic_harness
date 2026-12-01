@@ -58,6 +58,9 @@ pub struct ModelRequest {
     /// prompt passes `trigger_tokens`. Compaction blocks come back in the
     /// response and must be replayed verbatim.
     pub compaction: Option<Compaction>,
+    /// Local models that think only on demand: think on this request (the
+    /// agent sets it while the last check after a change is failing).
+    pub think_boost: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +85,7 @@ impl ModelRequest {
             eager_tool_input: true,
             betas: vec![],
             compaction: None,
+            think_boost: false,
         }
     }
 }

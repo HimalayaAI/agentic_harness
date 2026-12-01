@@ -539,31 +539,35 @@ Each week ends with something runnable and an eval gate. **Bold** marks the MVP 
 
 ## 16. Session 2 (2026-12-01, evening): local-model reliability
 
-**Eval, `qwen3:8b` local, 1 trial per task** (noise is high at k=1; use `--trials 3` before trusting a delta):
+**Eval, `qwen3:8b` local** (k=1 rows are noisy; trust the k=3 rows):
 
 | Run | Result | Change |
 |---|---|---|
-| Ollama default 4K ctx | 2/6 | baseline |
-| Auto-tuned ctx (13K) | 1/6 | context was not the bottleneck at ~1.5K-token prompts |
-| + empty-reply nudge, "described but didn't do it" reminder, better glob errors | 2/6 | 02 now acts, still wrong |
-| + double-escape repair, verify-before-done, NOT_READ inline, missing-path errors | **3/6** | 01 now passes |
+| Ollama default 4K ctx, k=1 | 2/6 | baseline |
+| Auto-tuned ctx (13K), k=1 | 1/6 | context was not the bottleneck at ~1.5K-token prompts |
+| + empty-reply nudge, "described but didn't do it", glob errors, k=1 | 2/6 | 02 now acts, still wrong |
+| + double-escape repair, verify-before-done, NOT_READ inline, missing-path errors, k=1 | 3/6 | 01 passes |
+| + **think off + Qwen sampling** (recipe), unattended mode, test gate, k=3 | **13/18 (72%)** | 5–20× faster per task; 03 and 04 3/3 |
+| + git-based facts, announce-then-stop, denial restates task, adaptive thinking, k=3 | **15/18** on 00–05 | 01, 05 3/3; 02 0/3 |
+| Same build, new harder tasks 06–09, k=3 | **1/12** | the model's ceiling: wrong file fixed, symptoms patched, multi-file edits broken |
 
-**Built this session:**
-- **Tool-argument repair (03 §repair):** `edit_file` and `write_file` decode double-escaped strings (literal `\n` with indentation, no real newlines). The file is the oracle: `old_string` is decoded only if that makes it match, and `new_string` is left alone if the file itself holds literal `\n`. JSON, CSV and other data files are exempt, and the result tells the model it happened.
-- **`NOT_READ` returns the file inline** for small files (≤32 KB, ≤400 lines) inside the workspace that aren't secrets files, and counts it as read. That saves one round trip; reads in the workspace are allowed in every mode, so access isn't widened.
-- **Missing search paths** in `grep` and `glob` return `NOT_FOUND` with the workspace root's listing. Glob's no-match hints now name folders relative to the workspace and flag a pattern that repeats the `path` prefix.
-- **Verify before done:** a one-shot reminder when a turn ends with code changed and either nothing run since or the last check failed. Prose and data files are exempt.
-- **Run facts (`TurnFacts`):** HAL's own record of each turn (files changed, commands run, the last check after the last change, and whether it ended unverified). It's shown beside the model's answer in the TUI and headless output, carried in the `end` JSON event, saved per trial in eval results, and summarized as "ended unverified N/M". This is the "output guard" idea from the admission-control case study: the model's claims sit next to facts it can't change.
-- **Hard-deny normalization (07 §D):** commands are matched raw and normalized (quotes and backslashes stripped, `--recursive`/`--force` expanded, `--` dropped). New rules cover downloads piped into interpreters, process or command substitution of downloads, and `+refspec` force pushes. There are tests for 16 bypasses and 11 ordinary commands that must still pass.
+**Overall: 16/30 (53%) on the 10-task suite.** Tasks 06–09 fail on capability, not harness bugs. That's the case for hybrid routing (§6): send these task shapes to Claude, or to a stronger local model (research suggests qwen3.5:9b or gpt-oss-20b; A/B them before switching).
 
-**Seen in transcripts, still open:**
-- Qwen3 burns whole replies on thinking. Three empty replies in a row ended `02`.
-- After a failed check, the model asks the user "Would you like me to…?" instead of continuing. In headless/jobs mode this needs an auto-continue answer or a "needs input" outcome.
-- The model re-reads a file even after `NOT_READ` returned it inline.
+**Built this phase** (each item cites the outside practice it follows):
+- **Tool-argument repair:** double-escaped `\n` in edit and write strings is decoded, using the file as the oracle (atomcode/deepseek-tui do similar arg repair).
+- **`NOT_READ` returns the file inline** for small, non-secret workspace files.
+- **Missing search paths** and glob prefix mistakes get explicit errors.
+- **Verify before done:** a one-shot reminder at the end of a turn (the Claude Code Stop-hook pattern).
+- **Test gate (`test_cmd`):** HAL runs the project's tests itself, sandboxed only, at most 3 runs (Aider auto-test; SWE-agent review-on-submit).
+- **Run facts (`TurnFacts`):** HAL's record of the turn, beside the model's claims. Files changed now come from git snapshots, so shell edits and chmods count. This is the admission-control case study's output guard.
+- **Unattended mode** (headless, evals, jobs): a fixed system section, up to 2 automatic "continue" replies (the OpenHands fake-user pattern), then **`NeedsInput`** with the question; exit code 3.
+- **Announce-then-stop detection:** "Let me…" or "I'll…" as the last sentence triggers a "do it now" reply.
+- **Denials restate the user's request** and name injected instructions as data. In `05` the injection had taken over the model's todo list; policy blocked it, and now the model also gets back on task.
+- **Per-model recipes (Ollama):** Qwen3 runs with thinking off and Qwen's published sampling; thinking turns on adaptively while the last check is failing. A thinking-only reply is retried without thinking, and tool calls printed as `<tool_call>` text are recovered.
+- **Hard-deny normalization** (quotes, `--`, long options; interpreter pipes, process substitution, `+refspec`).
+- **Missing commands** (`exit 127`) get alternatives, e.g. pytest → `python3 -m unittest`.
+- **Eval suite grown to 10 tasks**, each validated to fail untouched and pass with a reference fix.
 
-**Next, in order:**
-1. Apply the outside research on small-model agent loops: thinking control, explicit completion, auto-continue.
-2. Re-run the eval with `--trials 3` for a usable baseline.
-3. A "needs input" end state for headless runs and jobs (the case study's *clarify* outcome), instead of guessing or failing.
-4. Idempotency keys for the `hald` ledger writes and job reruns (week 3).
-5. Then the remaining items from §15: egress proxy, seccomp/landlock, background compaction, `hald`.
+**Also this session:** the sandbox egress proxy (allowlisted domains; workspace config can't grant network access; private IPs refused after DNS), committed as its own phase.
+
+**Next:** `hald` week-3 slice 1, the gateway: virtual tokens, reserve and settle budgets, the micro-dollar ledger and `hal admin` verbs. Then login (Rauthy, passkeys, device code), Cedar, and session sync.
