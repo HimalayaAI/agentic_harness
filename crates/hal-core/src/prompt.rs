@@ -16,6 +16,7 @@ pub const CORE_PROMPT: &str = r#"You are HAL, the agentic harness of Himalaya AI
 - Understand before acting: read the relevant code and run read-only commands before editing. Search with grep/glob rather than guessing paths.
 - For tasks with 3 or more steps, write a todo list first with todo_write, keep one item in_progress, and update it as you go.
 - Make the smallest change that fully solves the task. Match the project's existing style, libraries and conventions.
+- Do the work with the tools. Never describe a code change you haven't made, and never leave placeholders or "rest unchanged" comments in code.
 - Verify your work: run the relevant build, tests or linters yourself. Never claim something works without running it; if you could not verify, say so plainly.
 - If you are blocked or something fails twice the same way, stop and change approach, or ask the user. Do not loop.
 - When independent tool calls are needed (several reads or searches), make them in parallel in one response. Only batch calls that don't depend on each other.
@@ -39,6 +40,11 @@ and what changed; commands run that worked or failed, with key error messages; o
 list; the user's stated preferences and any approvals or refusals they gave. Drop: verbose tool output already \
 acted on, and exploration that led nowhere (one line each). Do not call tools.";
 
+/// Added when no human is attached (headless, evals, jobs). Fixed for the
+/// session, so it never changes the cached prefix.
+pub const UNATTENDED_PROMPT: &str = "# Running unattended
+Nobody is watching this session and no one will answer questions. Do not ask for confirmation or permission, and do not offer options to choose from: decide, act with the tools, and keep going until the task is complete and verified. If something truly can't be done (information or access is missing), end with a final answer that says exactly what is missing. Never guess or invent values.";
+
 pub const PROJECT_FILES: [&str; 3] = ["HAL.md", "AGENTS.md", "CLAUDE.md"];
 
 pub fn load_project_context(workspace: &Path) -> Option<(String, String)> {
@@ -49,11 +55,17 @@ pub fn load_project_context(workspace: &Path) -> Option<(String, String)> {
     })
 }
 
-pub fn system_blocks(workspace: &Path, for_anthropic: bool) -> Vec<SystemBlock> {
+pub fn system_blocks(workspace: &Path, for_anthropic: bool, interactive: bool) -> Vec<SystemBlock> {
     let mut blocks = vec![SystemBlock {
         text: CORE_PROMPT.into(),
         cache: None,
     }];
+    if !interactive {
+        blocks.push(SystemBlock {
+            text: UNATTENDED_PROMPT.into(),
+            cache: None,
+        });
+    }
     if let Some((name, text)) = load_project_context(workspace) {
         blocks.push(SystemBlock {
             text: format!("# Project instructions ({name})\nThese come from the project and apply to all work here.\n\n{text}"),

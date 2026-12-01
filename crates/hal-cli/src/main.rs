@@ -333,6 +333,8 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
         .or_else(|| cfg.anthropic.effort.clone())
         .or(acfg.effort);
     acfg.budget_usd = args.budget.or(cfg.budget_usd);
+    // Headless runs (-p, evals, jobs) have nobody to answer questions.
+    acfg.interactive = !headless;
 
     let (log, messages) = if !with_log {
         (None, vec![])

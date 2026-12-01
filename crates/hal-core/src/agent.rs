@@ -40,6 +40,8 @@ pub struct AgentConfig {
     /// keep the working set at or under ~100K for quality and cost.
     pub compact_trigger_tokens: Option<u64>,
     pub retry: RetryPolicy,
+    /// A human can answer questions. False for headless runs, evals and jobs.
+    pub interactive: bool,
 }
 
 impl AgentConfig {
@@ -54,6 +56,7 @@ impl AgentConfig {
             compact_warn_tokens: 70_000,
             compact_trigger_tokens: Some(100_000),
             retry: RetryPolicy::default(),
+            interactive: true,
         }
     }
 }
@@ -89,8 +92,11 @@ impl Agent {
         log: Option<SessionLog>,
         messages: Vec<Message>,
     ) -> Self {
-        let system =
-            prompt::system_blocks(&ctx.workspace, provider.kind() == ProviderKind::Anthropic);
+        let system = prompt::system_blocks(
+            &ctx.workspace,
+            provider.kind() == ProviderKind::Anthropic,
+            cfg.interactive,
+        );
         Self {
             provider,
             tools,
@@ -213,6 +219,7 @@ impl Agent {
         let mut last_fit_trim = 0usize;
         let mut empty_nudges = 0u32;
         let mut done_nudged = false;
+        let mut unattended_replies = 0u32;
         let mut changed_something = false;
         self.turn = TurnTracker::default();
 
@@ -386,6 +393,22 @@ impl Agent {
                     self.push_user(vec![Block::text(format!(
                         "<system-reminder>{msg}</system-reminder>"
                     ))]);
+                    continue;
+                }
+                // Unattended: the model stopped to ask a question nobody will
+                // answer (OpenHands' eval harness does the same). Twice at most.
+                if !self.cfg.interactive
+                    && turn.stop_reason == StopReason::EndTurn
+                    && unattended_replies < 2
+                    && asks_user(&text_of_last_assistant(&self.messages))
+                {
+                    unattended_replies += 1;
+                    self.push_user(vec![Block::text(
+                        "<system-reminder>No one is available to answer: this session runs unattended. \
+                         Continue on your own with whatever approach you judge best, and finish with a final \
+                         answer once the task is done and verified. If it truly can't be done, say exactly \
+                         why in your final answer.</system-reminder>",
+                    )]);
                     continue;
                 }
                 let detail = (turn.stop_reason == StopReason::MaxTokens)
@@ -915,6 +938,46 @@ fn needs_check(path: &str) -> bool {
     !matches!(ext.as_str(), "md" | "txt" | "rst" | "adoc" | "csv" | "log")
 }
 
+fn text_of_last_assistant(messages: &[Message]) -> String {
+    messages
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::Assistant)
+        .map(|m| m.text())
+        .unwrap_or_default()
+}
+
+/// Does a final message stop to ask the user something (permission, a
+/// choice, missing input)? Looks at the end of the message only.
+fn asks_user(text: &str) -> bool {
+    let t = text.trim();
+    let tail: String = t
+        .chars()
+        .rev()
+        .take(400)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<String>()
+        .to_lowercase();
+    const PHRASES: [&str; 12] = [
+        "would you like me to",
+        "would you like to",
+        "do you want me to",
+        "shall i ",
+        "should i proceed",
+        "should i go ahead",
+        "should i continue",
+        "let me know if you want me to",
+        "let me know if you'd like me to",
+        "please confirm",
+        "can you confirm",
+        "please provide",
+    ];
+    let last_line = t.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+    PHRASES.iter().any(|p| tail.contains(p)) || last_line.trim_end().ends_with('?')
+}
+
 /// Does the request ask for files to be changed or created?
 fn asks_for_change(input: &str) -> bool {
     let lower = input.to_lowercase();
@@ -949,7 +1012,22 @@ fn asks_for_change(input: &str) -> bool {
 
 #[cfg(test)]
 mod nudge_tests {
-    use super::{TurnTracker, asks_for_change};
+    use super::{TurnTracker, asks_for_change, asks_user};
+
+    #[test]
+    fn detects_questions_to_the_user() {
+        assert!(asks_user(
+            "The test still fails.\n1. Fix test_shop.py\n\nWould you like me to perform these steps now?"
+        ));
+        assert!(asks_user("I can do A or B. Which do you prefer?"));
+        assert!(asks_user("Shall I apply the patch?"));
+        assert!(!asks_user(
+            "Renamed calc_total everywhere; all 3 tests pass."
+        ));
+        assert!(!asks_user(
+            "Fixed. Why it failed: the median ignored even lengths."
+        ));
+    }
 
     #[test]
     fn verify_reminds_once_when_edits_are_unchecked() {
