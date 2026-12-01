@@ -55,6 +55,9 @@ pub struct RunArgs {
     /// Allow network access inside the sandbox.
     #[arg(long, global = true)]
     pub allow_network: bool,
+    /// Let sandboxed commands reach this domain through HAL's egress proxy (repeatable).
+    #[arg(long = "allow-domain", global = true, value_name = "DOMAIN")]
+    pub allow_domains: Vec<String>,
     /// Stop when this session has spent this many USD.
     #[arg(long, global = true)]
     pub budget: Option<f64>,
@@ -103,8 +106,31 @@ enum Cmd {
     },
 }
 
+fn main() {
+    // Inside the sandbox: `hal __egress-bridge <socket> <port> -- cmd..`.
+    // Handled before clap and before any runtime starts.
+    let raw: Vec<String> = std::env::args().collect();
+    if raw.get(1).map(String::as_str) == Some("__egress-bridge") {
+        std::process::exit(egress_bridge(&raw[2..]));
+    }
+    async_main();
+}
+
+fn egress_bridge(a: &[String]) -> i32 {
+    let (Some(sock), Some(port), Some("--")) = (a.first(), a.get(1), a.get(2).map(String::as_str))
+    else {
+        eprintln!("usage: hal __egress-bridge <socket> <port> -- <program> [args..]");
+        return 2;
+    };
+    let Some(program) = a.get(3) else {
+        return 2;
+    };
+    let port = port.parse().unwrap_or(hal_sandbox::bridge::BRIDGE_PORT);
+    hal_sandbox::bridge::run(std::path::Path::new(sock), port, program, &a[4..])
+}
+
 #[tokio::main]
-async fn main() {
+async fn async_main() {
     let cli = Cli::parse();
     if std::env::var_os("HAL_LOG").is_some() {
         tracing_subscriber::fmt()
@@ -325,6 +351,11 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
             "hal: warning: bubblewrap is unavailable; shell commands will run unsandboxed and require approval"
         );
     }
+    let mut domains = cfg.network.allow.clone().unwrap_or_default();
+    domains.extend(args.allow_domains.iter().cloned());
+    if sandbox.active() && !sandbox.allow_network && !domains.is_empty() {
+        sandbox.egress = Some(start_egress(&domains)?);
+    }
     let ctx = ToolCtx::new(&ws, ws.join(".hal").join("out"), sandbox.clone());
     let mut policy = Policy::new(sandbox.masked.clone());
     policy.headless = headless && !args.yes;
@@ -386,6 +417,27 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
     Ok(agent)
 }
 
+/// Start the allowlisting proxy on a socket in a directory only this user
+/// can open.
+fn start_egress(domains: &[String]) -> Result<hal_sandbox::Egress> {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!("hal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    let proxy = hal_sandbox::egress::EgressProxy::start(
+        &dir.join("egress.sock"),
+        hal_sandbox::egress::Allowlist::new(domains.iter().cloned()),
+    )
+    .context("starting the egress proxy")?;
+    Ok(hal_sandbox::Egress {
+        proxy: std::sync::Arc::new(proxy),
+        bridge_exe: std::env::current_exe()?,
+    })
+}
+
 async fn doctor(args: &RunArgs) -> Result<i32> {
     let ws = workspace(&args.cwd)?;
     println!("workspace     {}", ws.display());
@@ -405,6 +457,18 @@ async fn doctor(args: &RunArgs) -> Result<i32> {
     );
     println!("sessions      {}", SessionLog::sessions_dir(&ws).display());
     let cfg = config::load(&ws)?;
+    let mut domains = cfg.network.allow.clone().unwrap_or_default();
+    domains.extend(args.allow_domains.iter().cloned());
+    println!(
+        "network       {}",
+        if args.allow_network || cfg.allow_network.unwrap_or(false) {
+            "open (sandbox network allowed)".to_string()
+        } else if domains.is_empty() {
+            "off in the sandbox (allow domains with network.allow or --allow-domain)".to_string()
+        } else {
+            format!("egress proxy for: {}", domains.join(", "))
+        }
+    );
     for backend in ["anthropic", "local"] {
         let a = RunArgs {
             backend: Some(backend.into()),

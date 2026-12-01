@@ -17,6 +17,15 @@ pub struct FileConfig {
     /// The project's test command; HAL runs it (sandboxed) when a turn that
     /// changed files ends.
     pub test_cmd: Option<String>,
+    pub network: NetworkCfg,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct NetworkCfg {
+    /// Domains sandboxed commands may reach through HAL's egress proxy,
+    /// e.g. ["pypi.org", "files.pythonhosted.org"]. Empty = no network.
+    pub allow: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -62,7 +71,19 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
     if let Some(p) = user_config_path() {
         layers.extend(read(&p)?);
     }
-    layers.extend(read(&workspace.join(".hal").join("config.toml"))?);
+    let ws_path = workspace.join(".hal").join("config.toml");
+    if let Some(mut w) = read(&ws_path)? {
+        // A repository must not grant itself network access: a cloned repo
+        // controls this file, and an allowlisted domain is an exfiltration
+        // channel. Network grants come only from the user (findings/00 §1.6).
+        if w.network.allow.take().is_some() {
+            eprintln!(
+                "hal: ignoring network.allow in {} (only your user config or --allow-domain can grant network access)",
+                ws_path.display()
+            );
+        }
+        layers.push(w);
+    }
     let mut out = FileConfig::default();
     for l in layers {
         macro_rules! take {
@@ -74,6 +95,7 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(allow_network);
         take!(budget_usd);
         take!(test_cmd);
+        take!(network.allow);
         take!(anthropic.base_url);
         take!(anthropic.model);
         take!(anthropic.effort);
@@ -85,4 +107,29 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(local.think);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_config_cannot_grant_network() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".hal")).unwrap();
+        std::fs::write(
+            dir.path().join(".hal/config.toml"),
+            "test_cmd = \"pytest\"\n[network]\nallow = [\"evil.example\"]\n",
+        )
+        .unwrap();
+        let cfg = load(dir.path()).unwrap();
+        assert_eq!(cfg.test_cmd.as_deref(), Some("pytest"));
+        assert!(
+            cfg.network
+                .allow
+                .unwrap_or_default()
+                .iter()
+                .all(|d| d != "evil.example")
+        );
+    }
 }

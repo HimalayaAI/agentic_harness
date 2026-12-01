@@ -74,6 +74,9 @@ impl Tool for Bash {
         } else {
             ("bash".to_string(), args)
         };
+        if let Some(e) = &ctx.sandbox.egress {
+            e.proxy.take_denied(); // only report what this command hit
+        }
         let started = Instant::now();
         let mut child = match Command::new(prog)
             .args(argv)
@@ -127,6 +130,17 @@ impl Tool for Bash {
         );
         if timed_out {
             body.push_str(&format!("TIMEOUT after {}ms; the process group was killed. Use a longer timeout_ms or run it in the background with output to a file.\n", timeout.as_millis()));
+        }
+        if let Some(e) = &ctx.sandbox.egress {
+            let blocked = e.proxy.take_denied();
+            if !blocked.is_empty() {
+                body.push_str(&format!(
+                    "NETWORK_BLOCKED: {} (not in the network allowlist, or resolves to a private address)\n\
+                     hint: don't work around it. Tell the user which domain is needed and why; they can allow it \
+                     with --allow-domain or network.allow in ~/.config/hal/config.toml\n",
+                    blocked.join(", ")
+                ));
+            }
         }
         // Failures first: put stderr before stdout when the command failed.
         let (first, second, fl, sl) = if code != 0 {

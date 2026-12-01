@@ -4,11 +4,23 @@
 //! private, secret directories are masked, and the network is cut unless
 //! explicitly allowed. A sandboxed command can still read most of the
 //! filesystem; the secret mask list is what keeps credentials out.
-//! Network allowlisting through an egress proxy comes next (week 2).
+//! With an [`Egress`] set, the network stays cut but an allowlisting proxy
+//! is reachable through a bridge (see `egress` and `bridge`).
+
+pub mod bridge;
+pub mod egress;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+
+/// Allowlisted network access for sandboxed commands.
+#[derive(Debug, Clone)]
+pub struct Egress {
+    pub proxy: Arc<egress::EgressProxy>,
+    /// The HAL binary, run inside the sandbox as `__egress-bridge`.
+    pub bridge_exe: PathBuf,
+}
 
 #[derive(Debug, Clone)]
 pub struct SandboxConfig {
@@ -19,6 +31,8 @@ pub struct SandboxConfig {
     pub extra_rw: Vec<PathBuf>,
     /// Paths hidden from sandboxed processes.
     pub masked: Vec<PathBuf>,
+    /// Proxy for allowlisted domains when the network is otherwise cut.
+    pub egress: Option<Egress>,
 }
 
 impl SandboxConfig {
@@ -29,6 +43,7 @@ impl SandboxConfig {
             allow_network: false,
             extra_rw: vec![],
             masked: default_masked(),
+            egress: None,
         }
     }
     pub fn disabled(workspace: impl Into<PathBuf>) -> Self {
@@ -113,8 +128,16 @@ pub fn wrap(cfg: &SandboxConfig, program: &str, args: &[String]) -> (String, Vec
         "--unshare-ipc",
         "--unshare-uts",
     ]);
+    let egress = cfg.egress.as_ref().filter(|_| !cfg.allow_network);
     if !cfg.allow_network {
         push(&["--unshare-net"]);
+    }
+    if let Some(e) = egress {
+        // After `--tmpfs /tmp`, so the socket lands in the sandbox's /tmp.
+        let sock = e.proxy.socket.to_string_lossy().to_string();
+        a.extend(["--bind".into(), sock, bridge::SANDBOX_SOCKET.into()]);
+        let exe = e.bridge_exe.to_string_lossy().to_string();
+        a.extend(["--ro-bind".into(), exe.clone(), exe]);
     }
     for m in &cfg.masked {
         mask(&mut a, m);
@@ -127,7 +150,17 @@ pub fn wrap(cfg: &SandboxConfig, program: &str, args: &[String]) -> (String, Vec
             a.extend(["--bind".into(), s.clone(), s]);
         }
     }
-    a.extend(["--chdir".into(), ws, "--".into(), program.into()]);
+    a.extend(["--chdir".into(), ws, "--".into()]);
+    if let Some(e) = egress {
+        a.extend([
+            e.bridge_exe.to_string_lossy().to_string(),
+            "__egress-bridge".into(),
+            bridge::SANDBOX_SOCKET.into(),
+            bridge::BRIDGE_PORT.to_string(),
+            "--".into(),
+        ]);
+    }
+    a.push(program.into());
     a.extend(args.iter().cloned());
     ("bwrap".into(), a)
 }
