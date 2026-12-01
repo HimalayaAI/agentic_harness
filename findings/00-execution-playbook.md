@@ -595,3 +595,13 @@ Each week ends with something runnable and an eval gate. **Bold** marks the MVP 
 3. Per-team workspaces: WIF tokens per team (§9), replacing the single org key.
 4. Session event sync to Postgres, plus OTel.
 5. Guests (week 4): short-lived tokens, local-only sessions, sandbox required.
+
+**Slice 2 (same day): the console, invites and the yeti**
+- **Web console at `/console`** (week 7 pulled forward): five pages (overview, users, teams, tokens, requests), served by `hald` with askama templates and htmx 2.0.4 vendored and checked against its published SRI hash.
+  - The session cookie is HttpOnly, `SameSite=Strict` and scoped to `/console`; only its hash is stored. Every change needs the per-session CSRF token in a header.
+  - Charts follow the dataviz rules: single-series bars with 4px rounded ends, recessive grid, hover tooltips on full-column hit targets, a table view, separate dark-mode color steps, and status that never relies on color alone ("over cap" pill).
+  - Checked in Chromium at 1280 px light and dark, and at 390 px.
+- **Invite login.** `hal admin invite` creates a single-use 60-bit code that lasts 7 days; `hal login <url> --invite CODE` redeems it. The admin never sees the member's token. This bridges the gap until passkeys and Rauthy.
+- **The yeti** (findings/10 §F, screen 33): a 12×6-cell half-block sprite with five poses (idle, working with a bob and a blink, waiting, summit, error).
+  - Graphics tiers are truecolor, 256-color and off, chosen at startup.
+  - It shows in the welcome banner at every width, in the rail at 112+ columns only when not idle, and as a one-cell mark in the status line below 112 columns. It respects reduced motion.

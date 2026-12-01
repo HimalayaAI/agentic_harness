@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Tokens · HAL{% endblock %}
+{% block content %}
+<h1>Tokens</h1>
+<p class="sub">Active gateway tokens. Only a short handle is stored in readable form; revoking takes effect on the next request.</p>
+<div class="card">
+  {% if tokens.is_empty() %}<p class="muted">No active tokens.</p>{% else %}
+  <div class="scroll"><table>
+    <thead><tr><th>Handle</th><th>User</th><th>Team</th><th>Name</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead>
+    <tbody>
+    {% for t in tokens %}
+    <tr>
+      <td class="mono">{{ t.handle }}…</td>
+      <td>{{ t.email }}</td>
+      <td>{{ t.team }}</td>
+      <td>{% if t.name.is_empty() %}<span class="muted">-</span>{% else %}{{ t.name }}{% endif %}</td>
+      <td>{{ t.created }}</td>
+      <td>{{ t.last_used }}</td>
+      <td>{{ t.expires }}</td>
+      <td><button class="danger" hx-post="/console/tokens/{{ t.handle|urlencode }}/revoke" hx-target="#flash"
+                  hx-confirm="Revoke {{ t.handle }}… for {{ t.email }}? Anything using it stops working.">Revoke</button></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</div>
+{% endblock %}

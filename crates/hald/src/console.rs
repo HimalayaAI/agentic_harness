@@ -1,0 +1,939 @@
+//! Web console (findings/00 §12 week 7): askama templates + vendored htmx,
+//! served by `hald` at /console. Admin-only for now.
+//!
+//! Security: the session cookie is HttpOnly, SameSite=Strict and scoped to
+//! /console; only its hash is stored. Every state change must carry the
+//! session's CSRF token in `x-csrf-token` (htmx sends it from `hx-headers`).
+//! Templates escape all text; charts are drawn from numbers, never from
+//! user-supplied markup.
+
+use crate::AppState;
+use crate::db::{self, ConsoleUser};
+use askama::Template;
+use axum::Router;
+use axum::extract::{Form, Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+
+const COOKIE: &str = "hal_session";
+const HTMX: &str = include_str!("../static/htmx.min.js");
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/console", get(|| async { Redirect::to("/console/") }))
+        .route("/console/", get(overview))
+        .route("/console/login", get(login_page).post(login))
+        .route("/console/logout", post(logout))
+        .route("/console/users", get(users_page).post(add_user))
+        .route("/console/users/{email}/budget", post(user_budget))
+        .route("/console/users/{email}/invite", post(user_invite))
+        .route("/console/users/{email}/disabled", post(user_disabled))
+        .route("/console/teams", get(teams_page).post(add_team))
+        .route("/console/teams/{team}/budget", post(team_budget))
+        .route("/console/teams/{team}/members", post(team_member))
+        .route("/console/tokens", get(tokens_page))
+        .route("/console/tokens/{handle}/revoke", post(revoke))
+        .route("/console/requests", get(requests_page))
+        .route("/console/static/htmx.js", get(htmx))
+}
+
+async fn htmx() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        HTMX,
+    )
+        .into_response()
+}
+
+// ------------------------------------------------------------------ helpers
+
+fn render(t: impl Template) -> Response {
+    match t.render() {
+        Ok(html) => Html(html).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("template: {e}")).into_response(),
+    }
+}
+
+/// A message swapped into the page's flash area (status 200 so htmx swaps it).
+fn flash(ok: bool, msg: impl Into<String>) -> Response {
+    let t = Flash {
+        ok,
+        msg: msg.into(),
+    };
+    let mut r = render(t);
+    r.headers_mut()
+        .insert("HX-Retarget", HeaderValue::from_static("#flash"));
+    r.headers_mut()
+        .insert("HX-Reswap", HeaderValue::from_static("innerHTML"));
+    r
+}
+
+/// Success for an action that changes what the page shows: reload it.
+fn refresh() -> Response {
+    ([("HX-Refresh", "true")], "").into_response()
+}
+
+fn cookie_value(h: &HeaderMap) -> Option<String> {
+    h.get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == COOKIE)
+        .map(|(_, v)| v.to_string())
+}
+
+fn secure(h: &HeaderMap) -> bool {
+    std::env::var("HALD_COOKIE_SECURE").is_ok_and(|v| v == "1")
+        || h.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) == Some("https")
+}
+
+enum Gate {
+    Ok(ConsoleUser),
+    Out(Response),
+}
+
+/// The signed-in admin, or the response to send instead.
+async fn session(s: &AppState, h: &HeaderMap, mutating: bool) -> Gate {
+    let Some(secret) = cookie_value(h) else {
+        return Gate::Out(Redirect::to("/console/login").into_response());
+    };
+    let user = match db::session_user(&s.db, &secret).await {
+        Ok(Some(u)) => u,
+        Ok(None) => return Gate::Out(Redirect::to("/console/login").into_response()),
+        Err(e) => {
+            return Gate::Out((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response());
+        }
+    };
+    if user.role != "admin" {
+        return Gate::Out(
+            (
+                StatusCode::FORBIDDEN,
+                "The console is for admins. Use `hal` with your token.",
+            )
+                .into_response(),
+        );
+    }
+    if mutating {
+        let sent = h
+            .get("x-csrf-token")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if sent != user.csrf {
+            return Gate::Out(
+                (StatusCode::FORBIDDEN, "missing or wrong CSRF token").into_response(),
+            );
+        }
+    }
+    Gate::Ok(user)
+}
+
+macro_rules! signed_in {
+    ($s:expr, $h:expr, $mutating:expr) => {
+        match session(&$s, &$h, $mutating).await {
+            Gate::Ok(u) => u,
+            Gate::Out(r) => return r,
+        }
+    };
+}
+
+pub fn usd(micros: i64) -> String {
+    let v = micros as f64 / 1e6;
+    if v != 0.0 && v.abs() < 0.01 {
+        format!("${v:.4}")
+    } else {
+        format!("${v:.2}")
+    }
+}
+
+/// Axis labels: whole dollars once the scale allows it.
+fn usd_axis(micros: i64) -> String {
+    if micros >= 1_000_000 || micros == 0 {
+        format!("${}", group(micros / 1_000_000))
+    } else {
+        usd(micros)
+    }
+}
+
+/// 1409125 → "1,409,125".
+pub fn group(n: i64) -> String {
+    let s = n.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}
+
+fn ago(t: Option<DateTime<Utc>>) -> String {
+    let Some(t) = t else { return "never".into() };
+    let s = (Utc::now() - t).num_seconds().max(0);
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{}m ago", s / 60),
+        3600..86400 => format!("{}h ago", s / 3600),
+        _ => format!("{}d ago", s / 86400),
+    }
+}
+
+fn day(t: Option<DateTime<Utc>>) -> String {
+    t.map(|t| t.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| "never".into())
+}
+
+/// Share of a cap used, 0–100 (for meters).
+fn pct(spent: i64, cap: Option<i64>) -> u32 {
+    match cap {
+        Some(c) if c > 0 => ((spent as f64 / c as f64) * 100.0).clamp(0.0, 100.0) as u32,
+        _ => 0,
+    }
+}
+
+fn parse_usd(s: &str) -> Result<Option<i64>, String> {
+    let s = s.trim().trim_start_matches('$');
+    if s.is_empty() || s.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    match s.parse::<f64>() {
+        Ok(v) if v.is_finite() && v >= 0.0 => Ok(Some((v * 1e6).round() as i64)),
+        _ => Err(format!("'{s}' is not an amount in USD (or 'none')")),
+    }
+}
+
+// ------------------------------------------------------------- templates
+
+#[derive(Template)]
+#[template(path = "flash.html")]
+struct Flash {
+    ok: bool,
+    msg: String,
+}
+
+#[derive(Template)]
+#[template(path = "login.html")]
+struct Login {
+    error: Option<String>,
+}
+
+pub struct Nav {
+    pub email: String,
+    pub csrf: String,
+    pub active: &'static str,
+}
+
+impl Nav {
+    fn new(u: &ConsoleUser, active: &'static str) -> Self {
+        Self {
+            email: u.email.clone(),
+            csrf: u.csrf.clone(),
+            active,
+        }
+    }
+}
+
+/// One bar in the daily-spend chart, in SVG user units.
+pub struct Bar {
+    pub x: f64,
+    pub w: f64,
+    /// Bar outline: square at the baseline, 4px-rounded data end.
+    pub path: String,
+    /// Hit target: the full column, so hovering near a short bar still works.
+    pub hx: f64,
+    pub hw: f64,
+    pub tip: String,
+    pub zero: bool,
+}
+
+pub struct Tick {
+    pub y: f64,
+    pub label_y: f64,
+    pub label: String,
+}
+
+pub struct XLabel {
+    pub x: f64,
+    pub label: String,
+    pub anchor: &'static str,
+}
+
+pub struct TeamBar {
+    pub team: String,
+    pub spent: String,
+    pub cap: String,
+    pub pct: u32,
+    /// Width of the spend bar relative to the widest row (no-cap teams).
+    pub rel: u32,
+    pub has_cap: bool,
+    pub over: bool,
+    pub members: i64,
+}
+
+#[derive(Template)]
+#[template(path = "overview.html")]
+struct Overview {
+    nav: Nav,
+    month_cost: String,
+    requests: String,
+    active_users: String,
+    failed: String,
+    days: usize,
+    bars: Vec<Bar>,
+    ticks: Vec<Tick>,
+    xlabels: Vec<XLabel>,
+    daily_rows: Vec<(String, String)>,
+    teams: Vec<TeamBar>,
+    top: Vec<TopUser>,
+}
+
+pub struct TopUser {
+    pub email: String,
+    pub team: String,
+    pub requests: String,
+    pub input_tokens: String,
+    pub output_tokens: String,
+    pub cache_read_tokens: String,
+    pub cost: String,
+}
+
+pub struct UserView {
+    pub email: String,
+    pub name: String,
+    pub role: String,
+    pub disabled: bool,
+    pub teams: String,
+    pub first_team: String,
+    pub spent: String,
+    pub cap: String,
+    pub cap_input: String,
+    pub pct: u32,
+    pub has_cap: bool,
+    pub over: bool,
+}
+
+#[derive(Template)]
+#[template(path = "users.html")]
+struct Users {
+    nav: Nav,
+    users: Vec<UserView>,
+    teams: Vec<String>,
+}
+
+#[derive(Template)]
+#[template(path = "invite.html")]
+struct Invite {
+    code: String,
+    email: String,
+    expires: String,
+    gateway: String,
+}
+
+#[derive(Template)]
+#[template(path = "teams.html")]
+struct Teams {
+    nav: Nav,
+    teams: Vec<TeamBar>,
+    emails: Vec<String>,
+}
+
+pub struct TokenView {
+    pub handle: String,
+    pub email: String,
+    pub team: String,
+    pub name: String,
+    pub created: String,
+    pub last_used: String,
+    pub expires: String,
+}
+
+#[derive(Template)]
+#[template(path = "tokens.html")]
+struct Tokens {
+    nav: Nav,
+    tokens: Vec<TokenView>,
+}
+
+pub struct RequestView {
+    pub at: String,
+    pub email: String,
+    pub team: String,
+    pub model: String,
+    pub status: String,
+    pub tokens_in: String,
+    pub tokens_out: String,
+    pub cache_read: String,
+    pub cost: String,
+    pub upstream: String,
+}
+
+#[derive(Template)]
+#[template(path = "requests.html")]
+struct Requests {
+    nav: Nav,
+    rows: Vec<RequestView>,
+    user: String,
+    team: String,
+}
+
+// -------------------------------------------------------------- handlers
+
+async fn login_page() -> Response {
+    render(Login { error: None })
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    token: String,
+}
+
+async fn login(State(s): State<AppState>, h: HeaderMap, Form(f): Form<LoginForm>) -> Response {
+    let p = match db::authenticate(&s.db, f.token.trim()).await {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return render(Login {
+                error: Some("That token is invalid, expired or revoked.".into()),
+            });
+        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    if !p.is_admin() {
+        return render(Login {
+            error: Some("The console is for admins. Members use `hal` with their token.".into()),
+        });
+    }
+    let (secret, _csrf) = match db::create_session(&s.db, p.user_id).await {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let cookie = format!(
+        "{COOKIE}={secret}; Path=/console; HttpOnly; SameSite=Strict; Max-Age=43200{}",
+        if secure(&h) { "; Secure" } else { "" }
+    );
+    ([(header::SET_COOKIE, cookie)], Redirect::to("/console/")).into_response()
+}
+
+async fn logout(State(s): State<AppState>, h: HeaderMap) -> Response {
+    let _u = signed_in!(s, h, true);
+    if let Some(secret) = cookie_value(&h) {
+        let _ = db::delete_session(&s.db, &secret).await;
+    }
+    (
+        [
+            (
+                header::SET_COOKIE,
+                format!("{COOKIE}=; Path=/console; HttpOnly; SameSite=Strict; Max-Age=0"),
+            ),
+            (
+                header::HeaderName::from_static("hx-redirect"),
+                "/console/login".into(),
+            ),
+        ],
+        "",
+    )
+        .into_response()
+}
+
+const CHART_W: f64 = 720.0;
+const CHART_H: f64 = 180.0;
+const PAD_L: f64 = 48.0;
+const PAD_B: f64 = 24.0;
+const PAD_T: f64 = 8.0;
+
+/// A round axis maximum: 1, 2 or 5 × 10^k micro-dollars, at least $0.01.
+fn nice_max(v: i64) -> i64 {
+    let v = v.max(10_000) as f64;
+    let mag = 10f64.powf(v.log10().floor());
+    let n = v / mag;
+    let step = if n <= 1.0 {
+        1.0
+    } else if n <= 2.0 {
+        2.0
+    } else if n <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    (step * mag) as i64
+}
+
+fn daily_chart(days: &[(chrono::NaiveDate, i64)]) -> (Vec<Bar>, Vec<Tick>, Vec<XLabel>) {
+    let max = nice_max(days.iter().map(|d| d.1).max().unwrap_or(0));
+    let plot_w = CHART_W - PAD_L;
+    let plot_h = CHART_H - PAD_B - PAD_T;
+    let n = days.len().max(1) as f64;
+    let col = plot_w / n;
+    let gap = 2.0;
+    let base = CHART_H - PAD_B;
+    let bars = days
+        .iter()
+        .enumerate()
+        .map(|(i, (d, c))| {
+            let h = (*c as f64 / max as f64) * plot_h;
+            let x = PAD_L + i as f64 * col + gap / 2.0;
+            let w = (col - gap).max(1.0);
+            let y = base - h;
+            let r = 4.0_f64.min(h).min(w / 2.0);
+            Bar {
+                x,
+                w,
+                path: format!(
+                    "M{x:.2},{base:.2} V{:.2} Q{x:.2},{y:.2} {:.2},{y:.2} H{:.2} Q{:.2},{y:.2} {:.2},{:.2} V{base:.2} Z",
+                    y + r,
+                    x + r,
+                    x + w - r,
+                    x + w,
+                    x + w,
+                    y + r
+                ),
+                hx: PAD_L + i as f64 * col,
+                hw: col,
+                tip: format!("{} · {}", d.format("%a %b %-d"), usd(*c)),
+                zero: *c == 0,
+            }
+        })
+        .collect();
+    let ticks = [0.0, 0.5, 1.0]
+        .iter()
+        .map(|f| Tick {
+            y: base - f * plot_h,
+            label_y: base - f * plot_h + 4.0,
+            label: usd_axis((max as f64 * f) as i64),
+        })
+        .collect();
+    let mut xl = Vec::new();
+    if let (Some(first), Some(last)) = (days.first(), days.last()) {
+        xl.push(XLabel {
+            x: PAD_L,
+            label: first.0.format("%b %-d").to_string(),
+            anchor: "start",
+        });
+        xl.push(XLabel {
+            x: CHART_W,
+            label: last.0.format("%b %-d").to_string(),
+            anchor: "end",
+        });
+    }
+    (bars, ticks, xl)
+}
+
+fn team_bars(rows: Vec<db::TeamSpend>) -> Vec<TeamBar> {
+    let widest = rows.iter().map(|r| r.cost_micros).max().unwrap_or(0).max(1);
+    rows.into_iter()
+        .map(|r| TeamBar {
+            pct: pct(r.cost_micros, r.cap_micros),
+            rel: ((r.cost_micros as f64 / widest as f64) * 100.0) as u32,
+            has_cap: r.cap_micros.is_some(),
+            over: r.cap_micros.is_some_and(|c| r.cost_micros >= c),
+            spent: usd(r.cost_micros),
+            cap: r.cap_micros.map(usd).unwrap_or_else(|| "no cap".into()),
+            team: r.team,
+            members: r.members,
+        })
+        .collect()
+}
+
+async fn overview(State(s): State<AppState>, h: HeaderMap) -> Response {
+    let u = signed_in!(s, h, false);
+    let (totals, daily, teams, top) = match tokio::try_join!(
+        db::month_totals(&s.db),
+        db::daily_spend(&s.db, 30),
+        db::team_spend(&s.db),
+        db::usage_this_month(&s.db),
+    ) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let (bars, ticks, xlabels) = daily_chart(&daily);
+    let daily_rows = daily
+        .iter()
+        .rev()
+        .map(|(d, c)| (d.format("%Y-%m-%d").to_string(), usd(*c)))
+        .collect();
+    render(Overview {
+        nav: Nav::new(&u, "overview"),
+        month_cost: usd(totals.cost_micros),
+        requests: group(totals.requests),
+        active_users: group(totals.active_users),
+        failed: group(totals.failed),
+        days: daily.len(),
+        bars,
+        ticks,
+        xlabels,
+        daily_rows,
+        teams: team_bars(teams),
+        top: top
+            .into_iter()
+            .take(10)
+            .map(|r| TopUser {
+                cost: usd(r.cost_micros),
+                email: r.email,
+                team: r.team,
+                requests: group(r.requests),
+                input_tokens: group(r.input_tokens),
+                output_tokens: group(r.output_tokens),
+                cache_read_tokens: group(r.cache_read_tokens),
+            })
+            .collect(),
+    })
+}
+
+async fn users_page(State(s): State<AppState>, h: HeaderMap) -> Response {
+    let u = signed_in!(s, h, false);
+    let (rows, teams) = match tokio::try_join!(db::users_with_spend(&s.db), db::team_spend(&s.db)) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let users = rows
+        .into_iter()
+        .map(|r| UserView {
+            pct: pct(r.spent_micros, r.cap_micros),
+            has_cap: r.cap_micros.is_some(),
+            over: r.cap_micros.is_some_and(|c| r.spent_micros >= c),
+            spent: usd(r.spent_micros),
+            cap: r.cap_micros.map(usd).unwrap_or_else(|| "no cap".into()),
+            cap_input: r
+                .cap_micros
+                .map(|c| format!("{:.2}", c as f64 / 1e6))
+                .unwrap_or_default(),
+            first_team: r.teams.split(", ").next().unwrap_or("").to_string(),
+            email: r.email,
+            name: r.name,
+            role: r.role,
+            disabled: r.disabled,
+            teams: r.teams,
+        })
+        .collect();
+    render(Users {
+        nav: Nav::new(&u, "users"),
+        users,
+        teams: teams.into_iter().map(|t| t.team).collect(),
+    })
+}
+
+#[derive(Deserialize)]
+struct AddUser {
+    email: String,
+    #[serde(default)]
+    name: String,
+    role: String,
+    #[serde(default)]
+    team: String,
+}
+
+async fn add_user(State(s): State<AppState>, h: HeaderMap, Form(f): Form<AddUser>) -> Response {
+    let _u = signed_in!(s, h, true);
+    let email = f.email.trim();
+    if !email.contains('@') {
+        return flash(false, "Enter an email address.");
+    }
+    if !["admin", "member", "guest"].contains(&f.role.as_str()) {
+        return flash(false, "Role must be admin, member or guest.");
+    }
+    let id = match db::create_user(&s.db, email, f.name.trim(), &f.role).await {
+        Ok(id) => id,
+        Err(sqlx::Error::Database(d)) if d.is_unique_violation() => {
+            return flash(false, format!("{email} already exists."));
+        }
+        Err(e) => return flash(false, e.to_string()),
+    };
+    if !f.team.is_empty()
+        && let Ok(Some(t)) = db::team_id(&s.db, &f.team).await
+        && let Err(e) = db::add_member(&s.db, id, t, "member").await
+    {
+        return flash(false, e.to_string());
+    }
+    refresh()
+}
+
+#[derive(Deserialize)]
+struct BudgetForm {
+    usd: String,
+}
+
+async fn user_budget(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path(email): Path<String>,
+    Form(f): Form<BudgetForm>,
+) -> Response {
+    let _u = signed_in!(s, h, true);
+    let cap = match parse_usd(&f.usd) {
+        Ok(c) => c,
+        Err(e) => return flash(false, e),
+    };
+    match db::user_id(&s.db, &email).await {
+        Ok(Some(id)) => match db::set_user_cap(&s.db, id, cap).await {
+            Ok(()) => refresh(),
+            Err(e) => flash(false, e.to_string()),
+        },
+        _ => flash(false, "No such user."),
+    }
+}
+
+#[derive(Deserialize)]
+struct InviteForm {
+    team: String,
+}
+
+async fn user_invite(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path(email): Path<String>,
+    Form(f): Form<InviteForm>,
+) -> Response {
+    let me = signed_in!(s, h, true);
+    let (Ok(Some(u)), Ok(Some(t))) = (
+        db::user_id(&s.db, &email).await,
+        db::team_id(&s.db, &f.team).await,
+    ) else {
+        return flash(false, "Add the user to a team first.");
+    };
+    if !db::is_member(&s.db, u, t).await.unwrap_or(false) {
+        return flash(false, format!("{email} is not in team {}.", f.team));
+    }
+    match db::create_invite(&s.db, u, t, me.user_id, 90).await {
+        Ok((code, expires)) => {
+            let host = h
+                .get("x-forwarded-host")
+                .or_else(|| h.get(header::HOST))
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("localhost:8787");
+            let scheme = if secure(&h) { "https" } else { "http" };
+            render(Invite {
+                code,
+                email,
+                expires: expires.format("%Y-%m-%d").to_string(),
+                gateway: format!("{scheme}://{host}"),
+            })
+        }
+        Err(e) => flash(false, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct DisabledForm {
+    disabled: String,
+}
+
+async fn user_disabled(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path(email): Path<String>,
+    Form(f): Form<DisabledForm>,
+) -> Response {
+    let me = signed_in!(s, h, true);
+    if email.eq_ignore_ascii_case(&me.email) {
+        return flash(false, "You can't disable your own account.");
+    }
+    match db::user_id(&s.db, &email).await {
+        Ok(Some(id)) => match db::set_disabled(&s.db, id, f.disabled == "true").await {
+            Ok(()) => refresh(),
+            Err(e) => flash(false, e.to_string()),
+        },
+        _ => flash(false, "No such user."),
+    }
+}
+
+async fn teams_page(State(s): State<AppState>, h: HeaderMap) -> Response {
+    let u = signed_in!(s, h, false);
+    let (teams, users) = match tokio::try_join!(db::team_spend(&s.db), db::users_with_spend(&s.db))
+    {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    render(Teams {
+        nav: Nav::new(&u, "teams"),
+        teams: team_bars(teams),
+        emails: users
+            .into_iter()
+            .filter(|u| !u.disabled)
+            .map(|u| u.email)
+            .collect(),
+    })
+}
+
+#[derive(Deserialize)]
+struct AddTeam {
+    name: String,
+    #[serde(default)]
+    usd: String,
+}
+
+async fn add_team(State(s): State<AppState>, h: HeaderMap, Form(f): Form<AddTeam>) -> Response {
+    let _u = signed_in!(s, h, true);
+    let name = f.name.trim();
+    if name.is_empty() || name.len() > 64 || name.contains('/') {
+        return flash(false, "Team names are 1–64 characters, without '/'.");
+    }
+    let cap = match parse_usd(&f.usd) {
+        Ok(c) => c,
+        Err(e) => return flash(false, e),
+    };
+    match db::create_team(&s.db, name, cap).await {
+        Ok(_) => refresh(),
+        Err(sqlx::Error::Database(d)) if d.is_unique_violation() => {
+            flash(false, format!("Team {name} already exists."))
+        }
+        Err(e) => flash(false, e.to_string()),
+    }
+}
+
+async fn team_budget(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path(team): Path<String>,
+    Form(f): Form<BudgetForm>,
+) -> Response {
+    let _u = signed_in!(s, h, true);
+    let cap = match parse_usd(&f.usd) {
+        Ok(c) => c,
+        Err(e) => return flash(false, e),
+    };
+    match db::team_id(&s.db, &team).await {
+        Ok(Some(id)) => match db::set_team_cap(&s.db, id, cap).await {
+            Ok(()) => refresh(),
+            Err(e) => flash(false, e.to_string()),
+        },
+        _ => flash(false, "No such team."),
+    }
+}
+
+#[derive(Deserialize)]
+struct MemberForm {
+    email: String,
+    #[serde(default)]
+    lead: Option<String>,
+}
+
+async fn team_member(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path(team): Path<String>,
+    Form(f): Form<MemberForm>,
+) -> Response {
+    let _u = signed_in!(s, h, true);
+    let (Ok(Some(u)), Ok(Some(t))) = (
+        db::user_id(&s.db, &f.email).await,
+        db::team_id(&s.db, &team).await,
+    ) else {
+        return flash(false, "No such user or team.");
+    };
+    let role = if f.lead.is_some() { "lead" } else { "member" };
+    match db::add_member(&s.db, u, t, role).await {
+        Ok(()) => refresh(),
+        Err(e) => flash(false, e.to_string()),
+    }
+}
+
+async fn tokens_page(State(s): State<AppState>, h: HeaderMap) -> Response {
+    let u = signed_in!(s, h, false);
+    let rows = match db::active_tokens(&s.db).await {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    render(Tokens {
+        nav: Nav::new(&u, "tokens"),
+        tokens: rows
+            .into_iter()
+            .map(|t| TokenView {
+                created: day(Some(t.created_at)),
+                last_used: ago(t.last_used_at),
+                expires: day(t.expires_at),
+                handle: t.handle,
+                email: t.email,
+                team: t.team,
+                name: t.name,
+            })
+            .collect(),
+    })
+}
+
+async fn revoke(State(s): State<AppState>, h: HeaderMap, Path(handle): Path<String>) -> Response {
+    let _u = signed_in!(s, h, true);
+    match db::revoke_token(&s.db, &handle).await {
+        Ok(true) => refresh(),
+        Ok(false) => flash(false, "That token is already revoked."),
+        Err(e) => flash(false, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct RequestFilter {
+    #[serde(default)]
+    user: String,
+    #[serde(default)]
+    team: String,
+}
+
+async fn requests_page(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<RequestFilter>,
+) -> Response {
+    let u = signed_in!(s, h, false);
+    let user = q.user.trim().to_string();
+    let team = q.team.trim().to_string();
+    let rows = match db::recent_requests(
+        &s.db,
+        (!user.is_empty()).then_some(user.as_str()),
+        (!team.is_empty()).then_some(team.as_str()),
+        200,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    render(Requests {
+        nav: Nav::new(&u, "requests"),
+        rows: rows
+            .into_iter()
+            .map(|r| RequestView {
+                at: r.at.format("%m-%d %H:%M:%S").to_string(),
+                email: r.email,
+                team: r.team,
+                model: r.model,
+                status: r.status,
+                tokens_in: group(r.input_tokens),
+                tokens_out: group(r.output_tokens),
+                cache_read: group(r.cache_read_tokens),
+                cost: usd(r.cost_micros),
+                upstream: r.upstream_status.map(|s| s.to_string()).unwrap_or_default(),
+            })
+            .collect(),
+        user,
+        team,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn money_and_axes() {
+        assert_eq!(usd(1_234_567), "$1.23");
+        assert_eq!(usd(4_000), "$0.0040");
+        assert_eq!(usd(0), "$0.00");
+        assert_eq!(nice_max(0), 10_000);
+        assert_eq!(nice_max(1_300_000), 2_000_000);
+        assert_eq!(nice_max(7_000_000), 10_000_000);
+        assert_eq!(parse_usd("$25"), Ok(Some(25_000_000)));
+        assert_eq!(parse_usd("none"), Ok(None));
+        assert!(parse_usd("-3").is_err());
+        assert_eq!(pct(50, Some(100)), 50);
+        assert_eq!(pct(500, Some(100)), 100);
+        assert_eq!(group(1_409_125), "1,409,125");
+        assert_eq!(group(999), "999");
+        assert_eq!(usd_axis(500_000_000), "$500");
+        assert_eq!(usd_axis(5_000), "$0.0050");
+    }
+}

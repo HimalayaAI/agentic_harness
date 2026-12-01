@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}Overview · HAL{% endblock %}
+{% block content %}
+<h1>Overview</h1>
+<p class="sub">Gateway spend and usage this month (UTC).</p>
+
+<div class="tiles">
+  <div class="tile"><div class="k">Spend this month</div><div class="v">{{ month_cost }}</div></div>
+  <div class="tile"><div class="k">Requests</div><div class="v">{{ requests }}</div></div>
+  <div class="tile"><div class="k">Active users</div><div class="v">{{ active_users }}</div></div>
+  <div class="tile"><div class="k">Failed upstream</div><div class="v">{{ failed }}</div></div>
+</div>
+
+<style>
+.chart { width: 100%; height: auto; display: block; }
+.chart .grid { stroke: var(--border); stroke-width: 1; }
+.chart .axis { fill: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .bar { fill: var(--series-1); }
+.chart .zero { fill: var(--border); }
+.chart .hit { fill: transparent; }
+.chart g.col:hover .bar { fill: var(--accent-ink); }
+.chart g.col:hover .hit { fill: var(--surface-2); fill-opacity: .6; }
+#tip { position: fixed; pointer-events: none; background: var(--text); color: var(--surface); padding: 4px 8px;
+  border-radius: 4px; font-size: 12px; white-space: nowrap; display: none; z-index: 10; }
+</style>
+
+<div class="card">
+  <h2>Spend per day · last {{ days }} days</h2>
+  <div class="chart-wrap">
+  <svg class="chart" viewBox="0 0 720 180" role="img" aria-label="Spend per day, last {{ days }} days">
+    {% for t in ticks %}
+    <line class="grid" x1="48" x2="720" y1="{{ t.y }}" y2="{{ t.y }}"></line>
+    <text class="axis" x="42" y="{{ t.label_y }}" text-anchor="end">{{ t.label }}</text>
+    {% endfor %}
+    {% for b in bars %}
+    <g class="col" data-tip="{{ b.tip }}" aria-label="{{ b.tip }}">
+      <rect class="hit" x="{{ b.hx }}" y="8" width="{{ b.hw }}" height="148"></rect>
+      {% if b.zero %}
+      <rect class="zero" x="{{ b.x }}" y="154" width="{{ b.w }}" height="2" rx="1"></rect>
+      {% else %}
+      <path class="bar" d="{{ b.path }}"></path>
+      {% endif %}
+    </g>
+    {% endfor %}
+    {% for l in xlabels %}
+    <text class="axis" x="{{ l.x }}" y="174" text-anchor="{{ l.anchor }}">{{ l.label }}</text>
+    {% endfor %}
+  </svg>
+  </div>
+  <details style="margin-top:10px">
+    <summary>Show as table</summary>
+    <div class="scroll"><table>
+      <thead><tr><th>Day</th><th class="num">Spend</th></tr></thead>
+      <tbody>{% for r in daily_rows %}<tr><td>{{ r.0 }}</td><td class="num">{{ r.1 }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </details>
+</div>
+
+<div class="card">
+  <h2>Teams · spend against monthly cap</h2>
+  {% if teams.is_empty() %}<p class="muted">No teams yet. <a href="/console/teams">Create one</a>.</p>{% else %}
+  <div class="scroll"><table>
+    <thead><tr><th>Team</th><th class="num">Members</th><th>Used</th><th class="num">Spent</th><th class="num">Cap</th></tr></thead>
+    <tbody>
+    {% for t in teams %}
+    <tr>
+      <td>{{ t.team }}</td>
+      <td class="num">{{ t.members }}</td>
+      <td>{% if t.has_cap %}<span class="meter{% if t.over %} over{% endif %}" title="{{ t.pct }}% of cap"><i style="width: {{ t.pct }}%"></i></span><span class="muted">{{ t.pct }}%</span>{% else %}<span class="meter" title="no cap"><i style="width: {{ t.rel }}%; opacity: .5"></i></span>{% endif %}</td>
+      <td class="num">{{ t.spent }}</td>
+      <td class="num">{% if t.over %}<span class="pill bad">{{ t.cap }} · reached</span>{% else %}{{ t.cap }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Top users this month</h2>
+  {% if top.is_empty() %}<p class="muted">No gateway requests this month yet.</p>{% else %}
+  <div class="scroll"><table>
+    <thead><tr><th>User</th><th>Team</th><th class="num">Requests</th><th class="num">Input tokens</th><th class="num">Output tokens</th><th class="num">Cache reads</th><th class="num">Spend</th></tr></thead>
+    <tbody>
+    {% for r in top %}
+    <tr>
+      <td><a href="/console/requests?user={{ r.email|urlencode }}">{{ r.email }}</a></td>
+      <td>{{ r.team }}</td>
+      <td class="num">{{ r.requests }}</td>
+      <td class="num">{{ r.input_tokens }}</td>
+      <td class="num">{{ r.output_tokens }}</td>
+      <td class="num">{{ r.cache_read_tokens }}</td>
+      <td class="num">{{ r.cost }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</div>
+
+<div id="tip" role="tooltip"></div>
+<script>
+// Tooltip that follows the pointer over chart columns; aria-labels and the table cover AT.
+(function () {
+  var tip = document.getElementById('tip');
+  document.querySelectorAll('.chart g.col').forEach(function (g) {
+    g.addEventListener('mousemove', function (e) {
+      tip.textContent = g.getAttribute('data-tip');
+      tip.style.display = 'block';
+      tip.style.left = Math.min(e.clientX + 12, window.innerWidth - tip.offsetWidth - 8) + 'px';
+      tip.style.top = (e.clientY - 30) + 'px';
+    });
+    g.addEventListener('mouseleave', function () { tip.style.display = 'none'; });
+  });
+})();
+</script>
+{% endblock %}

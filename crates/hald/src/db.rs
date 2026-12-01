@@ -347,3 +347,367 @@ pub async fn usage_this_month(db: &PgPool) -> sqlx::Result<Vec<UsageRow>> {
         })
         .collect())
 }
+
+// ------------------------------------------------------------------ invites
+
+const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// `XXXX-XXXX-XXXX` from a 32-letter alphabet without look-alikes (60 bits).
+fn invite_code() -> String {
+    let mut raw = [0u8; 12];
+    getrandom::fill(&mut raw).expect("OS randomness");
+    let chars: Vec<char> = raw
+        .iter()
+        .map(|b| CODE_ALPHABET[(*b as usize) % CODE_ALPHABET.len()] as char)
+        .collect();
+    chars
+        .chunks(4)
+        .map(|c| c.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn code_hash(code: &str) -> Vec<u8> {
+    let norm: String = code
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    tokens::hash(&norm)
+}
+
+pub async fn create_invite(
+    db: &PgPool,
+    user: Uuid,
+    team: Uuid,
+    by: Uuid,
+    token_days: i32,
+) -> sqlx::Result<(String, DateTime<Utc>)> {
+    let code = invite_code();
+    let expires = Utc::now() + chrono::Duration::days(7);
+    sqlx::query(
+        "INSERT INTO invites (code_hash, user_id, team_id, created_by, expires_at, token_days)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(code_hash(&code))
+    .bind(user)
+    .bind(team)
+    .bind(by)
+    .bind(expires)
+    .bind(token_days.clamp(1, 3650))
+    .execute(db)
+    .await?;
+    Ok((code, expires))
+}
+
+pub struct Redeemed {
+    pub token: tokens::NewToken,
+    pub email: String,
+    pub team: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Exchange a valid, unused invite for a new token, atomically.
+pub async fn redeem_invite(db: &PgPool, code: &str, name: &str) -> sqlx::Result<Option<Redeemed>> {
+    let mut tx = db.begin().await?;
+    let row = sqlx::query(
+        "SELECT i.user_id, i.team_id, i.token_days, u.email, t.name AS team
+           FROM invites i JOIN users u ON u.id = i.user_id JOIN teams t ON t.id = i.team_id
+          WHERE i.code_hash = $1 AND i.used_at IS NULL AND i.expires_at > now() AND NOT u.disabled
+          FOR UPDATE OF i",
+    )
+    .bind(code_hash(code))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(r) = row else { return Ok(None) };
+    let (user, team): (Uuid, Uuid) = (r.get("user_id"), r.get("team_id"));
+    let days: i32 = r.get("token_days");
+    let expires_at = Utc::now() + chrono::Duration::days(days as i64);
+    let t = tokens::generate();
+    let token_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO tokens (id, user_id, team_id, hash, prefix, name, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(token_id)
+    .bind(user)
+    .bind(team)
+    .bind(&t.hash)
+    .bind(&t.handle)
+    .bind(name)
+    .bind(expires_at)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE invites SET used_at = now(), token_id = $2 WHERE code_hash = $1")
+        .bind(code_hash(code))
+        .bind(token_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(Redeemed {
+        token: t,
+        email: r.get("email"),
+        team: r.get("team"),
+        expires_at,
+    }))
+}
+
+// ----------------------------------------------------------- console sessions
+
+#[derive(Debug, Clone)]
+pub struct ConsoleUser {
+    pub user_id: Uuid,
+    pub email: String,
+    pub role: String,
+    pub csrf: String,
+}
+
+/// Returns (cookie secret, csrf token). The session lasts 12 hours.
+pub async fn create_session(db: &PgPool, user: Uuid) -> sqlx::Result<(String, String)> {
+    let secret = tokens::generate().secret;
+    let csrf = tokens::generate().secret[tokens::PREFIX.len()..].to_string();
+    sqlx::query(
+        "INSERT INTO console_sessions (id_hash, user_id, csrf, expires_at)
+         VALUES ($1, $2, $3, now() + interval '12 hours')",
+    )
+    .bind(tokens::hash(&secret))
+    .bind(user)
+    .bind(&csrf)
+    .execute(db)
+    .await?;
+    // Opportunistic cleanup of expired sessions.
+    let _ = sqlx::query("DELETE FROM console_sessions WHERE expires_at < now()")
+        .execute(db)
+        .await;
+    Ok((secret, csrf))
+}
+
+pub async fn session_user(db: &PgPool, secret: &str) -> sqlx::Result<Option<ConsoleUser>> {
+    let row = sqlx::query(
+        "SELECT u.id, u.email, u.role, s.csrf FROM console_sessions s JOIN users u ON u.id = s.user_id
+          WHERE s.id_hash = $1 AND s.expires_at > now() AND NOT u.disabled",
+    )
+    .bind(tokens::hash(secret))
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|r| ConsoleUser {
+        user_id: r.get("id"),
+        email: r.get("email"),
+        role: r.get("role"),
+        csrf: r.get("csrf"),
+    }))
+}
+
+pub async fn delete_session(db: &PgPool, secret: &str) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM console_sessions WHERE id_hash = $1")
+        .bind(tokens::hash(secret))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_disabled(db: &PgPool, user: Uuid, disabled: bool) -> sqlx::Result<()> {
+    sqlx::query("UPDATE users SET disabled = $2 WHERE id = $1")
+        .bind(user)
+        .bind(disabled)
+        .execute(db)
+        .await?;
+    if disabled {
+        sqlx::query("DELETE FROM console_sessions WHERE user_id = $1")
+            .bind(user)
+            .execute(db)
+            .await?;
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ reports
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MonthTotals {
+    pub cost_micros: i64,
+    pub requests: i64,
+    pub active_users: i64,
+    pub failed: i64,
+}
+
+pub async fn month_totals(db: &PgPool) -> sqlx::Result<MonthTotals> {
+    let r = sqlx::query(
+        "SELECT COALESCE(SUM(cost_micros) FILTER (WHERE status = 'settled'), 0)::BIGINT AS cost,
+                COUNT(*) FILTER (WHERE status = 'settled') AS requests,
+                COUNT(DISTINCT user_id) FILTER (WHERE status = 'settled') AS users,
+                COUNT(*) FILTER (WHERE status = 'failed') AS failed
+           FROM ledger WHERE at >= date_trunc('month', now())",
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(MonthTotals {
+        cost_micros: r.get("cost"),
+        requests: r.get("requests"),
+        active_users: r.get("users"),
+        failed: r.get("failed"),
+    })
+}
+
+/// Settled spend per day for the last `days` days, oldest first, zero-filled.
+pub async fn daily_spend(db: &PgPool, days: i32) -> sqlx::Result<Vec<(chrono::NaiveDate, i64)>> {
+    let rows = sqlx::query(
+        "SELECT d::date AS day, COALESCE(SUM(l.cost_micros), 0)::BIGINT AS cost
+           FROM generate_series(current_date - ($1 - 1), current_date, interval '1 day') d
+           LEFT JOIN ledger l ON l.at::date = d::date AND l.status = 'settled'
+          GROUP BY d ORDER BY d",
+    )
+    .bind(days)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.iter().map(|r| (r.get("day"), r.get("cost"))).collect())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TeamSpend {
+    pub team: String,
+    pub cost_micros: i64,
+    pub cap_micros: Option<i64>,
+    pub members: i64,
+}
+
+pub async fn team_spend(db: &PgPool) -> sqlx::Result<Vec<TeamSpend>> {
+    let rows = sqlx::query(
+        "SELECT t.name, t.monthly_cap_micros,
+                (SELECT COUNT(*) FROM memberships m WHERE m.team_id = t.id) AS members,
+                COALESCE((SELECT SUM(cost_micros) FROM ledger l WHERE l.team_id = t.id
+                           AND l.status = 'settled' AND l.at >= date_trunc('month', now())), 0)::BIGINT AS cost
+           FROM teams t ORDER BY cost DESC, t.name",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| TeamSpend {
+            team: r.get("name"),
+            cost_micros: r.get("cost"),
+            cap_micros: r.get("monthly_cap_micros"),
+            members: r.get("members"),
+        })
+        .collect())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UserRow {
+    pub email: String,
+    pub name: String,
+    pub role: String,
+    pub disabled: bool,
+    pub cap_micros: Option<i64>,
+    pub spent_micros: i64,
+    pub teams: String,
+}
+
+pub async fn users_with_spend(db: &PgPool) -> sqlx::Result<Vec<UserRow>> {
+    let rows = sqlx::query(
+        "SELECT u.email, u.name, u.role, u.disabled, u.monthly_cap_micros,
+                COALESCE((SELECT string_agg(t.name, ', ' ORDER BY t.name) FROM memberships m
+                           JOIN teams t ON t.id = m.team_id WHERE m.user_id = u.id), '') AS teams,
+                COALESCE((SELECT SUM(cost_micros) FROM ledger l WHERE l.user_id = u.id
+                           AND l.status = 'settled' AND l.at >= date_trunc('month', now())), 0)::BIGINT AS spent
+           FROM users u ORDER BY u.email",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| UserRow {
+            email: r.get("email"),
+            name: r.get("name"),
+            role: r.get("role"),
+            disabled: r.get("disabled"),
+            cap_micros: r.get("monthly_cap_micros"),
+            spent_micros: r.get("spent"),
+            teams: r.get("teams"),
+        })
+        .collect())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TokenRow {
+    pub handle: String,
+    pub email: String,
+    pub team: String,
+    pub name: String,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+pub async fn active_tokens(db: &PgPool) -> sqlx::Result<Vec<TokenRow>> {
+    let rows = sqlx::query(
+        "SELECT k.prefix, u.email, t.name AS team, k.name, k.created_at, k.last_used_at, k.expires_at
+           FROM tokens k JOIN users u ON u.id = k.user_id JOIN teams t ON t.id = k.team_id
+          WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now())
+          ORDER BY k.last_used_at DESC NULLS LAST, k.created_at DESC",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| TokenRow {
+            handle: r.get("prefix"),
+            email: r.get("email"),
+            team: r.get("team"),
+            name: r.get("name"),
+            created_at: r.get("created_at"),
+            last_used_at: r.get("last_used_at"),
+            expires_at: r.get("expires_at"),
+        })
+        .collect())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RequestRow {
+    pub at: DateTime<Utc>,
+    pub email: String,
+    pub team: String,
+    pub model: String,
+    pub status: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cost_micros: i64,
+    pub upstream_status: Option<i32>,
+}
+
+/// Most recent gateway requests, optionally for one user or team.
+pub async fn recent_requests(
+    db: &PgPool,
+    email: Option<&str>,
+    team: Option<&str>,
+    limit: i64,
+) -> sqlx::Result<Vec<RequestRow>> {
+    let rows = sqlx::query(
+        "SELECT l.at, u.email, t.name AS team, l.model, l.status, l.input_tokens, l.output_tokens,
+                l.cache_read_tokens, l.cost_micros, l.upstream_status
+           FROM ledger l JOIN users u ON u.id = l.user_id JOIN teams t ON t.id = l.team_id
+          WHERE ($1::TEXT IS NULL OR u.email = lower($1)) AND ($2::TEXT IS NULL OR t.name = $2)
+          ORDER BY l.at DESC, l.id DESC LIMIT $3",
+    )
+    .bind(email)
+    .bind(team)
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| RequestRow {
+            at: r.get("at"),
+            email: r.get("email"),
+            team: r.get("team"),
+            model: r.get("model"),
+            status: r.get("status"),
+            input_tokens: r.get("input_tokens"),
+            output_tokens: r.get("output_tokens"),
+            cache_read_tokens: r.get("cache_read_tokens"),
+            cost_micros: r.get("cost_micros"),
+            upstream_status: r.get("upstream_status"),
+        })
+        .collect())
+}

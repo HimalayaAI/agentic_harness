@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Users · HAL{% endblock %}
+{% block content %}
+<h1>Users</h1>
+<p class="sub">People who can use the gateway. Budgets are per calendar month; a team's cap applies too.</p>
+
+<div class="card">
+  <h2>Add a user</h2>
+  <form class="row" hx-post="/console/users" hx-target="#flash">
+    <input name="email" type="email" placeholder="email@lab" required aria-label="Email">
+    <input name="name" placeholder="Name (optional)" aria-label="Name">
+    <select name="role" aria-label="Role">
+      <option value="member">member</option>
+      <option value="guest">guest</option>
+      <option value="admin">admin</option>
+    </select>
+    <select name="team" aria-label="Team">
+      <option value="">no team yet</option>
+      {% for t in teams %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
+    </select>
+    <button class="primary" type="submit">Add user</button>
+  </form>
+</div>
+
+<div class="card">
+  <div class="scroll"><table>
+    <thead><tr><th>User</th><th>Role</th><th>Teams</th><th>This month</th><th>Monthly cap</th><th>Access</th></tr></thead>
+    <tbody>
+    {% for u in users %}
+    <tr>
+      <td>
+        <div>{{ u.email }}{% if u.disabled %} <span class="pill bad">disabled</span>{% endif %}</div>
+        {% if !u.name.is_empty() %}<div class="muted">{{ u.name }}</div>{% endif %}
+      </td>
+      <td><span class="pill {{ u.role }}">{{ u.role }}</span></td>
+      <td>{% if u.teams.is_empty() %}<span class="muted">none</span>{% else %}{{ u.teams }}{% endif %}</td>
+      <td style="white-space:nowrap">
+        {% if u.has_cap %}<span class="meter{% if u.over %} over{% endif %}" title="{{ u.pct }}% of {{ u.cap }}"><i style="width: {{ u.pct }}%"></i></span>{% endif %}{{ u.spent }}
+        {% if u.over %} <span class="pill bad">over cap</span>{% else if u.has_cap %} <span class="muted">{{ u.pct }}%</span>{% endif %}
+      </td>
+      <td>
+        <form class="inline" hx-post="/console/users/{{ u.email|urlencode }}/budget" hx-target="#flash">
+          <input name="usd" value="{{ u.cap_input }}" placeholder="none" aria-label="Monthly cap in USD for {{ u.email }}">
+          <button type="submit">Set</button>
+        </form>
+      </td>
+      <td>
+        <div class="row" id="invite-{{ loop.index }}">
+          {% if !u.first_team.is_empty() && !u.disabled %}
+          <form class="inline" hx-post="/console/users/{{ u.email|urlencode }}/invite" hx-target="#invite-{{ loop.index }}" hx-swap="innerHTML">
+            <input type="hidden" name="team" value="{{ u.first_team }}">
+            <button type="submit" title="Create a one-time login code for {{ u.first_team }}">Invite</button>
+          </form>
+          {% endif %}
+          {% if u.email != nav.email %}
+          <form class="inline" hx-post="/console/users/{{ u.email|urlencode }}/disabled" hx-target="#flash"
+                {% if !u.disabled %}hx-confirm="Disable {{ u.email }}? Their tokens stop working immediately."{% endif %}>
+            <input type="hidden" name="disabled" value="{% if u.disabled %}false{% else %}true{% endif %}">
+            <button type="submit" class="{% if !u.disabled %}danger{% endif %}">{% if u.disabled %}Enable{% else %}Disable{% endif %}</button>
+          </form>
+          {% endif %}
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+{% endblock %}

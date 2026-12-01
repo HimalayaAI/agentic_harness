@@ -106,7 +106,18 @@ enum Cmd {
         run: RunArgs,
     },
     /// Log in to a HAL gateway (hald) with a token from your admin.
-    Login { gateway_url: String, token: String },
+    ///
+    ///   hal login https://hal.lab --invite ABCD-EFGH-JKLM   (from your admin)
+    ///   hal login https://hal.lab hal_vt_…                 (a token you were given)
+    Login {
+        gateway_url: String,
+        /// A token issued to you (`hal_vt_…`).
+        #[arg(required_unless_present = "invite", conflicts_with = "invite")]
+        token: Option<String>,
+        /// A one-time invite code; this machine turns it into its own token.
+        #[arg(long)]
+        invite: Option<String>,
+    },
     /// Forget the stored gateway credentials.
     Logout,
     /// Administer users, teams, tokens and budgets on the gateway.
@@ -164,7 +175,15 @@ async fn run(cli: Cli) -> Result<i32> {
             trials,
             run,
         }) => eval::run(&dir, filter.as_deref(), trials, &run).await,
-        Some(Cmd::Login { gateway_url, token }) => gateway::login(&gateway_url, &token).await,
+        Some(Cmd::Login {
+            gateway_url,
+            token,
+            invite,
+        }) => match (token, invite) {
+            (_, Some(code)) => gateway::login_invite(&gateway_url, &code).await,
+            (Some(t), None) => gateway::login(&gateway_url, &t).await,
+            (None, None) => unreachable!("clap requires one"),
+        },
         Some(Cmd::Logout) => {
             if let Some(p) = gateway::credentials_path().filter(|p| p.exists()) {
                 std::fs::remove_file(&p)?;

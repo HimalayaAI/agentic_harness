@@ -75,6 +75,10 @@ pub struct App {
     pub expanded: bool,
     pub tick: u64,
     pub reduced_motion: bool,
+    /// Graphics tier for the yeti, detected once at startup.
+    pub graphics: crate::yeti::Tier,
+    /// How the last turn ended, and when (picks the yeti's pose).
+    pub last_end: Option<(EndReason, Instant)>,
     pub ctrl_c_at: Option<Instant>,
     pub status_msg: Option<(String, Instant)>,
     pub session_id: Option<String>,
@@ -121,6 +125,8 @@ impl App {
             expanded: false,
             tick: 0,
             reduced_motion,
+            graphics: crate::yeti::detect(),
+            last_end: None,
             ctrl_c_at: None,
             status_msg: None,
             session_id,
@@ -135,9 +141,34 @@ impl App {
     }
 
     /// Start a turn: show the user message and mark busy.
+    /// The yeti's pose: waiting on the human, working, a short summit or
+    /// error moment after a turn ends, otherwise idle.
+    pub fn yeti_pose(&self) -> crate::yeti::Pose {
+        use crate::yeti::Pose;
+        if self.approval.is_some() {
+            return Pose::Waiting;
+        }
+        if self.busy {
+            return if self.reduced_motion {
+                Pose::Idle
+            } else {
+                Pose::Working(self.tick)
+            };
+        }
+        match self.last_end {
+            Some((r, at)) if at.elapsed() < Duration::from_secs(8) => match r {
+                EndReason::Done => Pose::Summit,
+                EndReason::Interrupted => Pose::Idle,
+                _ => Pose::Error,
+            },
+            _ => Pose::Idle,
+        }
+    }
+
     pub fn begin_turn(&mut self, text: &str) {
         self.entries.push(Entry::User(text.to_owned()));
         self.busy = true;
+        self.last_end = None;
         self.turn_started = Some(Instant::now());
         self.stream_open = false;
         self.scroll = 0;
@@ -204,6 +235,7 @@ impl App {
             )),
             AgentEvent::TurnEnded { reason, detail, facts } => {
                 self.busy = false;
+                self.last_end = Some((reason, Instant::now()));
                 // HAL's own record of the turn, beside the model's summary.
                 if let Some(f) = facts.summary() {
                     let failed = facts.last_check.as_ref().is_some_and(|c| !c.ok);
@@ -224,6 +256,11 @@ impl App {
                         self.entries.push(Entry::Info(format!("done in {secs:.1}s · ${:.4} this session", self.session_cost)));
                     }
                     EndReason::Interrupted => self.entries.push(Entry::Notice(NoticeLevel::Warn, "interrupted · nothing was lost; tell HAL what to do instead".into())),
+                    // The notice line already says "error:"; don't repeat it.
+                    EndReason::Error => self.entries.push(Entry::Notice(
+                        NoticeLevel::Error,
+                        detail.unwrap_or_else(|| "the turn failed".into()),
+                    )),
                     other => self.entries.push(Entry::Notice(
                         NoticeLevel::Error,
                         format!("{}: {}", end_label(other), detail.unwrap_or_default()),

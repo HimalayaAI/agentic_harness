@@ -16,10 +16,8 @@ use std::time::Duration;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const ACCENT: Color = Color::Rgb(64, 207, 222); // HAL turquoise
-const BLUE: Color = Color::Rgb(16, 110, 253);
 
-/// Small static yeti for the rail: brand at the edges, never in prompts.
-const YETI: [&str; 4] = [" ▄█▀▀█▄ ", " █ ◕◕ █ ", " ▀█▄▄█▀ ", "  ▀▀▀▀  "];
+use crate::yeti::{self, Pose, Tier};
 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
@@ -76,13 +74,44 @@ fn transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     for e in &app.entries {
         match e {
             Entry::Banner(lines) => {
-                for (i, l) in lines.iter().enumerate() {
-                    let style = if i == 0 {
-                        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
-                    } else {
-                        dim
-                    };
-                    out.push(Line::from(Span::styled(format!(" {l}"), style)));
+                let text: Vec<Line<'static>> = lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| {
+                        let style = if i == 0 {
+                            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+                        } else {
+                            dim
+                        };
+                        Line::from(Span::styled(l.clone(), style))
+                    })
+                    .collect();
+                // Welcome: a static yeti beside the banner when it fits
+                // (brand at the edges, findings/10 §B9).
+                let sprite = if width >= 40 {
+                    yeti::lines(Pose::Idle, app.graphics)
+                } else {
+                    vec![]
+                };
+                if sprite.is_empty() {
+                    out.extend(text.into_iter().map(|l| {
+                        let mut spans = vec![Span::raw(" ")];
+                        spans.extend(l.spans);
+                        Line::from(spans)
+                    }));
+                } else {
+                    out.push(Line::default());
+                    // Center the text block on the sprite's rows.
+                    let pad = sprite.len().saturating_sub(text.len()) / 2;
+                    for (i, row) in sprite.into_iter().enumerate() {
+                        let mut spans = vec![Span::raw(" ")];
+                        spans.extend(row.spans);
+                        spans.push(Span::raw("  "));
+                        if let Some(t) = i.checked_sub(pad).and_then(|j| text.get(j)) {
+                            spans.extend(t.spans.clone());
+                        }
+                        out.push(Line::from(spans));
+                    }
                 }
             }
             Entry::User(t) => {
@@ -260,20 +289,24 @@ fn draw_transcript(f: &mut Frame, app: &App, area: Rect) {
 fn draw_rail(f: &mut Frame, app: &App, area: Rect) {
     let dim = Style::default().fg(Color::DarkGray);
     let mut lines: Vec<Line> = Vec::new();
-    // Yeti: shown only while working or idle-static; one animated region max.
-    for (i, row) in YETI.iter().enumerate() {
-        let bob = app.busy && !app.reduced_motion && (app.tick / 5) % 2 == 1 && i == 1;
-        let s = if bob {
-            row.replace('◕', "◔")
-        } else {
-            row.to_string()
-        };
-        lines.push(Line::from(Span::styled(
-            format!("  {s}"),
-            Style::default().fg(if app.busy { ACCENT } else { BLUE }),
-        )));
+    // Yeti: the rail's only animated region. Shown while working, waiting on
+    // the human, or for a moment after a turn ends; the welcome banner has
+    // the idle one (findings/10 §E).
+    let pose = app.yeti_pose();
+    let sprite = if pose == Pose::Idle {
+        vec![]
+    } else {
+        yeti::lines(pose, app.graphics)
+    };
+    if !sprite.is_empty() {
+        lines.push(Line::default());
+        for row in sprite {
+            let mut spans = vec![Span::raw("  ")];
+            spans.extend(row.spans);
+            lines.push(Line::from(spans));
+        }
+        lines.push(Line::default());
     }
-    lines.push(Line::default());
     let pct = if app.context_window > 0 {
         app.context_tokens as f64 / app.context_window as f64
     } else {
@@ -417,7 +450,18 @@ fn mode_color(m: Mode) -> Color {
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     let dim = Style::default().fg(Color::DarkGray);
     let mode = app.mode.get();
-    let mut spans = vec![
+    let mut spans = Vec::new();
+    // Below the rail width the yeti shrinks to a one-cell mark (findings/10 §E).
+    if area.width < 112 && app.graphics != Tier::Off {
+        let c = match app.yeti_pose() {
+            Pose::Working(_) | Pose::Summit => ACCENT,
+            Pose::Waiting => Color::Yellow,
+            Pose::Error => Color::Red,
+            Pose::Idle => Color::Rgb(238, 243, 248),
+        };
+        spans.push(Span::styled("▲ ", Style::default().fg(c)));
+    }
+    spans.extend([
         Span::styled(
             format!(" {} ", mode.label()),
             Style::default().fg(Color::Black).bg(mode_color(mode)),
@@ -437,7 +481,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
                 Style::default().fg(Color::Yellow)
             },
         ),
-    ];
+    ]);
     if let Some((msg, at)) = &app.status_msg {
         if at.elapsed() < Duration::from_secs(4) {
             spans.push(Span::styled(

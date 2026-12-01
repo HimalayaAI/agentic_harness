@@ -9,6 +9,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod admin;
+pub mod console;
 pub mod db;
 pub mod gateway;
 pub mod tokens;
@@ -68,6 +69,9 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/tokens/{prefix}", delete(admin::revoke_token))
         .route("/admin/budgets", put(admin::set_budget))
         .route("/admin/usage", get(admin::usage))
+        .route("/admin/invites", post(admin::create_invite))
+        .route("/auth/invite", post(admin::redeem_invite))
+        .merge(console::routes())
         .with_state(state)
 }
 

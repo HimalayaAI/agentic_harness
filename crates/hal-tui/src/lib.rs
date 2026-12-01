@@ -6,6 +6,7 @@ mod input;
 mod palette;
 mod ui;
 mod wrap;
+pub mod yeti;
 
 use anyhow::Result;
 use app::{Action, App};

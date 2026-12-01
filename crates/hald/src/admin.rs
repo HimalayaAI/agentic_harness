@@ -296,3 +296,69 @@ pub async fn usage(State(s): State<AppState>, h: HeaderMap) -> Response {
         Err(e) => db_err(e),
     }
 }
+
+#[derive(Deserialize)]
+pub struct NewInvite {
+    email: String,
+    team: String,
+    /// Lifetime of the token the invite turns into (default 90 days).
+    token_days: Option<i32>,
+}
+
+pub async fn create_invite(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(b): Json<NewInvite>,
+) -> Response {
+    let me = guard!(admin(&s, &h).await);
+    let (Ok(Some(u)), Ok(Some(t))) = (
+        db::user_id(&s.db, &b.email).await,
+        db::team_id(&s.db, &b.team).await,
+    ) else {
+        return api_error(404, "not_found_error", "no such user or team");
+    };
+    if !db::is_member(&s.db, u, t).await.unwrap_or(false) {
+        return api_error(
+            400,
+            "invalid_request_error",
+            format!("{} is not in team {}", b.email, b.team),
+        );
+    }
+    match db::create_invite(&s.db, u, t, me.user_id, b.token_days.unwrap_or(90)).await {
+        Ok((code, expires)) => Json(json!({"code": code, "expires_at": expires})).into_response(),
+        Err(e) => db_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Redeem {
+    code: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// Public: exchange an invite code for a token. Codes are single-use and
+/// carry ~60 bits, so guessing one is not practical.
+pub async fn redeem_invite(State(s): State<AppState>, Json(b): Json<Redeem>) -> Response {
+    let name = if b.name.is_empty() {
+        "invite".to_string()
+    } else {
+        b.name.chars().take(64).collect()
+    };
+    match db::redeem_invite(&s.db, &b.code, &name).await {
+        Ok(Some(r)) => Json(json!({
+            "token": r.token.secret,
+            "handle": r.token.handle,
+            "email": r.email,
+            "team": r.team,
+            "expires_at": r.expires_at,
+        }))
+        .into_response(),
+        Ok(None) => api_error(
+            401,
+            "authentication_error",
+            "invite code is invalid, already used or expired; ask your admin for a new one",
+        ),
+        Err(e) => db_err(e),
+    }
+}

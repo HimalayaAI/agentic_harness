@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Teams · HAL{% endblock %}
+{% block content %}
+<h1>Teams</h1>
+<p class="sub">A token acts for one person in one team. The team's monthly cap covers everyone in it.</p>
+
+<div class="card">
+  <h2>Create a team</h2>
+  <form class="row" hx-post="/console/teams" hx-target="#flash">
+    <input name="name" placeholder="team name" required aria-label="Team name">
+    <input name="usd" placeholder="monthly cap, USD (optional)" aria-label="Monthly cap in USD">
+    <button class="primary" type="submit">Create</button>
+  </form>
+</div>
+
+<div class="card">
+  {% if teams.is_empty() %}<p class="muted">No teams yet.</p>{% else %}
+  <div class="scroll"><table>
+    <thead><tr><th>Team</th><th class="num">Members</th><th>Spent this month</th><th>Monthly cap</th><th>Add member</th></tr></thead>
+    <tbody>
+    {% for t in teams %}
+    <tr>
+      <td><a href="/console/requests?team={{ t.team|urlencode }}">{{ t.team }}</a></td>
+      <td class="num">{{ t.members }}</td>
+      <td style="white-space:nowrap">
+        {% if t.has_cap %}<span class="meter{% if t.over %} over{% endif %}" title="{{ t.pct }}% of cap"><i style="width: {{ t.pct }}%"></i></span>{% endif %}{{ t.spent }}
+        {% if t.over %} <span class="pill bad">cap reached</span>{% endif %}
+      </td>
+      <td>
+        <form class="inline" hx-post="/console/teams/{{ t.team|urlencode }}/budget" hx-target="#flash">
+          <input name="usd" placeholder="{{ t.cap }}" aria-label="Monthly cap in USD for {{ t.team }}">
+          <button type="submit">Set</button>
+        </form>
+      </td>
+      <td>
+        <form class="inline" hx-post="/console/teams/{{ t.team|urlencode }}/members" hx-target="#flash">
+          <select name="email" aria-label="User to add to {{ t.team }}">
+            {% for e in emails %}<option value="{{ e }}">{{ e }}</option>{% endfor %}
+          </select>
+          <label class="muted" style="font-size:12px"><input type="checkbox" name="lead" value="1"> lead</label>
+          <button type="submit">Add</button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</div>
+{% endblock %}

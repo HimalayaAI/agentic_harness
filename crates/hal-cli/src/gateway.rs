@@ -115,10 +115,63 @@ pub async fn login(url: &str, token: &str) -> Result<i32> {
     Ok(0)
 }
 
+/// Redeem an invite: the token is created for, and only ever seen by, this machine.
+pub async fn login_invite(url: &str, code: &str) -> Result<i32> {
+    let base = url.trim_end_matches('/').to_string();
+    let host = std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|h| h.trim().to_string())
+        .unwrap_or_else(|| "cli".into());
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/auth/invite"))
+        .json(&json!({"code": code, "name": host}))
+        .send()
+        .await
+        .with_context(|| format!("reaching {base}"))?;
+    let status = resp.status();
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        bail!(
+            "{}",
+            v["error"]["message"]
+                .as_str()
+                .unwrap_or("the invite was refused")
+        );
+    }
+    let token = v["token"].as_str().context("no token in the reply")?;
+    let p = save_credentials(&Credentials {
+        gateway_url: base,
+        token: token.to_string(),
+    })?;
+    println!(
+        "logged in as {} in team {} · token {}… expires {} · saved to {}",
+        v["email"].as_str().unwrap_or("?"),
+        v["team"].as_str().unwrap_or("?"),
+        v["handle"].as_str().unwrap_or("?"),
+        v["expires_at"]
+            .as_str()
+            .unwrap_or("?")
+            .get(..10)
+            .unwrap_or("?"),
+        p.display()
+    );
+    Ok(0)
+}
+
 #[derive(Subcommand, Debug)]
 pub enum AdminCmd {
     /// Who the current token belongs to.
     Whoami,
+    /// Create a one-time invite code (7 days) that a member redeems with `hal login --invite`.
+    Invite {
+        email: String,
+        #[arg(long)]
+        team: String,
+        /// Lifetime of the token the invite becomes.
+        #[arg(long, default_value_t = 90)]
+        days: i32,
+    },
     /// Manage users.
     #[command(subcommand)]
     User(UserCmd),
@@ -204,7 +257,30 @@ pub async fn admin(cmd: AdminCmd) -> Result<i32> {
     match cmd {
         AdminCmd::Whoami => {
             let v = c.call(M::GET, "/admin/whoami", None).await?;
-            println!("{} · {} · team {}", v["email"], v["role"], v["team"]);
+            let f = |k: &str| v[k].as_str().unwrap_or("?").to_string();
+            println!("{} · {} · team {}", f("email"), f("role"), f("team"));
+        }
+        AdminCmd::Invite { email, team, days } => {
+            let v = c
+                .call(
+                    M::POST,
+                    "/admin/invites",
+                    Some(json!({"email": email, "team": team, "token_days": days})),
+                )
+                .await?;
+            println!(
+                "invite for {email} in {team} (single use, expires {}):",
+                v["expires_at"]
+                    .as_str()
+                    .unwrap_or("?")
+                    .get(..10)
+                    .unwrap_or("?")
+            );
+            println!(
+                "  hal login {} --invite {}",
+                c.base,
+                v["code"].as_str().unwrap_or("")
+            );
         }
         AdminCmd::User(UserCmd::Add { email, role, name }) => {
             c.call(

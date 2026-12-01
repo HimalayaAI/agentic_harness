@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}HAL console{% endblock %}</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f6f6f4; --surface: #ffffff; --surface-2: #efefec; --border: #e2e2de;
+  --text: #191919; --text-2: #666666; --text-3: #8a8a86;
+  --accent: #257de0; --accent-ink: #1d63b3;
+  --series-1: #257de0;
+  --good: #0f7b3a; --warn: #a15c00; --bad: #c62f2f;
+  --bad-bg: #fdecec; --good-bg: #e8f5ec;
+  --radius: 8px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --bg: #121212; --surface: #191919; --surface-2: #242424; --border: #2e2e2e;
+    --text: #efefef; --text-2: #9c9c9c; --text-3: #777777;
+    --accent: #338ced; --accent-ink: #6aaaf2;
+    --series-1: #338ced;
+    --good: #4cc27a; --warn: #e0a030; --bad: #ef6b6b;
+    --bad-bg: #3a1d1d; --good-bg: #17301f;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121212; --surface: #191919; --surface-2: #242424; --border: #2e2e2e;
+  --text: #efefef; --text-2: #9c9c9c; --text-3: #777777;
+  --accent: #338ced; --accent-ink: #6aaaf2; --series-1: #338ced;
+  --good: #4cc27a; --warn: #e0a030; --bad: #ef6b6b; --bad-bg: #3a1d1d; --good-bg: #17301f;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: var(--accent-ink); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.shell { display: grid; grid-template-columns: 200px minmax(0, 1fr); min-height: 100vh; }
+.shell > * { min-width: 0; }
+nav.side { background: var(--surface); border-right: 1px solid var(--border); padding: 20px 12px;
+  display: flex; flex-direction: column; gap: 2px; }
+nav.side .brand { font-weight: 650; letter-spacing: .02em; padding: 0 10px 16px; }
+nav.side .brand small { display: block; color: var(--text-3); font-weight: 400; font-size: 12px; }
+nav.side a { color: var(--text-2); padding: 7px 10px; border-radius: 6px; }
+nav.side a:hover { background: var(--surface-2); text-decoration: none; color: var(--text); }
+nav.side a.on { background: var(--surface-2); color: var(--text); font-weight: 600; }
+nav.side .me { margin-top: auto; padding: 10px; color: var(--text-3); font-size: 12px; word-break: break-all; }
+nav.side .me button { margin-top: 6px; }
+main { padding: 28px 32px 48px; max-width: 1180px; width: 100%; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+.sub { color: var(--text-2); margin: 0 0 22px; }
+h2 { font-size: 14px; margin: 0 0 12px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; margin-bottom: 20px; }
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+.tile .k { color: var(--text-2); font-size: 12px; }
+.tile .v { font-size: 24px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-weight: 600; color: var(--text-2); font-size: 12px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+td { padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+tr:last-child td { border-bottom: 0; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.muted { color: var(--text-3); }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; background: var(--surface-2); color: var(--text-2); }
+.pill.admin { color: var(--accent-ink); }
+.pill.bad { background: var(--bad-bg); color: var(--bad); }
+.pill.good { background: var(--good-bg); color: var(--good); }
+input, select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 8px; }
+input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button { font: inherit; cursor: pointer; border-radius: 6px; padding: 6px 12px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { color: var(--bad); }
+button.link { border: 0; background: none; padding: 0; color: var(--accent-ink); }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.inline { display: inline-flex; gap: 6px; align-items: center; }
+.inline input { width: 90px; }
+.meter { width: 120px; height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 8px; }
+.meter > i { display: block; height: 100%; background: var(--series-1); border-radius: 3px; }
+.meter.over > i { background: var(--bad); }
+#flash:empty { display: none; }
+.flash { padding: 10px 14px; border-radius: var(--radius); margin-bottom: 16px; }
+.flash.bad { background: var(--bad-bg); color: var(--bad); }
+.flash.good { background: var(--good-bg); color: var(--good); }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.scroll { overflow-x: auto; }
+details summary { cursor: pointer; color: var(--text-2); }
+@media (max-width: 760px) {
+  .shell { grid-template-columns: 1fr; }
+  nav.side { flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--border); padding: 10px 16px; }
+  nav.side .brand { padding: 6px 10px; width: 100%; }
+  nav.side .me { display: none; }
+  main { padding: 20px 16px 40px; }
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tile .v { font-size: 20px; }
+  /* Charts keep a readable size and scroll sideways instead of shrinking. */
+  .chart-wrap { overflow-x: auto; }
+  .chart-wrap .chart { min-width: 720px; }
+}
+</style>
+</head>
+<body hx-headers='{"x-csrf-token": "{{ nav.csrf }}"}'>
+<div class="shell">
+  <nav class="side" aria-label="Console">
+    <div class="brand">HAL<small>Himalaya AI Labs</small></div>
+    <a href="/console/" class="{% if nav.active == "overview" %}on{% endif %}">Overview</a>
+    <a href="/console/users" class="{% if nav.active == "users" %}on{% endif %}">Users</a>
+    <a href="/console/teams" class="{% if nav.active == "teams" %}on{% endif %}">Teams</a>
+    <a href="/console/tokens" class="{% if nav.active == "tokens" %}on{% endif %}">Tokens</a>
+    <a href="/console/requests" class="{% if nav.active == "requests" %}on{% endif %}">Requests</a>
+    <div class="me">{{ nav.email }}<br><button class="link" hx-post="/console/logout">Sign out</button></div>
+  </nav>
+  <main>
+    <div id="flash"></div>
+    {% block content %}{% endblock %}
+  </main>
+</div>
+<script src="/console/static/htmx.js"></script>
+</body>
+</html>
