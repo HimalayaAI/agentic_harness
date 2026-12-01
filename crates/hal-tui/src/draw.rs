@@ -70,9 +70,51 @@ pub fn placement(t: &Term, area: Rect) -> (u16, u16) {
     (x, area.y)
 }
 
+/// Complex-script text to print straight to the terminal after a frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Raw {
+    pub x: u16,
+    pub y: u16,
+    pub text: String,
+    pub fg: Option<Color>,
+    pub bg: Option<Color>,
+}
+
+/// Print the frame's complex-script runs over their reserved cells. The
+/// terminal shapes Devanagari itself (conjuncts, vowel signs), which a
+/// cell-by-cell buffer can't express without leaving holes.
+pub fn print_raw(raws: &[Raw]) -> std::io::Result<()> {
+    use crossterm::style::{
+        Attribute, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor,
+    };
+    use crossterm::{cursor::MoveTo, queue};
+    use std::io::Write;
+    if raws.is_empty() {
+        return Ok(());
+    }
+    let ct = |c: Color| match c {
+        Color::Rgb(r, g, b) => crossterm::style::Color::Rgb { r, g, b },
+        Color::Indexed(i) => crossterm::style::Color::AnsiValue(i),
+        _ => crossterm::style::Color::Reset,
+    };
+    let mut out = std::io::stdout();
+    for r in raws {
+        queue!(out, MoveTo(r.x, r.y), SetAttribute(Attribute::Reset))?;
+        if let Some(c) = r.fg {
+            queue!(out, SetForegroundColor(ct(c)))?;
+        }
+        if let Some(c) = r.bg {
+            queue!(out, SetBackgroundColor(ct(c)))?;
+        }
+        queue!(out, Print(&r.text), ResetColor)?;
+    }
+    out.flush()
+}
+
 /// Copy rows `[skip, skip + area.height)` of `t` into `buf`, centred in
-/// `area`. Cells outside the grid get the grid's background.
-pub fn blit(t: &Term, buf: &mut Buffer, area: Rect, skip: i32, mode: ColorMode) {
+/// `area`. Cells outside the grid get the grid's background. Returns the
+/// complex-script runs for [`print_raw`] once the frame is flushed.
+pub fn blit(t: &Term, buf: &mut Buffer, area: Rect, skip: i32, mode: ColorMode) -> Vec<Raw> {
     let bg_all = mode.color(t.bg);
     // Paint the whole area in the base background first.
     for y in area.y..area.y + area.height {
@@ -113,18 +155,35 @@ pub fn blit(t: &Term, buf: &mut Buffer, area: Rect, skip: i32, mode: ColorMode) 
         }
     }
     // Complex-script text (Devanagari) is handed to the terminal as a whole
-    // string, never laid out cell by cell.
+    // string, never laid out cell by cell. Its cells are reserved as hidden
+    // blanks: they differ from plain blanks, so when the text goes away the
+    // buffer diff repaints them and no stale glyphs are left behind.
+    let mut raws = vec![];
     for o in &t.overlays {
         let ty = o.row as i32 - skip;
         if ty < 0 || ty >= area.height as i32 {
             continue;
         }
-        let mut st = Style::default().bg(bg_all.unwrap_or(Color::Reset));
-        if let Some(fg) = mode.color(o.fg) {
-            st = st.fg(fg);
+        let (x, y) = (ox + o.col, oy + ty as u16);
+        let w = unicode_width::UnicodeWidthStr::width(o.text.as_str()) as u16 + 1;
+        let st = Style::default()
+            .bg(bg_all.unwrap_or(Color::Reset))
+            .add_modifier(Modifier::HIDDEN);
+        for xx in x..(x + w).min(area.x + area.width) {
+            if let Some(c) = buf.cell_mut((xx, y)) {
+                c.set_char(' ');
+                c.set_style(st);
+            }
         }
-        buf.set_string(ox + o.col, oy + ty as u16, &o.text, st);
+        raws.push(Raw {
+            x,
+            y,
+            text: o.text.clone(),
+            fg: mode.color(o.fg),
+            bg: bg_all,
+        });
     }
+    raws
 }
 
 /// The panel shown below 80 columns.

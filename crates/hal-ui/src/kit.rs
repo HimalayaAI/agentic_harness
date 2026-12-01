@@ -1,6 +1,7 @@
 //! Reusable widgets (reference/kit.py, plus the variants screens.py defines
 //! for the core session screens). Every widget draws at the exact columns of
-//! the reference, on a grid `COLS` wide.
+//! the reference. Widths come from the grid (`t.cols`), which is `COLS` for
+//! every reference screen, so narrower live terminals reflow instead of clip.
 
 use crate::sprites::{self, Pose};
 use crate::term::*;
@@ -126,7 +127,7 @@ pub fn header(t: &mut Term, model: &str, who: &str, r: Role) {
     let wn = who.chars().count() as i32;
     let rn = r.label().chars().count() as i32;
     let x = t.put(
-        COLS - 3 - wn - rn - 3,
+        t.cols - 3 - wn - rn - 3,
         0,
         &format!("{who} "),
         FG,
@@ -158,7 +159,7 @@ pub fn header_plain(t: &mut Term, model: &str, cwd: &str) {
 
 /// The user's message on a full-width panel bar.
 pub fn user(t: &mut Term, y: i32, text: &str) {
-    t.fill(0, y, COLS, 1, PANEL);
+    t.fill(0, y, t.cols, 1, PANEL);
     t.segs(
         1,
         y,
@@ -209,7 +210,7 @@ pub fn tool(
     );
     if !res.is_empty() {
         t.rput(
-            COLS - 3,
+            t.cols - 3,
             y,
             res,
             if state == ToolState::Fail { BAD } else { DIM },
@@ -221,7 +222,7 @@ pub fn tool(
 
 /// kit.prompt: 3-row box; the placeholder shows a block cursor on its first letter.
 pub fn prompt(t: &mut Term, y: i32, text: &str, ph: bool) {
-    t.frame(1, y, COLS - 2, 3, BORDER, None, None);
+    t.frame(1, y, t.cols - 2, 3, BORDER, None, None);
     t.put(3, y + 1, "❯", TURQ, None, true);
     let first: String = text.chars().take(1).collect();
     let rest: String = text.chars().skip(1).collect();
@@ -244,7 +245,7 @@ pub fn prompt(t: &mut Term, y: i32, text: &str, ph: bool) {
 /// screens.prompt_box (core screens): placeholder dim with a block cursor on
 /// its first letter, or typed text with a turquoise block after it.
 pub fn prompt_box(t: &mut Term, y: i32, text: &str, placeholder: bool, cursor: bool) {
-    t.frame(1, y, COLS - 2, 3, BORDER, None, None);
+    t.frame(1, y, t.cols - 2, 3, BORDER, None, None);
     t.put(3, y + 1, "❯", TURQ, None, true);
     t.put(
         5,
@@ -271,11 +272,11 @@ pub fn prompt_box(t: &mut Term, y: i32, text: &str, placeholder: bool, cursor: b
 
 /// Status bar: left segments on the bar colour, dim right text.
 pub fn status(t: &mut Term, y: i32, left: &[(&str, Rgb, bool)], right: &str) {
-    t.put(0, y, &" ".repeat(COLS as usize), FG, Some(SBG), false);
+    t.put(0, y, &" ".repeat(t.cols as usize), FG, Some(SBG), false);
     let segs: Vec<Seg> = left.iter().map(|&(s, c, b)| (s, c, b, Some(SBG))).collect();
     t.segs(1, y, &segs);
     if !right.is_empty() {
-        t.rput(COLS - 1, y, right, DIM, Some(SBG), false);
+        t.rput(t.cols - 1, y, right, DIM, Some(SBG), false);
     }
 }
 
@@ -468,7 +469,7 @@ pub fn stage(
     t.boxed(
         1,
         y,
-        COLS - 2,
+        t.cols - 2,
         h,
         col,
         Some(title),

@@ -102,6 +102,7 @@ pub async fn yeti_sheet() -> Result<()> {
         let (mut frame, mut scroll, mut focused) = (0u32, 0i32, true);
         loop {
             let t = sheet::yeti_sheet(frame);
+            let mut raws = vec![];
             term.draw(|f| {
                 let area = f.area();
                 if area.width < 80 {
@@ -110,8 +111,9 @@ pub async fn yeti_sheet() -> Result<()> {
                 }
                 let max = (t.rows - area.height as i32).max(0);
                 scroll = scroll.clamp(0, max);
-                draw::blit(&t, f.buffer_mut(), area, scroll, mode);
+                raws = draw::blit(&t, f.buffer_mut(), area, scroll, mode);
             })?;
+            draw::print_raw(&raws)?;
             tokio::select! {
                 _ = tick.tick() => {
                     if focused && !reduce {
@@ -133,6 +135,117 @@ pub async fn yeti_sheet() -> Result<()> {
                     Event::FocusGained => focused = true,
                     _ => {}
                 },
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    restore();
+    result
+}
+
+/// `hal demo <id|all>`: plays the scripted events for a mockup through the
+/// real event bus and screens, then keeps animating. → / space next,
+/// ← previous, r replay, q quits.
+pub async fn demo(ids: Vec<&'static str>) -> Result<()> {
+    use hal_ui::demo as d;
+    use hal_ui::model::Session;
+    use hal_ui::screens::core;
+    enable_raw_mode()?;
+    execute!(
+        std::io::stdout(),
+        EnterAlternateScreen,
+        crossterm::event::EnableFocusChange
+    )?;
+    let restore = || {
+        let _ = execute!(
+            std::io::stdout(),
+            crossterm::event::DisableFocusChange,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+        let _ = disable_raw_mode();
+    };
+    let result = async {
+        let mut term = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
+        term.clear()?;
+        let mode = ColorMode::detect();
+        let mut events = EventStream::new();
+        let mut tick = tokio::time::interval(Duration::from_millis(260));
+        let reduce = reduce_motion();
+        let (mut idx, mut frame, mut focused) = (0usize, 0u32, true);
+        // Scripted playback for the core screens.
+        let script = |id: &str| -> Option<Vec<d::Step>> {
+            Some(match id {
+                "03_working" => d::working(0),
+                "04_edit_permission" => d::edit_permission(),
+                "05_summit_subagents" => d::summit(0),
+                "06_summit_done" => d::done(),
+                _ => return None,
+            })
+        };
+        let mut steps: Vec<d::Step> = script(ids[0]).unwrap_or_default();
+        let mut session = Session::default();
+        let mut next_at = Instant::now();
+        let mut boot_start = Instant::now();
+        loop {
+            let id = ids[idx];
+            // Advance the script by wall-clock time: each step waits its
+            // delay, then applies.
+            while !steps.is_empty() && Instant::now() >= next_at + Duration::from_millis(steps[0].0)
+            {
+                next_at += Duration::from_millis(steps[0].0);
+                let (_, ev) = steps.remove(0);
+                session.apply(ev);
+            }
+            let t = if id == "01_boot" {
+                let tt = boot_start
+                    .elapsed()
+                    .as_secs_f64()
+                    .min(hal_ui::screens::boot::BOOT_SECS);
+                hal_ui::screens::boot::boot_frame(tt, d::MODEL)
+            } else if !steps.is_empty() {
+                core::session(&session, d::rows_for(id), frame)
+            } else {
+                d::render(id, frame).unwrap_or_else(|| hal_ui::Term::new(112, 40))
+            };
+            let mut raws = vec![];
+            term.draw(|f| {
+                let area = f.area();
+                if area.width < 80 {
+                    draw::too_narrow(f.buffer_mut(), area, mode);
+                    return;
+                }
+                raws = draw::blit(&t, f.buffer_mut(), area, 0, mode);
+            })?;
+            draw::print_raw(&raws)?;
+            let mut jump: Option<isize> = None;
+            tokio::select! {
+                _ = tick.tick() => {
+                    if focused && !reduce {
+                        frame = frame.wrapping_add(1);
+                    }
+                }
+                Some(Ok(ev)) = events.next() => match ev {
+                    Event::Key(k) if k.kind == KeyEventKind::Press => match k.code {
+                        KeyCode::Char('q') | KeyCode::Esc => break,
+                        KeyCode::Right | KeyCode::Char(' ') | KeyCode::Char('n') => jump = Some(1),
+                        KeyCode::Left | KeyCode::Char('p') => jump = Some(-1),
+                        KeyCode::Char('r') => jump = Some(0),
+                        _ => {}
+                    },
+                    Event::FocusLost => focused = false,
+                    Event::FocusGained => focused = true,
+                    _ => {}
+                },
+            }
+            if let Some(j) = jump {
+                idx = (idx as isize + j).rem_euclid(ids.len() as isize) as usize;
+                steps = script(ids[idx]).unwrap_or_default();
+                session = Session::default();
+                next_at = Instant::now();
+                boot_start = Instant::now();
+                frame = 0;
             }
         }
         Ok::<_, anyhow::Error>(())

@@ -3,8 +3,11 @@
 //! yeti (`sprites`), the 3D logo boot (`logo3d`), and the screens. Pure: no
 //! IO, no terminal. `hal-tui` draws these grids to the screen.
 
+pub mod demo;
 pub mod kit;
 pub mod logo3d;
+pub mod model;
+pub mod policy;
 pub mod pyrand;
 pub mod screens;
 pub mod sprites;

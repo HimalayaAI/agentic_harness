@@ -1,20 +1,18 @@
-//! HAL terminal UI. The agent runs on its own task; the UI talks to it over
-//! channels, so typing, scrolling and mode switches never wait on the model.
+//! HAL terminal UI. The agent runs on its own task; the UI listens to its
+//! events (adapted onto `hal_ui::model`'s bus in `live`) and draws `hal_ui`
+//! screens, so typing, scrolling and mode switches never wait on the model.
 
-mod app;
 pub mod draw;
 mod input;
+pub mod live;
 mod palette;
 pub mod showcase;
-mod ui;
-mod wrap;
-pub mod yeti;
 
 use anyhow::Result;
-use app::{Action, App};
 use crossterm::event::{
-    DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange, Event,
+    EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -22,19 +20,24 @@ use crossterm::terminal::{
 };
 use futures::StreamExt;
 use hal_core::{Agent, AgentEvent};
+use hal_proto::{Block as PBlock, KnownBlock, Role};
+use hal_ui::model::{Block, ResultTone, ToolLine, ToolMark, display_name, icon_for_tool};
+use hal_ui::screens::core::{HomeView, Trek};
+use live::{Action, Live};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+pub use live::Budget;
 
 enum Cmd {
     Submit(String),
     Clear,
 }
-
-pub use app::Budget;
 
 /// Fetches the gateway budget; called at startup and after every turn.
 pub type BudgetSource = Arc<
@@ -48,42 +51,216 @@ pub struct TuiOpts {
     pub budget: Option<BudgetSource>,
     /// Play the boot intro first (interactive terminals, not --no-intro).
     pub intro: bool,
+    /// Home screen: what this machine is connected to (gateway, servers…).
+    pub connected: Vec<String>,
+    /// Status-bar badge on home, e.g. "HAL internal" or "local".
+    pub badge: String,
+}
+
+/// `/home/u/code/x` → `~/code/x`.
+pub fn tilde(p: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && p.starts_with(&h) => format!("~{}", &p[h.len()..]),
+        _ => p.to_string(),
+    }
+}
+
+fn age(t: SystemTime) -> String {
+    let secs = SystemTime::now()
+        .duration_since(t)
+        .unwrap_or_default()
+        .as_secs();
+    match secs {
+        0..3600 => format!("{}m ago", (secs / 60).max(1)),
+        3600..86_400 => format!("{}h ago", secs / 3600),
+        86_400..172_800 => "yesterday".into(),
+        _ => {
+            let days = secs / 86_400;
+            if days < 7 {
+                format!("{days} days ago")
+            } else {
+                format!("{}w ago", days / 7)
+            }
+        }
+    }
+}
+
+/// The last few sessions in this workspace, for "Your recent treks".
+pub fn recent_treks(ws: &Path, skip: Option<&str>) -> Vec<Trek> {
+    let dir = hal_core::SessionLog::sessions_dir(ws);
+    let mut files: Vec<(SystemTime, std::path::PathBuf)> = std::fs::read_dir(&dir)
+        .map(|r| {
+            r.flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+                .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let mut out = vec![];
+    for (mtime, path) in files {
+        if skip.is_some_and(|s| path.to_string_lossy().contains(s)) {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let mut title = None;
+        let mut ending = None;
+        for line in raw.lines() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if title.is_none() && v["message"]["role"] == "user" {
+                title = v["message"]["content"].as_array().and_then(|c| {
+                    c.iter().find_map(|b| {
+                        b["text"]
+                            .as_str()
+                            .filter(|t| {
+                                !t.starts_with("<env>") && !t.starts_with("<system-reminder>")
+                            })
+                            .map(str::to_owned)
+                    })
+                });
+            }
+            if v["type"] == "note" && v["level"] == "end" {
+                ending = v["text"].as_str().map(str::to_owned);
+            }
+        }
+        let Some(title) = title else { continue };
+        let first = title.lines().next().unwrap_or("").to_string();
+        let (status, done) = match ending.as_deref() {
+            Some(e) if e.starts_with("Done") => ("✓ summit".to_string(), true),
+            Some(e) if e.starts_with("Interrupted") => ("◐ paused".to_string(), false),
+            Some(_) => ("✗ stopped".to_string(), false),
+            None => ("◐ unfinished".to_string(), false),
+        };
+        out.push(Trek {
+            when: age(mtime),
+            title: first,
+            status,
+            done,
+        });
+        if out.len() == 3 {
+            break;
+        }
+    }
+    out
+}
+
+/// Rebuild the transcript of a resumed session.
+fn replay(live: &mut Live, messages: &[hal_proto::Message]) {
+    let mut n = 0;
+    for m in messages {
+        match m.role {
+            Role::User => {
+                for b in &m.content {
+                    if let PBlock::Known(KnownBlock::Text { text, .. }) = b
+                        && !text.starts_with("<env>")
+                        && !text.starts_with("<system-reminder>")
+                    {
+                        live.s
+                            .blocks
+                            .push(Block::User(text.lines().next().unwrap_or("").to_string()));
+                    }
+                }
+            }
+            Role::Assistant => {
+                let text = m.text();
+                if !text.trim().is_empty() {
+                    live.s
+                        .blocks
+                        .push(Block::Text(live::wrap(text.trim(), 106)));
+                }
+                let calls = m.tool_calls();
+                if !calls.is_empty() {
+                    live.s.blocks.push(Block::Tools(
+                        calls
+                            .iter()
+                            .map(|c| ToolLine {
+                                id: c.id.clone(),
+                                icon: icon_for_tool(&c.name).into(),
+                                name: display_name(&c.name).into(),
+                                args: c
+                                    .input
+                                    .get("path")
+                                    .or_else(|| c.input.get("command"))
+                                    .or_else(|| c.input.get("pattern"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                result: String::new(),
+                                mark: ToolMark::Ok,
+                                result_tone: ResultTone::Dim,
+                            })
+                            .collect(),
+                    ));
+                }
+            }
+            _ => {}
+        }
+        n += 1;
+    }
+    if n > 0 {
+        live.started = true;
+        live.s.blocks.push(Block::Notice {
+            tone: hal_ui::model::Tone::Info,
+            title: format!("Resumed a session with {n} messages"),
+            body: String::new(),
+        });
+    }
 }
 
 pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     let mode = agent.mode.clone();
     let model = agent.cfg.model.clone();
-    let boot_model = model.clone();
     let backend = agent.provider.label();
     let sandbox = agent.ctx.sandbox.active();
-    let workspace = agent.ctx.workspace.display().to_string();
+    let ws = agent.ctx.workspace.clone();
+    let cwd = tilde(&ws.display().to_string());
     let session_id = agent.session_id().map(str::to_owned);
-    let resumed = agent.messages.len();
     let window = agent
         .provider
         .context_window()
         .or(agent.cfg.compact_trigger_tokens)
         .unwrap_or(200_000);
-    let mut app = App::new(
-        mode,
-        model,
-        backend,
-        sandbox,
-        &workspace,
-        session_id.clone(),
-    );
-    app.context_window = window;
-    if resumed > 0 {
-        app.entries.push(app::Entry::Info(format!(
-            "resumed session with {resumed} messages"
-        )));
+    let user = std::env::var("USER").unwrap_or_else(|_| "you".into());
+    let home = HomeView {
+        member: user,
+        member_note: if opts.budget.is_some() {
+            "  · HAL gateway".into()
+        } else {
+            "  · local session".into()
+        },
+        model: model.clone(),
+        model_note: format!("  · {backend} · {}k ctx", window / 1000),
+        cwd: cwd.clone(),
+        mode: live::mode_phrase(mode.get()).into(),
+        yeti: true,
+        recent: recent_treks(&ws, session_id.as_deref()),
+        skills: vec![],
+        connected: opts.connected.clone(),
+        ctx: 0.0,
+        badge: if opts.badge.is_empty() {
+            "HAL internal".into()
+        } else {
+            opts.badge.clone()
+        },
+        input: String::new(),
+        mode_label: format!("{} mode", mode.get().label()),
+    };
+    let mut app = Live::new(mode, &model, &cwd, home, sandbox);
+    app.window = window;
+    // ~/.hal/org/policy.toml (screen 14), else the example org policy.
+    app.policy = std::env::var("HOME")
+        .ok()
+        .and_then(|h| std::fs::read_to_string(format!("{h}/.hal/org/policy.toml")).ok())
+        .and_then(|s| hal_ui::policy::Policy::from_toml(&s).ok())
+        .unwrap_or_else(hal_ui::policy::Policy::example);
+    if std::env::var("HAL_YETI").is_ok_and(|v| v == "off") {
+        app.s.yeti = false;
     }
-    if !sandbox {
-        app.entries.push(app::Entry::Notice(
-            hal_core::NoticeLevel::Warn,
-            "sandbox is off: shell commands will ask before running".into(),
-        ));
-    }
+    replay(&mut app, &agent.messages);
 
     let (budget_tx, mut budget_rx) = mpsc::unbounded_channel::<Budget>();
     let refresh_budget = {
@@ -100,13 +277,13 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
         }
     };
     refresh_budget();
+
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<Cmd>();
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
     let cancel: Arc<Mutex<CancellationToken>> = Arc::new(Mutex::new(CancellationToken::new()));
     let cancel2 = cancel.clone();
     let cost = Arc::new(Mutex::new(0.0f64));
     let cost2 = cost.clone();
-
     let agent_task = tokio::spawn(async move {
         let mut agent = agent;
         while let Some(cmd) = cmd_rx.recv().await {
@@ -128,7 +305,12 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     // Terminal setup with guaranteed restore, including on panic.
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableFocusChange
+    )?;
     let enhanced = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
     if enhanced {
         let _ = execute!(
@@ -143,23 +325,41 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     }));
     let mut term = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
     term.clear()?;
-
     let mut events = EventStream::new();
     if opts.intro {
-        showcase::play_boot(&mut term, &mut events, &boot_model).await?;
-        term.clear()?;
+        // No term.clear() here: ratatui's clear() reads the cursor position,
+        // and with the event stream running that reply never arrives. The
+        // next frame repaints every cell anyway.
+        showcase::play_boot(&mut term, &mut events, &model).await?;
+        // One blank frame wipes the logo through the diff (no cursor query).
+        let blank = hal_ui::Term::new(1, 1);
+        term.draw(|f| {
+            let area = f.area();
+            draw::blit(&blank, f.buffer_mut(), area, 1, draw::ColorMode::detect());
+        })?;
     }
-    let mut tick = tokio::time::interval(Duration::from_millis(100)); // ≤10 fps
+    let mode_c = draw::ColorMode::detect();
+    // The yeti runs at ~4 fps (the reference GIFs use 260 ms frames).
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
     let result: Result<()> = async {
         loop {
-            term.draw(|f| ui::draw(f, &app))?;
+            let mut raws = vec![];
+            term.draw(|f| {
+                let area = f.area();
+                if area.width < 80 {
+                    draw::too_narrow(f.buffer_mut(), area, mode_c);
+                    return;
+                }
+                let t = app.render(area.width.min(112) as i32, area.height as i32);
+                raws = draw::blit(&t, f.buffer_mut(), area, 0, mode_c);
+            })?;
+            draw::print_raw(&raws)?;
             tokio::select! {
                 Some(b) = budget_rx.recv() => app.set_budget(b),
                 Some(ev) = ev_rx.recv() => {
-                    let ended = matches!(ev, AgentEvent::TurnEnded { .. });
+                    let mut ended = matches!(ev, AgentEvent::TurnEnded { .. });
                     let mut next = app.on_agent_event(ev);
                     // Drain bursts of stream deltas before redrawing.
-                    let mut ended = ended;
                     while let Ok(ev) = ev_rx.try_recv() {
                         ended |= matches!(ev, AgentEvent::TurnEnded { .. });
                         if let Some(n) = app.on_agent_event(ev) { next = Some(n); }
@@ -176,6 +376,8 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                     let action = match ev {
                         Event::Key(k) => app.on_key(k),
                         Event::Paste(s) => { app.input.insert_str(&s.replace("\r\n", "\n").replace('\r', "\n")); Action::None }
+                        Event::FocusLost => { app.focused = false; Action::None }
+                        Event::FocusGained => { app.focused = true; Action::None }
                         _ => Action::None,
                     };
                     match action {
@@ -189,7 +391,9 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                         Action::None => {}
                     }
                 }
-                _ = tick.tick() => { app.tick = app.tick.wrapping_add(1); }
+                _ = tick.tick() => app.tick(),
+                // ~30 fps redraws while the stage grows or shrinks.
+                _ = tokio::time::sleep(Duration::from_millis(33)), if app.animating() => {}
             }
         }
         Ok(())
@@ -214,6 +418,7 @@ fn restore(enhanced: bool) {
     }
     let _ = execute!(
         out,
+        DisableFocusChange,
         DisableBracketedPaste,
         LeaveAlternateScreen,
         crossterm::cursor::Show

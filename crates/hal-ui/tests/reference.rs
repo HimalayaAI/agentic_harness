@@ -2,17 +2,8 @@
 //! (UI/tools/export_grids.py → tests/grids).
 
 use hal_ui::sprites::{self, Pose};
-use serde_json::Value;
-use std::io::Read;
-
-fn load(name: &str) -> Value {
-    let p = format!("{}/tests/grids/{name}", env!("CARGO_MANIFEST_DIR"));
-    let mut s = String::new();
-    flate2::read::GzDecoder::new(std::fs::File::open(&p).unwrap())
-        .read_to_string(&mut s)
-        .unwrap();
-    serde_json::from_str(&s).unwrap()
-}
+mod common;
+use common::{diff_grid, load};
 
 #[test]
 fn every_pose_and_frame_matches_the_reference_pixels() {
@@ -58,47 +49,6 @@ fn every_pose_and_frame_matches_the_reference_pixels() {
         }
     }
     assert_eq!(checked, 19 * 6);
-}
-
-/// Cell-by-cell comparison with an exported reference grid; returns the
-/// number of differing cells and a few examples.
-fn diff_grid(t: &hal_ui::Term, want: &Value) -> (usize, Vec<String>) {
-    let mut bad = 0;
-    let mut ex = vec![];
-    let rows = want["grid"].as_array().unwrap();
-    assert_eq!(rows.len() as i32, t.rows, "rows");
-    for (y, runs) in rows.iter().enumerate() {
-        let mut x = 0i32;
-        for run in runs.as_array().unwrap() {
-            let text = run[0].as_str().unwrap();
-            let fg = run[1].as_str();
-            let bg = run[2].as_str();
-            let bold = run[3].as_bool().unwrap();
-            for ch in text.chars() {
-                let c = t.cell(x, y as i32);
-                let ok = c.ch == ch
-                    && (ch == ' ' && c.bg.map(|b| b.hex()).as_deref() == bg
-                        || ch != ' '
-                            && Some(c.fg.hex()).as_deref() == fg
-                            && c.bg.map(|b| b.hex()).as_deref() == bg
-                            && c.bold == bold);
-                if !ok {
-                    bad += 1;
-                    if ex.len() < 6 {
-                        ex.push(format!(
-                            "({x},{y}) want {ch:?} {fg:?}/{bg:?}/{bold} got {:?} {}/{:?}/{}",
-                            c.ch,
-                            c.fg.hex(),
-                            c.bg.map(|b| b.hex()),
-                            c.bold
-                        ));
-                    }
-                }
-                x += 1;
-            }
-        }
-    }
-    (bad, ex)
 }
 
 #[test]

@@ -110,6 +110,12 @@ enum Cmd {
     },
     /// Every yeti pose, animating (the mascot sheet).
     Yeti,
+    /// Play a mockup screen through the real UI with the mock backend:
+    /// `hal demo 17`, `hal demo 03_working`, or `hal demo all`.
+    Demo {
+        #[arg(default_value = "all")]
+        id: String,
+    },
     /// Log in to a HAL gateway (hald) with a token from your admin.
     ///
     ///   hal login https://hal.lab --invite ABCD-EFGH-JKLM   (from your admin)
@@ -203,6 +209,21 @@ async fn run(cli: Cli) -> Result<i32> {
             hal_tui::showcase::yeti_sheet().await?;
             Ok(0)
         }
+        Some(Cmd::Demo { id }) => {
+            let ids = if id == "all" {
+                hal_ui::demo::all_ids()
+            } else {
+                match hal_ui::demo::resolve(&id) {
+                    Some(i) => vec![i],
+                    None => bail!(
+                        "no screen '{id}'; try one of: {}",
+                        hal_ui::demo::all_ids().join(", ")
+                    ),
+                }
+            };
+            hal_tui::showcase::demo(ids).await?;
+            Ok(0)
+        }
         Some(Cmd::Sessions { cwd }) => {
             let ws = workspace(&cwd)?;
             let dir = SessionLog::sessions_dir(&ws);
@@ -242,7 +263,17 @@ async fn run(cli: Cli) -> Result<i32> {
                 Some(prompt) => headless::run(agent, &prompt, &cli.run).await,
                 None => {
                     use std::io::IsTerminal;
+                    let creds = gateway::load_credentials();
                     let opts = hal_tui::TuiOpts {
+                        connected: creds
+                            .as_ref()
+                            .map(|c| vec![c.gateway_url.clone()])
+                            .unwrap_or_default(),
+                        badge: if creds.is_some() {
+                            "HAL internal".into()
+                        } else {
+                            "local".into()
+                        },
                         budget: gateway::budget_source(),
                         intro: !cli.run.no_intro
                             && std::io::stdout().is_terminal()

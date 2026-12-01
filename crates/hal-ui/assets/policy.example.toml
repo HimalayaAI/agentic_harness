@@ -1,0 +1,73 @@
+# HAL org policy (screens 14 and 37). Roles say what a member may use;
+# teams say who sees whose findings. Cross-team sharing is denied by default.
+
+[defaults]
+findings = "team"       # new findings are visible to the owner's team
+cross_team = "deny"
+
+[role.guest]
+models = ["local:*", "own_key:*"]
+billing = "byo"         # never org
+backends = ["local", "own_key", "claude_code_own"]
+mode = "auto"           # own machine
+modes = ["auto", "ask", "accept-edits", "plan"]
+expires_days = 30
+commons = "public"      # the public shelf only
+tools = { bash = "auto", write = "auto", computer_use = "own_device" }
+
+[role.intern]
+modes = ["ask"]         # interns always ask first
+models = ["claude-haiku-5-5", "local:*"]
+effort = { max = "medium" }
+tools = { bash = "ask", write = "ask", computer_use = "deny" }
+budget = { monthly_usd = 50, hard_stop = true }
+commons = "read"
+
+[role.researcher]
+modes = ["ask", "accept-edits", "plan", "auto"]
+models = ["claude-haiku-5-5", "claude-sonnet-5-5", "local:*"]
+effort = { max = "high" }
+tools = { bash = "ask", write = "allow", computer_use = "ask" }
+budget = { monthly_usd = 400 }
+commons = "read_write"
+
+[role.engineer]
+modes = ["ask", "accept-edits", "plan", "auto"]
+models = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "local:*"]
+effort = { max = "max" }
+tools = { bash = "sandbox", write = "allow", computer_use = "ask" }
+budget = { monthly_usd = 600 }
+commons = "read_write"
+
+[role.admin]
+modes = ["ask", "accept-edits", "plan", "auto"]
+models = ["*"]
+effort = { max = "max" }
+tools = { bash = "allow", write = "allow", computer_use = "allow" }
+budget = { monthly_usd = 1000 }
+commons = "moderate"
+admin = true            # issue keys, edit roles
+
+[team.vision]
+share = { voice = "request" }
+[team.voice]
+share = { vision = "request" }
+[team.pretraining]
+share = { tokenizer = "both", embedding = "request" }
+[team.embedding]
+share = { agentic = "share" }
+[team.tokenizer]
+lead = "kiran"
+share = { benchmark = "both", pretraining = "both" }
+[team.benchmark]
+share_all = true        # Benchmark shares results with all
+[team.safety]
+name = "Safety & Align"
+sealed = true           # invisible outside the team; admins see the team, not the content
+approve = ["lead", "admin"]
+[team.project_dev]
+name = "Project Dev"
+share = { fullstack = "both" }
+[team.agentic]
+share = { embedding = "request", fullstack = "both" }
+[team.fullstack]

@@ -121,6 +121,8 @@ pub fn budget_source() -> Option<hal_tui::BudgetSource> {
             let usd = |k: &str| v[k].as_i64().map(|m| m as f64 / 1e6);
             Some(hal_tui::Budget {
                 team: v["team"].as_str().unwrap_or("").to_string(),
+                email: v["email"].as_str().unwrap_or("").to_string(),
+                role: v["role"].as_str().unwrap_or("").to_string(),
                 user_spent: usd("user_spent_micros").unwrap_or(0.0),
                 user_cap: usd("user_cap_micros"),
                 team_spent: usd("team_spent_micros").unwrap_or(0.0),

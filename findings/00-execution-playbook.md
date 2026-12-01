@@ -605,3 +605,35 @@ Each week ends with something runnable and an eval gate. **Bold** marks the MVP 
 - **The yeti** (findings/10 §F, screen 33): a 12×6-cell half-block sprite with five poses (idle, working with a bob and a blink, waiting, summit, error).
   - Graphics tiers are truecolor, 256-color and off, chosen at startup.
   - It shows in the welcome banner at every width, in the rail at 112+ columns only when not idle, and as a one-cell mark in the status line below 112 columns. It respects reduced motion.
+
+## 18. The UI to the prototype (2026-12-01)
+
+The design is `UI/hal-cli-ui`: 38 mockups at 112×40, the Python reference renderer, and the spec. The user picked **Rust + ratatui** over the brief's suggestion of Python and Textual, so the CLI stays one binary wired to the real core.
+
+**How fidelity is guaranteed:**
+- `crates/hal-ui` is a pure port of the reference: `Term`, `kit`, `sprites` (19 poses with their frame loops), `logo3d` and the boot, plus `pyrand` (CPython's MT19937, so seeded effects match).
+- `UI/tools/export_grids.py` runs the untouched reference and exports every screen's character grid.
+- The tests compare cell by cell, characters and colours included. All 38 screens match with zero differing cells. That covers every animation frame of 02–06 and 33, all 41 boot frames, and every pose frame pixel for pixel.
+- 31 of the screens were ported by four parallel agents, each with its own file and test file.
+
+**Live app:**
+- `hal_ui::model` is a typed UI event bus with a state reducer. `hal-tui::live` adapts agent events onto it, and the core screens render from state using the mockups' layout rules (the dock and spacing depend on the state).
+- `hal demo NN` plays scripted events through the same path.
+- Width: reflows to one column from 80 to 111 columns, and shows a "wider window" panel below 80.
+- Accessibility: focus loss pauses the animation, plus `/yeti off`, `NO_COLOR` and `HAL_REDUCE_MOTION`.
+
+- Between turns the stage stays as a 6-row "ready" strip with the mini yeti. It shrinks there over about 320 ms (ease-out) when a turn ends, and grows back to 14 rows when the next one starts. Reduced motion or an unfocused window skips the animation.
+- Modes follow the role: `[roles.*].modes` in the policy. Interns get ask only; researchers, engineers and admins get all four, auto included. ⇧tab cycles only allowed modes, `/mode` and `/plan` refuse the rest, and a disallowed mode is reset when the gateway names the role. A local session with no role gets every mode.
+- Devanagari is printed raw to the terminal after each frame, over cells reserved as hidden blanks, so the terminal shapes the conjuncts and the buffer diff clears them when they go.
+
+**Fixed along the way:** the core never told the UI about tool calls that were denied or failed their precheck, so refusals were invisible. Those calls now emit started and finished events with their reason.
+
+**Policy:** `hal_ui::policy` is the single view-model for visibility.
+- It covers roles, team sharing (default deny, share links, title-only on request), sealed teams (invisible both ways, admins included) and guests (the public shelf only).
+- It's loaded from `~/.hal/org/policy.toml`.
+- Tests prove that sealed and unshared findings never reach search, and can't be matched through their body text.
+
+**Design questions for the owner:**
+- On screen 37 the reference marks only the Safety row as sealed (✗). The Safety column shows "·" for other owners. The legend says sealed means "invisible, no titles", and the policy layer implements that.
+- On screen 29 the footnote ¹ sits one cell off, because the Devanagari overlay is counted by code points.
+- Screens without live data (MCP, Commons, the bridge, batch, skills, admin) open as labelled previews until those features exist.

@@ -819,6 +819,32 @@ impl Agent {
             }
         }
 
+        // Calls that won't run (invalid, failed precheck, denied, declined)
+        // still show up for the user, as a finished tool with its reason.
+        for (i, c) in calls.iter().enumerate() {
+            if runnable.contains(&i) {
+                continue;
+            }
+            let Some(out) = &results[i] else { continue };
+            let summary = self
+                .tools
+                .get(&c.name)
+                .map(|t| t.describe(&c.input, &self.ctx).summary)
+                .unwrap_or_else(|| c.name.clone());
+            let _ = tx.send(AgentEvent::ToolStarted {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                summary,
+            });
+            let _ = tx.send(AgentEvent::ToolFinished {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                is_error: out.is_error || out.text.starts_with("USER_DECLINED"),
+                preview: out.text.lines().take(6).collect::<Vec<_>>().join("\n"),
+                ms: 0,
+            });
+        }
+
         // Phase 2: execute. Consecutive parallel-safe calls run together.
         let mut i = 0;
         while i < runnable.len() {

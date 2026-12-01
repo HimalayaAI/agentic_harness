@@ -18,9 +18,27 @@ pub const COMMANDS: &[SlashCmd] = &[
         choices: &[],
     },
     SlashCmd {
-        name: "diff",
+        name: "model",
         args: "",
-        desc: "what changed since the last commit",
+        desc: "model, effort, thinking, fast mode",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "effort",
+        args: "<level>",
+        desc: "how hard Claude thinks",
+        choices: &[
+            ("low", "fast, light reasoning"),
+            ("medium", "the default"),
+            ("high", "more reasoning"),
+            ("xhigh", "much more reasoning"),
+            ("max", "as much as it takes"),
+        ],
+    },
+    SlashCmd {
+        name: "backend",
+        args: "",
+        desc: "managed key, own key, local or hybrid",
         choices: &[],
     },
     SlashCmd {
@@ -32,13 +50,88 @@ pub const COMMANDS: &[SlashCmd] = &[
     SlashCmd {
         name: "budget",
         args: "",
-        desc: "gateway budget for you and your team",
+        desc: "your and your team's spend",
         choices: &[],
     },
     SlashCmd {
-        name: "clear",
+        name: "diff",
         args: "",
-        desc: "start a fresh conversation",
+        desc: "what changed since the last commit",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "commons",
+        args: "",
+        desc: "browse what teammates found",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "claude",
+        args: "",
+        desc: "hand the task to Claude Code",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "mcp",
+        args: "",
+        desc: "MCP servers and tools",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "skills",
+        args: "",
+        desc: "team skills and slash commands",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "batch",
+        args: "",
+        desc: "batch jobs, schedules, webhooks",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "chiya",
+        args: "",
+        desc: "background jobs",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "summit",
+        args: "",
+        desc: "send sherpas up in parallel",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "plan",
+        args: "",
+        desc: "plan first, then build (prayer flags)",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "pack",
+        args: "",
+        desc: "compact the context",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "settings",
+        args: "",
+        desc: "sharing and preferences",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "yeti",
+        args: "<on|off>",
+        desc: "the mascot, or plain output",
+        choices: &[
+            ("on", "the yeti animates the work"),
+            ("off", "a one-line spinner instead"),
+        ],
+    },
+    SlashCmd {
+        name: "admin",
+        args: "",
+        desc: "members, roles, keys, spend",
         choices: &[],
     },
     SlashCmd {
@@ -55,19 +148,25 @@ pub const COMMANDS: &[SlashCmd] = &[
     SlashCmd {
         name: "status",
         args: "",
-        desc: "model, mode, context, cost, session",
+        desc: "model, mode, context, cost",
         choices: &[],
     },
     SlashCmd {
         name: "todos",
         args: "",
-        desc: "show the current plan",
+        desc: "the current plan",
         choices: &[],
     },
     SlashCmd {
         name: "expand",
         args: "",
-        desc: "toggle tool output and thinking (ctrl+o)",
+        desc: "toggle thoughts and tool output (ctrl+o)",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "clear",
+        args: "",
+        desc: "start a fresh conversation",
         choices: &[],
     },
     SlashCmd {
@@ -91,7 +190,21 @@ pub struct Item {
 }
 
 /// Palette items for the current input, or None when it shouldn't show.
+#[cfg(test)]
 pub fn items(input: &str) -> Option<Vec<Item>> {
+    items_for(input, true)
+}
+
+/// As `items`, hiding `/admin` from people who aren't admins or team leads.
+pub fn items_for(input: &str, admin: bool) -> Option<Vec<Item>> {
+    let mut v = items_inner(input)?;
+    if !admin {
+        v.retain(|i| !i.label.starts_with("/admin"));
+    }
+    Some(v)
+}
+
+fn items_inner(input: &str) -> Option<Vec<Item>> {
     let rest = input.strip_prefix('/')?;
     if input.contains('\n') {
         return None;

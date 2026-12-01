@@ -16,7 +16,7 @@ A terminal agent harness in Rust. HAL owns a small agent loop on the Claude Mess
 | Policy | ask / accept-edits / plan / auto. Hard denies (`rm -rf /`, `curl \| sh`, force push…), secret paths, session grants. Secrets files in the workspace (`.env`, `*.key`, `*.pem`…) always need a human. Headless runs turn every "ask" into a deny |
 | Context fitting | For fixed-window backends, each request is trimmed to fit: old tool outputs are masked first, then old exchanges dropped, and the stored transcript is never changed |
 | Sessions | Append-only JSONL per session. `--resume` rebuilds the transcript and answers dangling tool calls |
-| TUI | ratatui. Streaming transcript, approval dialog (letters can never approve), mode cycling, queueing, slash palette, right rail at ≥112 columns. The yeti: a half-block truecolor sprite with idle, working, waiting, summit and error poses. It shows in the welcome banner, and in the rail only while working. `HAL_GRAPHICS=256\|none`, `HAL_REDUCED_MOTION=1` |
+| TUI | Matches the design in `UI/hal-cli-ui` character for character: `hal-ui` ports the reference renderer (character grid, widgets, the yeti's 19 poses, the 3D logo boot) and all 38 screens, each tested cell by cell against grids exported from the reference code. The live app maps the agent loop's events onto a typed UI event bus: transcript blocks, a stage panel with the pose for the current tool, the permission card, the end-of-task card. Reflows below 112 columns, truecolor → 256 colours → `NO_COLOR`, `/yeti off`, `HAL_REDUCE_MOTION=1` |
 | Evals | `hal eval` runs a fresh workspace per trial, deterministic checks, pass@1 and pass^k, run facts per trial, JSON results. 10 tasks, each validated to fail untouched and pass a reference fix |
 | Not yet | Hybrid routing, guests, Commons, jobs, MCP, Claude Code bridge, web console. See the playbook §12 |
 
@@ -93,6 +93,19 @@ hal admin usage
 Invites mean an admin never sees a member's token: the member's own machine turns the one-time code into one.
 
 Members never hold the Anthropic key: `hald` drops any credential the client sends and injects the org key. Each request reserves its worst-case cost against the user's and the team's monthly caps (in one transaction), then settles to the real cost from the response's usage. When a cap is used up, HAL pauses the turn with the reason instead of erroring.
+
+## The UI
+
+```bash
+hal                     # the TUI (3D boot first on interactive terminals; --no-intro skips it)
+hal demo 03             # any mockup, played through the real UI with the mock backend
+hal demo all            # every screen: → / space next, ← back, q quits
+hal yeti                # the mascot sheet, every pose animating
+```
+
+The design lives in `UI/hal-cli-ui` (mockups, the reference renderer and the spec), and the reference code is never edited. `UI/tools/export_grids.py` runs it and exports what each screen draws; `cargo test -p hal-ui` compares every screen and animation frame against those grids. Screens that have no live data yet (MCP, Commons, the Claude Code bridge, batch, skills, admin) open from their slash commands as clearly labelled previews with sample data.
+
+Who may see what (roles, teams, sealed teams, guests) is decided in one place, `hal_ui::policy`, from `~/.hal/org/policy.toml`; see `crates/hal-ui/assets/policy.example.toml`.
 
 ## TUI keys
 

@@ -12,6 +12,7 @@ hal-policy = { version = "0.1.0", path = "../hal-policy" }
 hal-proto = { version = "0.1.0", path = "../hal-proto" }
 hal-tools = { version = "0.1.0", path = "../hal-tools" }
 hal-ui = { version = "0.1.0", path = "../hal-ui" }
+serde_json = "1.0.154"
 ratatui = "0.30.2"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = "0.7.20"

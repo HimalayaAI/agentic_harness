@@ -7,6 +7,8 @@ publish.workspace = true
 description = "HAL's terminal design system: character grid, widgets, the yeti, the 3D logo, screens"
 
 [dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"
 
 [dev-dependencies]
 flate2 = "1"
