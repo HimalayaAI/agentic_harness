@@ -1,0 +1,27 @@
+[package]
+name = "hal"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = "0.4.45"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+dirs = "7.0.0"
+futures = "0.3.34"
+hal-core = { version = "0.1.0", path = "../hal-core" }
+hal-policy = { version = "0.1.0", path = "../hal-policy" }
+hal-proto = { version = "0.1.0", path = "../hal-proto" }
+hal-providers = { version = "0.1.0", path = "../hal-providers" }
+hal-sandbox = { version = "0.1.0", path = "../hal-sandbox" }
+hal-tools = { version = "0.1.0", path = "../hal-tools" }
+hal-tui = { version = "0.1.0", path = "../hal-tui" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-util = "0.7.20"
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

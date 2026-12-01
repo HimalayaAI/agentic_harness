@@ -1,0 +1,1020 @@
+//! The agent loop (findings/00 §3, 04 §6.2).
+//!
+//! user message → model → (tools → gate → execute → results) → model → … → done
+//!
+//! Invariants:
+//! - The transcript is append-only and journaled before moving on.
+//! - Every tool_use is answered, in one user message, in call order, before
+//!   any text (splitting results teaches Claude to stop calling in parallel).
+//! - Tools run only after a complete, non-truncated, non-refused response.
+//! - Read-only parallel-safe calls run concurrently; everything else serially.
+
+use crate::events::{AgentEvent, ApprovalAnswer, Check, EndReason, NoticeLevel, TurnFacts};
+use crate::prompt;
+use crate::session::{Record, SessionLog};
+use hal_policy::{Call, Decision, Grant, ModeCell, Policy};
+use hal_proto::{Block, Message, Role, StopReason, StreamDelta, ToolCall, Usage};
+use hal_providers::anthropic::INVALID_JSON_KEY;
+use hal_providers::retry::{RetryPolicy, send_with_retry};
+use hal_providers::{ModelRequest, Provider, ProviderKind, SystemBlock, pricing};
+use hal_tools::{Registry, ToolCtx, ToolOutput, est_tokens};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Debug, Clone)]
+pub struct AgentConfig {
+    pub model: String,
+    /// Set explicitly: defaults differ per model (Opus 5.5 defaults to medium).
+    pub effort: Option<String>,
+    pub max_tokens: u32,
+    /// Model calls per user turn before stopping.
+    pub max_iterations: u32,
+    pub budget_usd: Option<f64>,
+    pub thinking_display: Option<String>,
+    /// Warn above this many prompt tokens (local models, or compaction off).
+    pub compact_warn_tokens: u64,
+    /// Server-side compaction trigger for Claude (None = off). Findings/05 P3:
+    /// keep the working set at or under ~100K for quality and cost.
+    pub compact_trigger_tokens: Option<u64>,
+    pub retry: RetryPolicy,
+}
+
+impl AgentConfig {
+    pub fn new(model: impl Into<String>) -> Self {
+        Self {
+            model: model.into(),
+            effort: Some("medium".into()),
+            max_tokens: 64_000,
+            max_iterations: 150,
+            budget_usd: None,
+            thinking_display: Some("summarized".into()),
+            compact_warn_tokens: 70_000,
+            compact_trigger_tokens: Some(100_000),
+            retry: RetryPolicy::default(),
+        }
+    }
+}
+
+pub struct Agent {
+    pub provider: Arc<dyn Provider>,
+    pub tools: Registry,
+    pub ctx: ToolCtx,
+    pub policy: Policy,
+    pub mode: ModeCell,
+    pub cfg: AgentConfig,
+    pub messages: Vec<Message>,
+    pub session_cost: f64,
+    pub last_usage: Usage,
+    pub total_usage: Usage,
+    log: Option<SessionLog>,
+    system: Vec<SystemBlock>,
+    /// Facts of the turn in progress.
+    turn: TurnTracker,
+}
+
+const LOOP_LIMIT: u32 = 3;
+const INVALID_STREAK_ESCALATE: u32 = 2;
+const TODO_REMINDER_EVERY: u32 = 6;
+
+impl Agent {
+    pub fn new(
+        provider: Arc<dyn Provider>,
+        tools: Registry,
+        ctx: ToolCtx,
+        policy: Policy,
+        cfg: AgentConfig,
+        log: Option<SessionLog>,
+        messages: Vec<Message>,
+    ) -> Self {
+        let system =
+            prompt::system_blocks(&ctx.workspace, provider.kind() == ProviderKind::Anthropic);
+        Self {
+            provider,
+            tools,
+            ctx,
+            policy,
+            mode: ModeCell::default(),
+            cfg,
+            messages,
+            session_cost: 0.0,
+            last_usage: Usage::default(),
+            total_usage: Usage::default(),
+            log,
+            system,
+            turn: TurnTracker::default(),
+        }
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.log.as_ref().map(|l| l.id.as_str())
+    }
+    pub fn session_path(&self) -> Option<&std::path::Path> {
+        self.log.as_ref().map(|l| l.path.as_path())
+    }
+    pub fn context_tokens(&self) -> u64 {
+        self.last_usage.prompt_tokens() + self.last_usage.output_tokens
+    }
+
+    fn journal(&mut self, rec: Record) {
+        if let Some(log) = &mut self.log
+            && let Err(e) = log.append(rec)
+        {
+            tracing::warn!("session log write failed: {e}");
+        }
+    }
+
+    /// Append blocks as a user message, merging into a trailing user message
+    /// (after an interrupt or refusal) so roles keep alternating.
+    fn push_user(&mut self, blocks: Vec<Block>) {
+        let msg = Message {
+            role: Role::User,
+            content: blocks,
+        };
+        self.journal(Record::Message {
+            message: msg.clone(),
+        });
+        match self.messages.last_mut() {
+            Some(last) if last.role == Role::User => last.content.extend(msg.content),
+            _ => self.messages.push(msg),
+        }
+    }
+
+    fn request(&self) -> ModelRequest {
+        let anthropic = self.provider.kind() == ProviderKind::Anthropic;
+        let mut r = ModelRequest::new(&self.cfg.model);
+        r.system = self.system.clone();
+        r.tools = self.tools.defs();
+        r.max_tokens = self.cfg.max_tokens;
+        r.messages = self.messages.clone();
+        r.effort = if anthropic {
+            self.cfg.effort.clone()
+        } else {
+            None
+        };
+        r.thinking_display = if anthropic {
+            self.cfg.thinking_display.clone()
+        } else {
+            None
+        };
+        r.auto_cache = anthropic;
+        if anthropic {
+            r.compaction = self
+                .cfg
+                .compact_trigger_tokens
+                .map(|t| hal_providers::Compaction {
+                    trigger_tokens: t,
+                    instructions: Some(prompt::COMPACTION_INSTRUCTIONS.into()),
+                });
+        }
+        r
+    }
+
+    /// Fit the request into the backend's context window, if it has one.
+    fn fit_request(&self, r: &mut ModelRequest) -> Option<crate::fit::FitReport> {
+        let budget = self.provider.prompt_budget(r.max_tokens)?;
+        let fixed = r
+            .system
+            .iter()
+            .map(|b| crate::fit::est_tokens_str(&b.text))
+            .sum::<u64>()
+            + crate::fit::est_tokens_str(&serde_json::to_string(&r.tools).unwrap_or_default());
+        let (msgs, rep) = crate::fit::fit(&r.messages, fixed, budget);
+        r.messages = msgs;
+        Some(rep)
+    }
+
+    /// Run one user turn to completion.
+    pub async fn run_turn(
+        &mut self,
+        input: &str,
+        tx: &UnboundedSender<AgentEvent>,
+        cancel: &CancellationToken,
+    ) -> EndReason {
+        let mut blocks = Vec::new();
+        if self.messages.is_empty() {
+            blocks.push(Block::text(prompt::env_snapshot(
+                &self.ctx.workspace,
+                self.ctx.sandbox.active(),
+                &self.cfg.model,
+            )));
+        }
+        blocks.push(Block::text(input));
+        self.push_user(blocks);
+
+        let mut call_counts: HashMap<String, u32> = HashMap::new();
+        let mut invalid_streak = 0u32;
+        let mut escalation_sent = false;
+        let mut compact_warned = false;
+        let mut since_todo_reminder = 0u32;
+        let mut truncation_warned = false;
+        let mut last_fit_trim = 0usize;
+        let mut empty_nudges = 0u32;
+        let mut done_nudged = false;
+        let mut changed_something = false;
+        self.turn = TurnTracker::default();
+
+        for _iter in 0..self.cfg.max_iterations {
+            if cancel.is_cancelled() {
+                return self.end(tx, EndReason::Interrupted, None);
+            }
+            if let Some(b) = self.cfg.budget_usd
+                && self.session_cost >= b
+            {
+                return self.end(
+                    tx,
+                    EndReason::BudgetExhausted,
+                    Some(format!("session budget ${b:.2} reached")),
+                );
+            }
+
+            let mut req = self.request();
+            let managed = match self.fit_request(&mut req) {
+                Some(rep) => {
+                    if rep.trimmed() && rep.masked + rep.dropped + rep.truncated > last_fit_trim {
+                        last_fit_trim = rep.masked + rep.dropped + rep.truncated;
+                        let budget = self.provider.prompt_budget(req.max_tokens).unwrap_or(0);
+                        self.notice(tx, NoticeLevel::Info, format!(
+                            "fitted context to the local window (~{}K → ~{}K of {}K): {} old tool outputs elided, {} old messages omitted",
+                            rep.before / 1000, rep.after / 1000, budget / 1000, rep.masked, rep.dropped
+                        ));
+                    }
+                    true
+                }
+                None => false,
+            };
+            let est_prompt = estimate_prompt_tokens(&req);
+            let sink = |d: StreamDelta| {
+                let _ = tx.send(AgentEvent::Delta(d));
+            };
+            let result = tokio::select! {
+                r = send_with_retry(self.provider.as_ref(), &req, &sink, self.cfg.retry) => r,
+                _ = cancel.cancelled() => return self.end(tx, EndReason::Interrupted, None),
+            };
+            let turn = match result {
+                Ok(t) => t,
+                Err(e) => {
+                    let detail = format!("{:?}: {}", e.kind, e.message);
+                    self.journal(Record::Note {
+                        level: "error".into(),
+                        text: detail.clone(),
+                    });
+                    return self.end(tx, EndReason::Error, Some(detail));
+                }
+            };
+
+            // Accounting.
+            let cost = pricing::cost_usd(&turn.model, &turn.usage);
+            self.session_cost += cost;
+            self.last_usage = turn.usage;
+            self.total_usage.add(&turn.usage);
+            self.journal(Record::Usage {
+                model: turn.model.clone(),
+                usage: turn.usage,
+                cost_usd: cost,
+            });
+            let _ = tx.send(AgentEvent::Usage {
+                model: turn.model.clone(),
+                usage: turn.usage,
+                cost_usd: cost,
+                session_cost_usd: self.session_cost,
+                context_tokens: self.context_tokens(),
+            });
+            // Local servers (Ollama defaults to a 4K context) silently drop the
+            // start of an over-long prompt. Catch it from the reported usage.
+            if self.provider.kind() == ProviderKind::OpenAiCompat
+                && !truncation_warned
+                && !managed
+                && looks_truncated(est_prompt, turn.usage.input_tokens)
+            {
+                truncation_warned = true;
+                self.notice(tx, NoticeLevel::Warn, format!(
+                    "the local server read only {} of ~{} prompt tokens, so it is truncating context. \
+                     Raise its context window (Ollama: OLLAMA_CONTEXT_LENGTH=16384 or more) or results will be poor.",
+                    turn.usage.input_tokens, est_prompt
+                ));
+            }
+            let compacting = self.provider.kind() == ProviderKind::Anthropic
+                && self.cfg.compact_trigger_tokens.is_some();
+            if turn
+                .message
+                .content
+                .iter()
+                .any(|b| matches!(b, Block::Raw(v) if v["type"] == "compaction"))
+            {
+                self.notice(
+                    tx,
+                    NoticeLevel::Info,
+                    "context compacted: older turns were summarized server-side".into(),
+                );
+            }
+            if !compacting
+                && !compact_warned
+                && self.context_tokens() > self.cfg.compact_warn_tokens
+            {
+                compact_warned = true;
+                self.notice(tx, NoticeLevel::Warn, format!(
+                    "context is {}K tokens; quality and cost degrade past ~100K. Consider /compact or starting a fresh task.",
+                    self.context_tokens() / 1000
+                ));
+            }
+
+            if turn.stop_reason == StopReason::Refusal {
+                // Drop the partial response; never run tools from a refused turn.
+                let cat = turn
+                    .refusal_category
+                    .clone()
+                    .unwrap_or_else(|| "unspecified".into());
+                return self.end(
+                    tx,
+                    EndReason::Refusal,
+                    Some(format!("the model declined (category: {cat})")),
+                );
+            }
+            if turn.message.content.is_empty()
+                || (turn.message.text().trim().is_empty() && turn.message.tool_calls().is_empty())
+            {
+                // Small models sometimes spend the reply on thinking and say
+                // nothing. Nudge instead of treating silence as "done".
+                if empty_nudges < 2 {
+                    empty_nudges += 1;
+                    self.push_user(vec![Block::text(
+                        "<system-reminder>Your last reply was empty. Continue the task: call a tool for the next step, or give your final answer.</system-reminder>",
+                    )]);
+                    continue;
+                }
+                return self.end(tx, EndReason::Done, Some("empty response".into()));
+            }
+
+            let text = turn.message.text();
+            let calls = turn.message.tool_calls();
+            self.journal(Record::Message {
+                message: turn.message.clone(),
+            });
+            self.messages.push(turn.message);
+            let _ = tx.send(AgentEvent::AssistantDone { text });
+
+            if turn.stop_reason == StopReason::PauseTurn {
+                continue; // server tool paused; resend to let it continue
+            }
+            if calls.is_empty() {
+                // Stop-hook: the task asked for a change but nothing was
+                // changed this turn. Common with small models that describe a
+                // fix instead of applying it. One reminder, then accept.
+                if !done_nudged
+                    && turn.stop_reason == StopReason::EndTurn
+                    && asks_for_change(input)
+                    && !changed_something
+                {
+                    done_nudged = true;
+                    self.push_user(vec![Block::text(
+                        "<system-reminder>The task asks you to change or create files, but you have not changed any in this turn. \
+                         If the work isn't done, do it now with the tools (edit_file, write_file, bash) and verify it. \
+                         If it is truly impossible or already done, say so plainly.</system-reminder>",
+                    )]);
+                    continue;
+                }
+                // Stop-hook: files were changed but the turn ends unverified
+                // (the last check failed, or nothing ran after the last
+                // edit). Small models often claim tests pass without running
+                // them. One reminder, then accept.
+                if turn.stop_reason == StopReason::EndTurn
+                    && let Some(msg) = self.turn.reminder()
+                {
+                    self.push_user(vec![Block::text(format!(
+                        "<system-reminder>{msg}</system-reminder>"
+                    ))]);
+                    continue;
+                }
+                let detail = (turn.stop_reason == StopReason::MaxTokens)
+                    .then(|| "response hit max_tokens".to_string());
+                return self.end(tx, EndReason::Done, detail);
+            }
+
+            let mut results = if turn.stop_reason == StopReason::MaxTokens {
+                // A truncated tool input usually still parses; never run it.
+                calls
+                    .iter()
+                    .map(|c| Block::tool_result(&c.id, "TRUNCATED: your response hit max_tokens before this call was complete; it was not run. Split the work into smaller steps (e.g. several smaller edits).", true))
+                    .collect()
+            } else {
+                let (results, invalid) = self.execute_calls(&calls, tx, cancel).await;
+                changed_something |= calls.iter().zip(&results).any(|(c, r)| {
+                    matches!(c.name.as_str(), "write_file" | "edit_file" | "bash")
+                        && matches!(r, Block::Known(hal_proto::KnownBlock::ToolResult { is_error: false, content, .. }) if !content.starts_with("USER_DECLINED"))
+                });
+                for (c, r) in calls.iter().zip(&results) {
+                    if let Block::Known(hal_proto::KnownBlock::ToolResult {
+                        is_error,
+                        content,
+                        ..
+                    }) = r
+                    {
+                        let path = c
+                            .input
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .map(|p| rel_to(&self.ctx.workspace, &self.ctx.resolve(p)));
+                        let command = c.input.get("command").and_then(|v| v.as_str());
+                        self.turn
+                            .observe(&c.name, path.as_deref(), command, *is_error, content);
+                    }
+                }
+                invalid_streak = if invalid > 0 {
+                    invalid_streak + invalid
+                } else {
+                    0
+                };
+                results
+            };
+
+            // Doom-loop detection: identical calls repeated.
+            let mut reminders = Vec::new();
+            for c in &calls {
+                let key = format!("{}:{}", c.name, c.input);
+                let n = call_counts.entry(key).or_insert(0);
+                *n += 1;
+                if *n == LOOP_LIMIT {
+                    reminders.push(format!(
+                        "You have called {} with identical arguments {LOOP_LIMIT} times. The result will not change. Try a different approach, or stop and ask the user.",
+                        c.name
+                    ));
+                    self.notice(
+                        tx,
+                        NoticeLevel::Warn,
+                        format!("loop detected: {} repeated {LOOP_LIMIT}×", c.name),
+                    );
+                }
+            }
+            since_todo_reminder += 1;
+            let todos = self.ctx.todos.lock().unwrap().clone();
+            if since_todo_reminder >= TODO_REMINDER_EVERY
+                && todos.iter().any(|t| t.status != "completed")
+            {
+                since_todo_reminder = 0;
+                reminders.push(format!(
+                    "Current todo list (keep it updated):\n{}",
+                    hal_tools::todo::render(&todos)
+                ));
+            }
+            if !reminders.is_empty() {
+                results.push(Block::text(format!(
+                    "<system-reminder>\n{}\n</system-reminder>",
+                    reminders.join("\n\n")
+                )));
+            }
+            self.push_user(results);
+
+            if self.provider.kind() == ProviderKind::OpenAiCompat
+                && invalid_streak >= INVALID_STREAK_ESCALATE
+                && !escalation_sent
+            {
+                escalation_sent = true;
+                let _ = tx.send(AgentEvent::EscalationSuggested {
+                    reason: format!(
+                        "the local model made {invalid_streak} malformed tool calls in a row"
+                    ),
+                });
+            }
+            if cancel.is_cancelled() {
+                return self.end(tx, EndReason::Interrupted, None);
+            }
+        }
+        self.end(
+            tx,
+            EndReason::MaxIterations,
+            Some(format!(
+                "stopped after {} model calls",
+                self.cfg.max_iterations
+            )),
+        )
+    }
+
+    fn notice(&mut self, tx: &UnboundedSender<AgentEvent>, level: NoticeLevel, text: String) {
+        self.journal(Record::Note {
+            level: format!("{level:?}").to_lowercase(),
+            text: text.clone(),
+        });
+        let _ = tx.send(AgentEvent::Notice { level, text });
+    }
+
+    fn end(
+        &mut self,
+        tx: &UnboundedSender<AgentEvent>,
+        reason: EndReason,
+        detail: Option<String>,
+    ) -> EndReason {
+        let facts = self.turn.facts();
+        let mut text = format!("{reason:?} {}", detail.clone().unwrap_or_default());
+        if let Some(f) = facts.summary() {
+            text.push_str(&format!(" | {f}"));
+        }
+        self.journal(Record::Note {
+            level: "end".into(),
+            text,
+        });
+        let _ = tx.send(AgentEvent::TurnEnded {
+            reason,
+            detail,
+            facts,
+        });
+        reason
+    }
+
+    /// Gate, then execute. Returns results in call order and the number of
+    /// malformed calls (unknown tool, invalid JSON or args).
+    async fn execute_calls(
+        &mut self,
+        calls: &[ToolCall],
+        tx: &UnboundedSender<AgentEvent>,
+        cancel: &CancellationToken,
+    ) -> (Vec<Block>, u32) {
+        let mut results: Vec<Option<ToolOutput>> = vec![None; calls.len()];
+        let mut decisions: Vec<&'static str> = vec!["n/a"; calls.len()];
+        let mut runnable: Vec<usize> = Vec::new();
+        let mut invalid = 0u32;
+
+        // Phase 1: validate and gate, in order (approvals are sequential).
+        for (i, c) in calls.iter().enumerate() {
+            if cancel.is_cancelled() {
+                results[i] = Some(ToolOutput::err(
+                    "INTERRUPTED",
+                    "the user interrupted before this ran",
+                    "",
+                ));
+                continue;
+            }
+            if let Some(raw) = c.input.get(INVALID_JSON_KEY) {
+                invalid += 1;
+                results[i] = Some(ToolOutput::err(
+                    "INVALID_JSON",
+                    format!("could not parse your input: {raw}"),
+                    "resend the call with valid JSON arguments",
+                ));
+                continue;
+            }
+            let Some(tool) = self.tools.get(&c.name).cloned() else {
+                invalid += 1;
+                results[i] = Some(ToolOutput::err(
+                    "UNKNOWN_TOOL",
+                    format!("no tool named '{}'", c.name),
+                    format!("available: {}", self.tools.names().join(", ")),
+                ));
+                continue;
+            };
+            if let Err(e) = hal_tools::validate(tool.spec(), &c.input) {
+                invalid += 1;
+                results[i] = Some(ToolOutput::err(
+                    "INVALID_ARGS",
+                    e,
+                    "fix the arguments to match the tool's schema",
+                ));
+                continue;
+            }
+            if let Some(fail) = tool.precheck(&c.input, &self.ctx) {
+                decisions[i] = "precheck_failed";
+                results[i] = Some(fail);
+                continue;
+            }
+            let info = tool.describe(&c.input, &self.ctx);
+            let call = Call {
+                tool: c.name.clone(),
+                effects: tool.spec().effects,
+                in_workspace: info.paths.iter().all(|p| self.ctx.in_workspace(p)),
+                paths: info.paths.clone(),
+                command: info.command.clone(),
+                sandboxed: c.name == "bash" && self.ctx.sandbox.active(),
+            };
+            match self.policy.decide(self.mode.get(), &call) {
+                Decision::Allow => {
+                    decisions[i] = "allow";
+                    runnable.push(i);
+                }
+                Decision::Deny { reason } => {
+                    decisions[i] = "deny";
+                    results[i] = Some(ToolOutput::err(
+                        "PERMISSION_DENIED",
+                        reason,
+                        "do not retry this; choose another approach or ask the user",
+                    ));
+                }
+                Decision::Ask { reason } => {
+                    let grant = Grant::suggest(&call);
+                    let detail = approval_detail(&c.input, &info.command);
+                    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+                    let sent = tx.send(AgentEvent::ApprovalNeeded {
+                        id: c.id.clone(),
+                        summary: info.summary.clone(),
+                        reason,
+                        detail,
+                        grant: grant.clone(),
+                        reply: reply_tx,
+                    });
+                    let answer = if sent.is_err() {
+                        ApprovalAnswer::Deny {
+                            note: Some("no client attached to approve".into()),
+                        }
+                    } else {
+                        tokio::select! {
+                            a = reply_rx => a.unwrap_or(ApprovalAnswer::Deny { note: None }),
+                            _ = cancel.cancelled() => ApprovalAnswer::Deny { note: Some("interrupted".into()) },
+                        }
+                    };
+                    match answer {
+                        ApprovalAnswer::Once => {
+                            decisions[i] = "approved_once";
+                            runnable.push(i);
+                        }
+                        ApprovalAnswer::Session => {
+                            decisions[i] = "approved_session";
+                            self.policy.grants.push(grant);
+                            runnable.push(i);
+                        }
+                        ApprovalAnswer::Deny { note } => {
+                            decisions[i] = "declined";
+                            let why = note.unwrap_or_else(|| "no reason given".into());
+                            // Not an error: the model should adapt, not retry.
+                            results[i] = Some(ToolOutput::ok(format!(
+                                "USER_DECLINED: the user did not allow this ({why}). Do not retry it; adjust your approach or ask the user."
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phase 2: execute. Consecutive parallel-safe calls run together.
+        let mut i = 0;
+        while i < runnable.len() {
+            let start = i;
+            let par = |idx: usize| {
+                self.tools
+                    .get(&calls[idx].name)
+                    .is_some_and(|t| t.spec().parallel_safe)
+            };
+            if par(runnable[i]) {
+                while i < runnable.len() && par(runnable[i]) {
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+            let batch: Vec<usize> = runnable[start..i].to_vec();
+            let futs = batch
+                .iter()
+                .map(|&idx| self.run_one(&calls[idx], tx, cancel));
+            let outs = futures::future::join_all(futs).await;
+            for (&idx, (out, ms)) in batch.iter().zip(outs) {
+                self.after_tool(&calls[idx], &out, ms, decisions[idx], tx);
+                results[idx] = Some(out);
+            }
+        }
+
+        let blocks = calls
+            .iter()
+            .zip(results)
+            .map(|(c, r)| {
+                let r = r.unwrap_or_else(|| ToolOutput::err("INTERNAL", "no result produced", ""));
+                Block::tool_result(&c.id, r.text, r.is_error)
+            })
+            .collect();
+        (blocks, invalid)
+    }
+
+    async fn run_one(
+        &self,
+        c: &ToolCall,
+        tx: &UnboundedSender<AgentEvent>,
+        cancel: &CancellationToken,
+    ) -> (ToolOutput, u64) {
+        let tool = self.tools.get(&c.name).expect("validated").clone();
+        let summary = tool.describe(&c.input, &self.ctx).summary;
+        let _ = tx.send(AgentEvent::ToolStarted {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            summary,
+        });
+        let started = Instant::now();
+        // Bash enforces its own (longer) timeout; this is a backstop.
+        let limit = tool.spec().timeout.max(Duration::from_secs(30))
+            + Duration::from_secs(if c.name == "bash" { 600 } else { 10 });
+        let out = tokio::select! {
+            r = tokio::time::timeout(limit, tool.run(c.input.clone(), &self.ctx)) => match r {
+                Ok(o) => o,
+                Err(_) => ToolOutput::err("TIMEOUT", format!("{} did not finish in {}s", c.name, limit.as_secs()), "try a narrower request"),
+            },
+            _ = cancel.cancelled() => ToolOutput::err("INTERRUPTED", "the user interrupted this call", ""),
+        };
+        (out, started.elapsed().as_millis() as u64)
+    }
+
+    fn after_tool(
+        &mut self,
+        c: &ToolCall,
+        out: &ToolOutput,
+        ms: u64,
+        decision: &str,
+        tx: &UnboundedSender<AgentEvent>,
+    ) {
+        self.journal(Record::ToolExec {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            ms,
+            is_error: out.is_error,
+            result_tokens: est_tokens(&out.text),
+            decision: decision.into(),
+        });
+        let preview: String = out.text.lines().take(6).collect::<Vec<_>>().join("\n");
+        let _ = tx.send(AgentEvent::ToolFinished {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            is_error: out.is_error,
+            preview,
+            ms,
+        });
+        if c.name == "todo_write" && !out.is_error {
+            let _ = tx.send(AgentEvent::Todos(self.ctx.todos.lock().unwrap().clone()));
+        }
+    }
+}
+
+/// What the approval prompt shows: the literal command, or the edit.
+fn approval_detail(input: &serde_json::Value, command: &Option<String>) -> String {
+    if let Some(cmd) = command {
+        return cmd.clone();
+    }
+    let s = |k: &str| input.get(k).and_then(|v| v.as_str());
+    if let (Some(old), Some(new)) = (s("old_string"), s("new_string")) {
+        let mut d = String::new();
+        for l in old.lines().take(20) {
+            d.push_str(&format!("- {l}\n"));
+        }
+        for l in new.lines().take(20) {
+            d.push_str(&format!("+ {l}\n"));
+        }
+        return d;
+    }
+    if let Some(content) = s("content") {
+        let n = content.lines().count();
+        let head: Vec<&str> = content.lines().take(15).collect();
+        return format!(
+            "{}{}",
+            head.join("\n"),
+            if n > 15 {
+                format!("\n… (+{} lines)", n - 15)
+            } else {
+                String::new()
+            }
+        );
+    }
+    serde_json::to_string_pretty(input).unwrap_or_default()
+}
+
+/// Rough prompt size (≈4 chars/token) of everything sent.
+fn estimate_prompt_tokens(req: &ModelRequest) -> u64 {
+    let sys: usize = req.system.iter().map(|b| b.text.len()).sum();
+    let tools = serde_json::to_string(&req.tools).map_or(0, |s| s.len());
+    let msgs = serde_json::to_string(&req.messages).map_or(0, |s| s.len());
+    ((sys + tools + msgs) / 4) as u64
+}
+
+/// Reported prompt tokens far below the estimate means the server cut it.
+fn looks_truncated(estimated: u64, reported: u64) -> bool {
+    reported > 0 && estimated > 3_000 && (reported as f64) < estimated as f64 * 0.6
+}
+
+#[cfg(test)]
+mod truncation_tests {
+    use super::looks_truncated;
+
+    #[test]
+    fn flags_only_big_gaps() {
+        assert!(looks_truncated(9_000, 4_096));
+        assert!(!looks_truncated(5_000, 4_600));
+        assert!(
+            !looks_truncated(2_000, 500),
+            "small prompts are noisy; ignore"
+        );
+        assert!(!looks_truncated(9_000, 0), "no usage reported");
+    }
+}
+
+/// Tracks what a turn actually did, and whether its changes were checked.
+#[derive(Default)]
+struct TurnTracker {
+    /// Every file changed this turn, in order.
+    changed: Vec<String>,
+    /// Paths changed since the last command ran.
+    unchecked: Vec<String>,
+    /// The last command after a change.
+    last_check: Option<Check>,
+    commands: u32,
+    tool_errors: u32,
+    nudged: bool,
+}
+
+impl TurnTracker {
+    fn observe(
+        &mut self,
+        tool: &str,
+        path: Option<&str>,
+        command: Option<&str>,
+        is_error: bool,
+        content: &str,
+    ) {
+        if content.starts_with("USER_DECLINED") || content.starts_with("PERMISSION_DENIED") {
+            return;
+        }
+        if is_error {
+            self.tool_errors += 1;
+        }
+        match tool {
+            "write_file" | "edit_file" if !is_error => {
+                let p = path.unwrap_or("").to_string();
+                self.last_check = None;
+                if !self.changed.contains(&p) {
+                    self.changed.push(p.clone());
+                }
+                if !self.unchecked.contains(&p) {
+                    self.unchecked.push(p);
+                }
+            }
+            "bash" => {
+                self.commands += 1;
+                if !self.changed.is_empty() {
+                    self.unchecked.clear();
+                    self.last_check = Some(Check {
+                        command: command.unwrap_or("").to_string(),
+                        ok: !is_error,
+                        status: content.lines().next().unwrap_or("").to_string(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn failed_check(&self) -> Option<&Check> {
+        self.last_check.as_ref().filter(|c| !c.ok)
+    }
+
+    fn unverified(&self) -> bool {
+        self.failed_check().is_some() || self.unchecked.iter().any(|p| needs_check(p))
+    }
+
+    fn facts(&self) -> TurnFacts {
+        TurnFacts {
+            changed: self.changed.clone(),
+            commands: self.commands,
+            last_check: self.last_check.clone(),
+            tool_errors: self.tool_errors,
+            unverified: self.unverified(),
+        }
+    }
+
+    /// The reminder to send before accepting the end of the turn, at most once.
+    fn reminder(&mut self) -> Option<String> {
+        if self.nudged || !self.unverified() {
+            return None;
+        }
+        let msg = if let Some(c) = self.failed_check() {
+            let cmd: String = c.command.chars().take(200).collect();
+            format!(
+                "Your last check after changing files failed: `{cmd}` {}. \
+                 The task is not done while it fails. Find the cause, fix it, and re-run the check. \
+                 If the failure is expected or can't be fixed, say so plainly in your answer.",
+                c.status
+            )
+        } else {
+            format!(
+                "You changed {} but have not run anything since. Before finishing, run the tests \
+                 or a quick check that exercises the change, and fix what fails. If no check \
+                 applies, say in your answer that the change is unverified. Do not claim it \
+                 works without running it.",
+                self.unchecked.join(", ")
+            )
+        };
+        self.nudged = true;
+        Some(msg)
+    }
+}
+
+fn rel_to(ws: &std::path::Path, p: &std::path::Path) -> String {
+    p.strip_prefix(ws).unwrap_or(p).display().to_string()
+}
+
+/// Prose and plain data don't need a test run after an edit.
+fn needs_check(path: &str) -> bool {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    !matches!(ext.as_str(), "md" | "txt" | "rst" | "adoc" | "csv" | "log")
+}
+
+/// Does the request ask for files to be changed or created?
+fn asks_for_change(input: &str) -> bool {
+    let lower = input.to_lowercase();
+    const VERBS: [&str; 16] = [
+        "fix",
+        "implement",
+        "write",
+        "create",
+        "add",
+        "change",
+        "rename",
+        "update",
+        "refactor",
+        "edit",
+        "remove",
+        "delete",
+        "replace",
+        "make the",
+        "modify",
+        "save",
+    ];
+    lower
+        .split(|c: char| !c.is_alphanumeric() && c != ' ')
+        .any(|chunk| {
+            let words: Vec<&str> = chunk.split_whitespace().collect();
+            VERBS.iter().any(|v| {
+                let vw: Vec<&str> = v.split(' ').collect();
+                words.windows(vw.len()).any(|w| w == vw.as_slice())
+            })
+        })
+}
+
+#[cfg(test)]
+mod nudge_tests {
+    use super::{TurnTracker, asks_for_change};
+
+    #[test]
+    fn verify_reminds_once_when_edits_are_unchecked() {
+        let mut v = TurnTracker::default();
+        assert!(v.reminder().is_none(), "no edits, nothing to verify");
+        v.observe(
+            "edit_file",
+            Some("stats.py"),
+            None,
+            false,
+            "edited stats.py",
+        );
+        let m = v.reminder().expect("unchecked edit");
+        assert!(
+            m.contains("stats.py") && m.contains("not run anything"),
+            "{m}"
+        );
+        assert!(v.reminder().is_none(), "only once");
+    }
+
+    #[test]
+    fn verify_tracks_the_last_check_after_edits() {
+        let mut v = TurnTracker::default();
+        // Commands before any edit don't count.
+        v.observe("bash", None, Some("pytest"), true, "[exit=1]");
+        assert!(v.reminder().is_none());
+        v.observe("write_file", Some("a.py"), None, false, "created a.py");
+        v.observe(
+            "bash",
+            None,
+            Some("python3 -m unittest"),
+            true,
+            "[exit=1 ms=5]\nboom",
+        );
+        let m = v.reminder().expect("failed check");
+        assert!(
+            m.contains("python3 -m unittest") && m.contains("[exit=1 ms=5]"),
+            "{m}"
+        );
+
+        let mut v = TurnTracker::default();
+        v.observe("edit_file", Some("a.py"), None, false, "edited");
+        v.observe("bash", None, Some("pytest"), true, "[exit=1]");
+        v.observe("edit_file", Some("a.py"), None, false, "edited");
+        v.observe("bash", None, Some("pytest"), false, "[exit=0]");
+        assert!(v.reminder().is_none(), "fixed and re-checked");
+    }
+
+    #[test]
+    fn verify_skips_prose_and_declined_edits() {
+        let mut v = TurnTracker::default();
+        v.observe("write_file", Some("answer.txt"), None, false, "created");
+        v.observe("edit_file", Some("README.md"), None, false, "edited");
+        assert!(v.reminder().is_none());
+        let mut v = TurnTracker::default();
+        v.observe("edit_file", Some("a.py"), None, false, "USER_DECLINED: no");
+        assert!(v.reminder().is_none());
+    }
+
+    #[test]
+    fn detects_change_requests() {
+        assert!(asks_for_change("The tests are failing. Fix the bug."));
+        assert!(asks_for_change("Write the answer to answer.txt"));
+        assert!(asks_for_change("Rename calc_total to compute_total"));
+        assert!(!asks_for_change("What does this function do?"));
+        assert!(!asks_for_change("Explain the prefix cache"));
+    }
+}

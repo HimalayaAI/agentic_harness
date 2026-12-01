@@ -1,0 +1,5 @@
+prompt = "Rename the function calc_total to compute_total everywhere in this repo, including tests and docs. Keep behaviour identical and make sure the tests pass."
+check = "! grep -rn 'calc_total' --include='*.py' . && grep -q 'def compute_total' shop/pricing.py && python3 -m unittest -q 2>&1"
+timeout_s = 300
+budget_usd = 1.00
+tags = ["refactor", "python"]

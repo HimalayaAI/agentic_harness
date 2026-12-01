@@ -1,0 +1,4 @@
+/target
+/.hal/
+*.swp
+/evals/results/

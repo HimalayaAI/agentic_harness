@@ -1,0 +1,309 @@
+//! Agent loop tests against a scripted provider.
+
+use crate::*;
+use hal_policy::{Mode, Policy};
+use hal_proto::{Block, KnownBlock, Role};
+use hal_providers::ProviderKind;
+use hal_providers::anthropic::INVALID_JSON_KEY;
+use hal_providers::mock::{Scripted, turn};
+use hal_sandbox::SandboxConfig;
+use hal_tools::{Registry, ToolCtx};
+use serde_json::json;
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    agent: Agent,
+    provider: Arc<Scripted>,
+}
+
+fn harness(script: Scripted, mode: Mode) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().canonicalize().unwrap();
+    std::fs::write(ws.join("a.txt"), "alpha\n").unwrap();
+    std::fs::write(ws.join("b.txt"), "beta\n").unwrap();
+    let ctx = ToolCtx::new(&ws, ws.join(".hal/out"), SandboxConfig::disabled(&ws));
+    let provider = Arc::new(script);
+    let log = SessionLog::create(
+        &ws.join(".sessions"),
+        Record::Meta {
+            session_id: String::new(),
+            workspace: ws.display().to_string(),
+            model: "m".into(),
+            provider: "p".into(),
+            created: "t".into(),
+            hal_version: "0".into(),
+        },
+    )
+    .unwrap();
+    let agent = Agent::new(
+        provider.clone(),
+        Registry::builtin(),
+        ctx,
+        Policy::default(),
+        AgentConfig::new("claude-opus-5-5"),
+        Some(log),
+        vec![],
+    );
+    agent.mode.set(mode);
+    Harness {
+        _dir: dir,
+        agent,
+        provider,
+    }
+}
+
+/// Drive a turn, answering approvals with `answer`.
+async fn drive(h: &mut Harness, input: &str, answer: ApprovalAnswer) -> (EndReason, Vec<String>) {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let answer2 = answer.clone();
+    let collector = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                AgentEvent::ApprovalNeeded { summary, reply, .. } => {
+                    seen.push(format!("approval:{summary}"));
+                    let _ = reply.send(answer2.clone());
+                }
+                AgentEvent::ToolStarted { name, .. } => seen.push(format!("start:{name}")),
+                AgentEvent::EscalationSuggested { .. } => seen.push("escalate".into()),
+                AgentEvent::TurnEnded { reason, .. } => {
+                    seen.push(format!("end:{reason:?}"));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        seen
+    });
+    let r = h.agent.run_turn(input, &tx, &cancel).await;
+    drop(tx);
+    (r, collector.await.unwrap())
+}
+
+fn tool_results(m: &hal_proto::Message) -> Vec<(String, String, bool)> {
+    m.content
+        .iter()
+        .filter_map(|b| match b {
+            Block::Known(KnownBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            }) => Some((tool_use_id.clone(), content.clone(), *is_error)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn parallel_reads_answered_in_one_message_in_order() {
+    let script = Scripted::new(vec![
+        turn(
+            "",
+            &[
+                ("read_file", json!({"path":"a.txt"})),
+                ("read_file", json!({"path":"b.txt"})),
+                ("grep", json!({"pattern":"alpha"})),
+            ],
+        ),
+        turn("done", &[]),
+    ]);
+    let mut h = harness(script, Mode::Ask);
+    let (r, _) = drive(&mut h, "read both", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::Done);
+    let msgs = &h.agent.messages;
+    assert_eq!(msgs.len(), 4); // user, assistant, user(results), assistant
+    let res = tool_results(&msgs[2]);
+    assert_eq!(res.len(), 3);
+    assert!(res[0].0.contains("read_file") && res[0].1.contains("alpha"));
+    assert!(res[1].1.contains("beta"));
+    assert!(res[2].1.contains("a.txt:1"));
+    // Results come before any text in that message.
+    assert!(matches!(
+        msgs[2].content[0],
+        Block::Known(KnownBlock::ToolResult { .. })
+    ));
+    // First user message carries the env snapshot; the request has the cache layout.
+    assert!(msgs[0].content[0].as_text().unwrap().starts_with("<env>"));
+    let reqs = h.provider.requests.lock().unwrap();
+    assert!(reqs[0].auto_cache);
+    assert!(reqs[0].system.last().unwrap().cache.is_some());
+    // Tools are identical across requests (frozen prefix).
+    assert_eq!(reqs[0].tools, reqs[1].tools);
+}
+
+#[tokio::test]
+async fn ask_mode_edit_requires_approval_and_decline_is_not_error() {
+    let script = Scripted::new(vec![
+        turn("", &[("read_file", json!({"path":"a.txt"}))]),
+        turn(
+            "",
+            &[(
+                "edit_file",
+                json!({"path":"a.txt","old_string":"alpha","new_string":"omega"}),
+            )],
+        ),
+        turn("ok", &[]),
+    ]);
+    let mut h = harness(script, Mode::Ask);
+    let (_, seen) = drive(
+        &mut h,
+        "edit",
+        ApprovalAnswer::Deny {
+            note: Some("not now".into()),
+        },
+    )
+    .await;
+    assert!(
+        seen.iter().any(|s| s.starts_with("approval:edit a.txt")),
+        "{seen:?}"
+    );
+    let res = tool_results(&h.agent.messages[4]);
+    assert!(res[0].1.starts_with("USER_DECLINED") && !res[0].2);
+    assert_eq!(
+        std::fs::read_to_string(h.agent.ctx.workspace.join("a.txt")).unwrap(),
+        "alpha\n"
+    );
+}
+
+#[tokio::test]
+async fn session_grant_skips_later_prompts() {
+    let script = Scripted::new(vec![
+        turn("", &[("read_file", json!({"path":"a.txt"}))]),
+        turn(
+            "",
+            &[(
+                "edit_file",
+                json!({"path":"a.txt","old_string":"alpha","new_string":"omega"}),
+            )],
+        ),
+        turn(
+            "",
+            &[(
+                "edit_file",
+                json!({"path":"a.txt","old_string":"omega","new_string":"gamma"}),
+            )],
+        ),
+        turn("ok", &[]),
+    ]);
+    let mut h = harness(script, Mode::Ask);
+    let (_, seen) = drive(&mut h, "edit twice", ApprovalAnswer::Session).await;
+    assert_eq!(
+        seen.iter().filter(|s| s.starts_with("approval:")).count(),
+        1,
+        "{seen:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.agent.ctx.workspace.join("a.txt")).unwrap(),
+        "gamma\n"
+    );
+}
+
+#[tokio::test]
+async fn malformed_calls_get_errors_and_local_escalation() {
+    let script = Scripted::new(vec![
+        turn(
+            "",
+            &[("read_file", json!({ INVALID_JSON_KEY: "{\"path\": " }))],
+        ),
+        turn("", &[("no_such_tool", json!({}))]),
+        turn("giving up", &[]),
+    ])
+    .with_kind(ProviderKind::OpenAiCompat);
+    let mut h = harness(script, Mode::Ask);
+    let (_, seen) = drive(&mut h, "go", ApprovalAnswer::Once).await;
+    let r1 = tool_results(&h.agent.messages[2]);
+    assert!(r1[0].1.starts_with("INVALID_JSON") && r1[0].2);
+    let r2 = tool_results(&h.agent.messages[4]);
+    assert!(r2[0].1.starts_with("UNKNOWN_TOOL"));
+    assert!(seen.contains(&"escalate".to_string()), "{seen:?}");
+}
+
+#[tokio::test]
+async fn plan_mode_denies_writes_and_loop_is_flagged() {
+    let same = || turn("", &[("bash", json!({"command":"ls"}))]);
+    let script = Scripted::new(vec![
+        turn(
+            "",
+            &[("write_file", json!({"path":"new.txt","content":"x"}))],
+        ),
+        same(),
+        same(),
+        same(),
+        turn("ok", &[]),
+    ]);
+    let mut h = harness(script, Mode::Plan);
+    drive(&mut h, "plan", ApprovalAnswer::Once).await;
+    let r = tool_results(&h.agent.messages[2]);
+    assert!(r[0].1.starts_with("PERMISSION_DENIED"));
+    assert!(!h.agent.ctx.workspace.join("new.txt").exists());
+    let last_results = &h.agent.messages[8];
+    assert!(last_results.content.iter().any(|b| {
+        b.as_text()
+            .is_some_and(|t| t.contains("identical arguments"))
+    }));
+}
+
+#[tokio::test]
+async fn refusal_drops_partial_and_next_turn_still_valid() {
+    let mut refused = turn("partial", &[("bash", json!({"command":"ls"}))]);
+    refused.stop_reason = hal_proto::StopReason::Refusal;
+    refused.refusal_category = Some("cyber".into());
+    let script = Scripted::new(vec![refused, turn("fine", &[])]);
+    let mut h = harness(script, Mode::Ask);
+    let (r, _) = drive(&mut h, "q1", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::Refusal);
+    assert_eq!(h.agent.messages.len(), 1);
+    let (r, _) = drive(&mut h, "q2", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::Done);
+    // q1 and q2 merged into one user message: roles still alternate.
+    assert_eq!(h.agent.messages[0].role, Role::User);
+    assert_eq!(h.agent.messages[1].role, Role::Assistant);
+    // The session log replays to the same transcript.
+    let replay = SessionLog::read_messages(h.agent.session_path().unwrap()).unwrap();
+    assert_eq!(
+        replay.iter().filter(|m| m.role == Role::Assistant).count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn budget_stops_before_next_call() {
+    let script = Scripted::new(vec![
+        turn("", &[("read_file", json!({"path":"a.txt"}))]),
+        turn("never", &[]),
+    ]);
+    let mut h = harness(script, Mode::Ask);
+    h.agent.cfg.budget_usd = Some(0.0001);
+    let (r, _) = drive(&mut h, "go", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::BudgetExhausted);
+    assert_eq!(h.provider.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn unverified_edit_gets_one_reminder_before_done() {
+    let script = Scripted::new(vec![
+        turn(
+            "",
+            &[("write_file", json!({"path":"c.py","content":"print(1)\n"}))],
+        ),
+        turn("Done, and the tests pass.", &[]),
+        turn("", &[("bash", json!({"command":"python3 c.py"}))]),
+        turn("Verified.", &[]),
+    ]);
+    let mut h = harness(script, Mode::Auto);
+    let (r, _) = drive(&mut h, "create c.py", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::Done);
+    let reminder = h.agent.messages.iter().find_map(|m| {
+        m.content
+            .iter()
+            .filter_map(|b| b.as_text())
+            .find(|t| t.contains("have not run anything since"))
+            .map(str::to_owned)
+    });
+    assert!(reminder.is_some_and(|t| t.contains("c.py")));
+    assert_eq!(h.provider.requests.lock().unwrap().len(), 4);
+}

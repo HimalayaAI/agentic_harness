@@ -1,0 +1,413 @@
+//! `hal`: the Himalaya AI Labs agentic harness.
+
+mod config;
+mod eval;
+mod headless;
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand};
+use hal_core::{Agent, AgentConfig, Record, SessionLog};
+use hal_policy::{Mode, Policy};
+use hal_providers::Provider;
+use hal_providers::anthropic::{Anthropic, Auth, DEFAULT_BASE_URL};
+use hal_providers::openai::OpenAiCompat;
+use hal_sandbox::SandboxConfig;
+use hal_tools::{Registry, ToolCtx};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[derive(Parser)]
+#[command(
+    name = "hal",
+    version,
+    about = "HAL: the Himalaya AI Labs agentic harness",
+    args_conflicts_with_subcommands = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+    /// Run one prompt without the TUI and print the result.
+    #[arg(short = 'p', long = "print", value_name = "PROMPT")]
+    print: Option<String>,
+    #[command(flatten)]
+    run: RunArgs,
+}
+
+#[derive(Args, Clone, Debug, Default)]
+pub struct RunArgs {
+    /// Model backend: `anthropic` (direct or via HAL gateway) or `local` (OpenAI-compatible server).
+    #[arg(long, env = "HAL_BACKEND", global = true)]
+    pub backend: Option<String>,
+    #[arg(long, short = 'm', env = "HAL_MODEL", global = true)]
+    pub model: Option<String>,
+    /// Override the backend URL (Anthropic API / HAL gateway, or local server `/v1` URL).
+    #[arg(long, global = true)]
+    pub base_url: Option<String>,
+    /// low | medium | high | xhigh | max (Claude only).
+    #[arg(long, global = true)]
+    pub effort: Option<String>,
+    /// ask | accept-edits | plan | auto
+    #[arg(long, global = true)]
+    pub mode: Option<String>,
+    /// Run shell commands without the bubblewrap sandbox.
+    #[arg(long, global = true)]
+    pub no_sandbox: bool,
+    /// Allow network access inside the sandbox.
+    #[arg(long, global = true)]
+    pub allow_network: bool,
+    /// Stop when this session has spent this many USD.
+    #[arg(long, global = true)]
+    pub budget: Option<f64>,
+    /// Headless: emit one JSON event per line.
+    #[arg(long)]
+    pub json: bool,
+    /// Headless: approve anything that would ask (once each). Hard denies still apply.
+    #[arg(long)]
+    pub yes: bool,
+    /// Workspace directory (default: current directory).
+    #[arg(long, short = 'C', global = true)]
+    pub cwd: Option<PathBuf>,
+    /// Resume a session: a path to its .jsonl, or no value for the latest in this workspace.
+    #[arg(long, num_args = 0..=1, default_missing_value = "latest")]
+    pub resume: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the eval suite: tasks in evals/tasks/*/task.toml.
+    Eval {
+        /// Directory of tasks.
+        #[arg(default_value = "evals/tasks")]
+        dir: PathBuf,
+        /// Only tasks whose name contains this.
+        #[arg(long)]
+        filter: Option<String>,
+        /// Trials per task (pass^k needs k ≥ 2).
+        #[arg(long, default_value_t = 1)]
+        trials: u32,
+        #[command(flatten)]
+        run: RunArgs,
+    },
+    /// List sessions for this workspace.
+    Sessions {
+        #[arg(long, short = 'C')]
+        cwd: Option<PathBuf>,
+    },
+    /// Check backends, sandbox and configuration.
+    Doctor {
+        #[command(flatten)]
+        run: RunArgs,
+    },
+}
+
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+    if std::env::var_os("HAL_LOG").is_some() {
+        tracing_subscriber::fmt()
+            .with_env_filter(std::env::var("HAL_LOG").unwrap())
+            .with_writer(std::io::stderr)
+            .init();
+    }
+    let code = match run(cli).await {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("hal: {e:#}");
+            1
+        }
+    };
+    std::process::exit(code);
+}
+
+async fn run(cli: Cli) -> Result<i32> {
+    match cli.cmd {
+        Some(Cmd::Eval {
+            dir,
+            filter,
+            trials,
+            run,
+        }) => eval::run(&dir, filter.as_deref(), trials, &run).await,
+        Some(Cmd::Sessions { cwd }) => {
+            let ws = workspace(&cwd)?;
+            let dir = SessionLog::sessions_dir(&ws);
+            let mut files: Vec<_> = std::fs::read_dir(&dir)
+                .map(|r| r.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default();
+            files.sort();
+            if files.is_empty() {
+                println!("no sessions for {}", ws.display());
+            }
+            for f in files.iter().rev().take(20) {
+                let msgs = SessionLog::read_messages(f).unwrap_or_default();
+                let first = msgs.first().map(|m| {
+                    let t = m
+                        .content
+                        .iter()
+                        .filter_map(|b| b.as_text())
+                        .filter(|t| !t.starts_with("<env>"))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    t.chars().take(70).collect::<String>()
+                });
+                println!(
+                    "{}  {:>3} msgs  {}",
+                    f.file_stem().unwrap().to_string_lossy(),
+                    msgs.len(),
+                    first.unwrap_or_default()
+                );
+            }
+            Ok(0)
+        }
+        Some(Cmd::Doctor { run }) => doctor(&run).await,
+        None => {
+            let headless = cli.print.is_some();
+            let agent = build_agent(&cli.run, headless, true).await?;
+            match cli.print {
+                Some(prompt) => headless::run(agent, &prompt, &cli.run).await,
+                None => {
+                    hal_tui::run(agent).await?;
+                    Ok(0)
+                }
+            }
+        }
+    }
+}
+
+pub fn workspace(cwd: &Option<PathBuf>) -> Result<PathBuf> {
+    let p = match cwd {
+        Some(p) => p.clone(),
+        None => std::env::current_dir()?,
+    };
+    p.canonicalize()
+        .with_context(|| format!("workspace {}", p.display()))
+}
+
+pub fn parse_mode(s: &str) -> Result<Mode> {
+    Ok(match s {
+        "ask" | "default" => Mode::Ask,
+        "accept-edits" | "acceptEdits" | "edits" => Mode::AcceptEdits,
+        "plan" => Mode::Plan,
+        "auto" => Mode::Auto,
+        o => bail!("unknown mode '{o}' (ask | accept-edits | plan | auto)"),
+    })
+}
+
+/// Pick the backend and build a provider.
+pub async fn build_provider(
+    args: &RunArgs,
+    cfg: &config::FileConfig,
+    verbose: bool,
+) -> Result<(Arc<dyn Provider>, String)> {
+    let has_claude_creds = ["HAL_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some());
+    let backend = args
+        .backend
+        .clone()
+        .or_else(|| cfg.backend.clone())
+        .unwrap_or_else(|| {
+            if has_claude_creds {
+                "anthropic".into()
+            } else {
+                "local".into()
+            }
+        });
+    match backend.as_str() {
+        "anthropic" | "claude" => {
+            let base = args
+                .base_url
+                .clone()
+                .or_else(|| std::env::var("HAL_GATEWAY_URL").ok())
+                .or_else(|| cfg.anthropic.base_url.clone())
+                .or_else(|| std::env::var("ANTHROPIC_BASE_URL").ok())
+                .unwrap_or_else(|| DEFAULT_BASE_URL.into());
+            let auth = if let Ok(t) = std::env::var("HAL_TOKEN") {
+                Auth::Bearer(t)
+            } else if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
+                Auth::ApiKey(k)
+            } else if let Ok(t) = std::env::var("ANTHROPIC_AUTH_TOKEN") {
+                Auth::Bearer(t)
+            } else {
+                bail!(
+                    "no Claude credentials: set HAL_TOKEN (HAL gateway) or ANTHROPIC_API_KEY, or use --backend local"
+                );
+            };
+            let model = args
+                .model
+                .clone()
+                .or_else(|| cfg.anthropic.model.clone())
+                .unwrap_or_else(|| "claude-opus-5-5".into());
+            Ok((Arc::new(Anthropic::new(base, auth)), model))
+        }
+        "local" | "ollama" | "openai" => {
+            let base = args
+                .base_url
+                .clone()
+                .or_else(|| cfg.local.base_url.clone())
+                .or_else(|| std::env::var("HAL_LOCAL_URL").ok())
+                .unwrap_or_else(|| "http://localhost:11434/v1".into());
+            let model = match args.model.clone().or_else(|| cfg.local.model.clone()) {
+                Some(m) => m,
+                None => first_local_model(&base).await.with_context(|| {
+                    format!("no local model configured and none found at {base}; pass --model")
+                })?,
+            };
+            let key = std::env::var("HAL_LOCAL_API_KEY").ok();
+            // Ollama: native API with an auto-tuned context window.
+            if key.is_none() && hal_providers::local::ollama::detect(&base).await {
+                use hal_providers::local::ollama::{Ollama, OllamaOpts};
+                use hal_providers::local::tune::{KvType, TuneOpts};
+                let mut tune = TuneOpts {
+                    override_ctx: cfg.local.num_ctx,
+                    ..TuneOpts::default()
+                };
+                if let Some(m) = cfg.local.max_ctx {
+                    tune.max_ctx = m;
+                }
+                if let Some(k) = cfg.local.kv_cache_type.as_deref() {
+                    tune.kv_type = KvType::parse(k).with_context(|| {
+                        format!("local.kv_cache_type '{k}' (f16 | q8_0 | q4_0)")
+                    })?;
+                }
+                let p = Ollama::connect(
+                    &base,
+                    &model,
+                    OllamaOpts {
+                        tune,
+                        think: cfg.local.think,
+                    },
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+                if verbose {
+                    eprintln!("hal: local {model}: {}", p.plan.summary());
+                    for w in &p.plan.warnings {
+                        eprintln!("hal: note: {w}");
+                    }
+                }
+                return Ok((Arc::new(p), model));
+            }
+            let ctx = cfg
+                .local
+                .num_ctx
+                .or(hal_providers::local::discover_context(&base).await);
+            Ok((
+                Arc::new(OpenAiCompat::new(&base, key, format!("local@{base}")).with_context(ctx)),
+                model,
+            ))
+        }
+        o => bail!("unknown backend '{o}' (anthropic | local)"),
+    }
+}
+
+async fn first_local_model(base: &str) -> Result<String> {
+    let url = format!("{}/models", base.trim_end_matches('/'));
+    let v: serde_json::Value = reqwest::get(&url).await?.json().await?;
+    v["data"][0]["id"]
+        .as_str()
+        .map(str::to_owned)
+        .context("server listed no models")
+}
+
+pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Result<Agent> {
+    let ws = workspace(&args.cwd)?;
+    let cfg = config::load(&ws)?;
+    let (provider, model) = build_provider(args, &cfg, !args.json).await?;
+
+    let mut sandbox = SandboxConfig::new(&ws);
+    sandbox.enabled = !args.no_sandbox && cfg.sandbox.unwrap_or(true);
+    sandbox.allow_network = args.allow_network || cfg.allow_network.unwrap_or(false);
+    if sandbox.enabled && !hal_sandbox::available() {
+        eprintln!(
+            "hal: warning: bubblewrap is unavailable; shell commands will run unsandboxed and require approval"
+        );
+    }
+    let ctx = ToolCtx::new(&ws, ws.join(".hal").join("out"), sandbox.clone());
+    let mut policy = Policy::new(sandbox.masked.clone());
+    policy.headless = headless && !args.yes;
+
+    let mut acfg = AgentConfig::new(&model);
+    acfg.effort = args
+        .effort
+        .clone()
+        .or_else(|| cfg.anthropic.effort.clone())
+        .or(acfg.effort);
+    acfg.budget_usd = args.budget.or(cfg.budget_usd);
+
+    let (log, messages) = if !with_log {
+        (None, vec![])
+    } else if let Some(r) = &args.resume {
+        let path = if r == "latest" {
+            SessionLog::latest(&ws).context("no previous session in this workspace")?
+        } else {
+            PathBuf::from(r)
+        };
+        let (log, mut msgs) = SessionLog::open(&path)?;
+        hal_core::session::repair_dangling(&mut msgs);
+        (Some(log), msgs)
+    } else {
+        let meta = Record::Meta {
+            session_id: String::new(),
+            workspace: ws.display().to_string(),
+            model: model.clone(),
+            provider: provider.label(),
+            created: chrono::Local::now().to_rfc3339(),
+            hal_version: env!("CARGO_PKG_VERSION").into(),
+        };
+        (
+            Some(SessionLog::create(&SessionLog::sessions_dir(&ws), meta)?),
+            vec![],
+        )
+    };
+
+    let agent = Agent::new(
+        provider,
+        Registry::builtin(),
+        ctx,
+        policy,
+        acfg,
+        log,
+        messages,
+    );
+    let mode = args
+        .mode
+        .clone()
+        .or(cfg.mode.clone())
+        .map(|m| parse_mode(&m))
+        .transpose()?
+        .unwrap_or(Mode::Ask);
+    agent.mode.set(mode);
+    Ok(agent)
+}
+
+async fn doctor(args: &RunArgs) -> Result<i32> {
+    let ws = workspace(&args.cwd)?;
+    println!("workspace     {}", ws.display());
+    println!(
+        "config        {}",
+        config::user_config_path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    );
+    println!(
+        "sandbox       {}",
+        if hal_sandbox::available() {
+            "bubblewrap OK"
+        } else {
+            "bubblewrap UNAVAILABLE"
+        }
+    );
+    println!("sessions      {}", SessionLog::sessions_dir(&ws).display());
+    let cfg = config::load(&ws)?;
+    for backend in ["anthropic", "local"] {
+        let a = RunArgs {
+            backend: Some(backend.into()),
+            ..args.clone()
+        };
+        match build_provider(&a, &cfg, true).await {
+            Ok((p, model)) => println!("{backend:<13} {} model={model}", p.label()),
+            Err(e) => println!("{backend:<13} unavailable: {e:#}"),
+        }
+    }
+    Ok(0)
+}

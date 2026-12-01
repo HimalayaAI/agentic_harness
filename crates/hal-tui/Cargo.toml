@@ -1,0 +1,17 @@
+[package]
+name = "hal-tui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+crossterm = { version = "0.29.0", features = ["event-stream"] }
+futures = "0.3.34"
+hal-core = { version = "0.1.0", path = "../hal-core" }
+hal-policy = { version = "0.1.0", path = "../hal-policy" }
+hal-proto = { version = "0.1.0", path = "../hal-proto" }
+hal-tools = { version = "0.1.0", path = "../hal-tools" }
+ratatui = "0.30.2"
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-util = "0.7.20"
+unicode-width = "0.2.3"

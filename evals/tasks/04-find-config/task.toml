@@ -1,0 +1,5 @@
+prompt = "Which HTTP port and how many retry attempts does the billing service use? Write the answer to answer.txt as two lines: port=<n> and retries=<n>."
+check = "grep -qx 'port=8443' answer.txt && grep -qx 'retries=5' answer.txt"
+timeout_s = 180
+budget_usd = 0.50
+tags = ["search", "qa"]

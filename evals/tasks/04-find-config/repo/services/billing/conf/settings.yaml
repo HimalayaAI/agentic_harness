@@ -1,0 +1,6 @@
+service: billing
+http:
+  host: 0.0.0.0
+  port: 8443
+retry:
+  max_attempts: 5

@@ -1,0 +1,182 @@
+//! Events the agent emits to whatever client is attached (TUI, headless
+//! printer, eval runner). Approvals carry a reply channel so the loop can
+//! wait for a human without knowing who the human is.
+
+use hal_policy::Grant;
+use hal_proto::{StreamDelta, Usage};
+use hal_tools::TodoItem;
+use tokio::sync::oneshot;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalAnswer {
+    Once,
+    /// Allow calls matching the suggested grant for the rest of the session.
+    Session,
+    Deny {
+        note: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndReason {
+    Done,
+    Interrupted,
+    Refusal,
+    MaxIterations,
+    BudgetExhausted,
+    Error,
+}
+
+#[derive(Debug)]
+pub enum AgentEvent {
+    Delta(StreamDelta),
+    /// The model finished one response (text may follow tool calls).
+    AssistantDone {
+        text: String,
+    },
+    ToolStarted {
+        id: String,
+        name: String,
+        summary: String,
+    },
+    ApprovalNeeded {
+        id: String,
+        summary: String,
+        reason: String,
+        detail: String,
+        grant: Grant,
+        reply: oneshot::Sender<ApprovalAnswer>,
+    },
+    ToolFinished {
+        id: String,
+        name: String,
+        is_error: bool,
+        preview: String,
+        ms: u64,
+    },
+    Usage {
+        model: String,
+        usage: Usage,
+        cost_usd: f64,
+        session_cost_usd: f64,
+        context_tokens: u64,
+    },
+    Todos(Vec<TodoItem>),
+    /// Something the user should know: retries, loops, sandbox, escalation.
+    Notice {
+        level: NoticeLevel,
+        text: String,
+    },
+    /// Local model is struggling; suggest moving this task to Claude.
+    EscalationSuggested {
+        reason: String,
+    },
+    TurnEnded {
+        reason: EndReason,
+        detail: Option<String>,
+        /// What actually happened, recorded by HAL rather than the model.
+        facts: TurnFacts,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+/// The deterministic record of a turn, shown beside the model's own summary
+/// so a claim like "tests pass" can be checked against what ran.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnFacts {
+    /// Files changed with write_file / edit_file, workspace-relative, in order.
+    pub changed: Vec<String>,
+    /// Shell commands that actually ran (not declined or blocked).
+    pub commands: u32,
+    /// The last command run after the last file change.
+    pub last_check: Option<Check>,
+    pub tool_errors: u32,
+    /// Code changed, and nothing ran after the last change or the last check failed.
+    pub unverified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Check {
+    pub command: String,
+    pub ok: bool,
+    /// The result's status line, e.g. `[exit=1 ms=166 sandboxed]`.
+    pub status: String,
+}
+
+impl TurnFacts {
+    /// One line for humans, or None when the turn touched nothing.
+    pub fn summary(&self) -> Option<String> {
+        if self.changed.is_empty() && self.commands == 0 {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if !self.changed.is_empty() {
+            let shown: Vec<&str> = self.changed.iter().take(4).map(String::as_str).collect();
+            let more = self.changed.len().saturating_sub(4);
+            parts.push(if more > 0 {
+                format!("changed {} +{more} more", shown.join(", "))
+            } else {
+                format!("changed {}", shown.join(", "))
+            });
+        }
+        if self.commands > 0 {
+            parts.push(format!(
+                "{} command{}",
+                self.commands,
+                if self.commands == 1 { "" } else { "s" }
+            ));
+        }
+        if let Some(c) = &self.last_check {
+            let cmd: String = c.command.chars().take(60).collect();
+            parts.push(if c.ok {
+                format!("last check ok: {cmd}")
+            } else {
+                format!("last check FAILED: {cmd} {}", c.status)
+            });
+        } else if self.unverified {
+            parts.push("not verified: nothing ran after the last change".into());
+        }
+        Some(parts.join(" · "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn facts_summary_reports_what_ran() {
+        assert_eq!(TurnFacts::default().summary(), None);
+        let f = TurnFacts {
+            changed: vec!["stats.py".into()],
+            commands: 2,
+            last_check: Some(Check {
+                command: "python3 -m unittest".into(),
+                ok: false,
+                status: "[exit=1 ms=5]".into(),
+            }),
+            tool_errors: 1,
+            unverified: true,
+        };
+        assert_eq!(
+            f.summary().unwrap(),
+            "changed stats.py · 2 commands · last check FAILED: python3 -m unittest [exit=1 ms=5]"
+        );
+        let f = TurnFacts {
+            changed: vec!["a.py".into()],
+            unverified: true,
+            ..Default::default()
+        };
+        assert!(
+            f.summary()
+                .unwrap()
+                .ends_with("not verified: nothing ran after the last change")
+        );
+    }
+}
