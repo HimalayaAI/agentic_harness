@@ -1,0 +1,348 @@
+//! `hal login` and `hal admin …`: the client side of `hald`.
+//!
+//! Credentials live in ~/.config/hal/credentials (0600). The sandbox masks
+//! that path, so sandboxed commands can't read the token.
+
+use anyhow::{Context, Result, bail};
+use clap::Subcommand;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Credentials {
+    pub gateway_url: String,
+    pub token: String,
+}
+
+pub fn credentials_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("hal").join("credentials"))
+}
+
+pub fn load_credentials() -> Option<Credentials> {
+    let s = std::fs::read_to_string(credentials_path()?).ok()?;
+    toml::from_str(&s).ok()
+}
+
+fn save_credentials(c: &Credentials) -> Result<PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let p = credentials_path().context("no config directory")?;
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&p)?;
+    f.write_all(toml::to_string(c)?.as_bytes())?;
+    Ok(p)
+}
+
+struct Client {
+    http: reqwest::Client,
+    base: String,
+    token: String,
+}
+
+impl Client {
+    fn from_env() -> Result<Self> {
+        let creds = load_credentials();
+        let base = std::env::var("HAL_GATEWAY_URL")
+            .ok()
+            .or_else(|| creds.as_ref().map(|c| c.gateway_url.clone()))
+            .context("not logged in: run `hal login <gateway-url> <token>`")?;
+        let token = std::env::var("HAL_TOKEN")
+            .ok()
+            .or_else(|| creds.map(|c| c.token))
+            .context("not logged in: run `hal login <gateway-url> <token>`")?;
+        Ok(Self::new(base, token))
+    }
+
+    fn new(base: String, token: String) -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            base: base.trim_end_matches('/').to_string(),
+            token,
+        }
+    }
+
+    async fn call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        let mut r = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .header("x-api-key", &self.token);
+        if let Some(b) = body {
+            r = r.json(&b);
+        }
+        let resp = r
+            .send()
+            .await
+            .with_context(|| format!("reaching {}", self.base))?;
+        let status = resp.status();
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            let msg = v["error"]["message"].as_str().unwrap_or("request failed");
+            bail!("{status}: {msg}");
+        }
+        Ok(v)
+    }
+}
+
+/// Check the token against the gateway, then store it.
+pub async fn login(url: &str, token: &str) -> Result<i32> {
+    let c = Client::new(url.to_string(), token.to_string());
+    let me = c
+        .call(reqwest::Method::GET, "/admin/whoami", None)
+        .await
+        .context("the gateway rejected this token")?;
+    let p = save_credentials(&Credentials {
+        gateway_url: c.base.clone(),
+        token: token.to_string(),
+    })?;
+    println!(
+        "logged in as {} ({}) in team {} · saved to {}",
+        me["email"].as_str().unwrap_or("?"),
+        me["role"].as_str().unwrap_or("?"),
+        me["team"].as_str().unwrap_or("?"),
+        p.display()
+    );
+    Ok(0)
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AdminCmd {
+    /// Who the current token belongs to.
+    Whoami,
+    /// Manage users.
+    #[command(subcommand)]
+    User(UserCmd),
+    /// Manage teams.
+    #[command(subcommand)]
+    Team(TeamCmd),
+    /// Issue or revoke virtual tokens.
+    #[command(subcommand)]
+    Token(TokenCmd),
+    /// Monthly budgets.
+    #[command(subcommand)]
+    Budget(BudgetCmd),
+    /// This month's spend per user and team.
+    Usage,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum UserCmd {
+    Add {
+        email: String,
+        #[arg(long, default_value = "member", value_parser = ["admin", "member", "guest"])]
+        role: String,
+        #[arg(long, default_value = "")]
+        name: String,
+    },
+    List,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TeamCmd {
+    Add {
+        name: String,
+        /// Monthly budget in USD.
+        #[arg(long)]
+        budget: Option<f64>,
+    },
+    List,
+    /// Add a user to a team.
+    Member {
+        team: String,
+        email: String,
+        #[arg(long)]
+        lead: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BudgetCmd {
+    /// Set a monthly budget in USD for a user or a team ("none" removes it).
+    Set {
+        #[arg(long, conflicts_with = "team", required_unless_present = "team")]
+        user: Option<String>,
+        #[arg(long)]
+        team: Option<String>,
+        usd: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TokenCmd {
+    Issue {
+        email: String,
+        #[arg(long)]
+        team: String,
+        #[arg(long, default_value_t = 90)]
+        days: i64,
+        #[arg(long, default_value = "")]
+        name: String,
+    },
+    Revoke {
+        handle: String,
+    },
+}
+
+pub async fn admin(cmd: AdminCmd) -> Result<i32> {
+    use reqwest::Method as M;
+    let c = Client::from_env()?;
+    let usd = |m: &Value| {
+        m.as_f64()
+            .map(|v| format!("${v:.2}"))
+            .unwrap_or_else(|| "-".into())
+    };
+    match cmd {
+        AdminCmd::Whoami => {
+            let v = c.call(M::GET, "/admin/whoami", None).await?;
+            println!("{} · {} · team {}", v["email"], v["role"], v["team"]);
+        }
+        AdminCmd::User(UserCmd::Add { email, role, name }) => {
+            c.call(
+                M::POST,
+                "/admin/users",
+                Some(json!({"email": email, "role": role, "name": name})),
+            )
+            .await?;
+            println!("added {email} as {role}");
+        }
+        AdminCmd::User(UserCmd::List) => {
+            let v = c.call(M::GET, "/admin/users", None).await?;
+            println!("{:<32} {:<7} {:>10}  teams", "email", "role", "cap/month");
+            for u in v.as_array().into_iter().flatten() {
+                println!(
+                    "{:<32} {:<7} {:>10}  {}{}",
+                    u["email"].as_str().unwrap_or(""),
+                    u["role"].as_str().unwrap_or(""),
+                    usd(&u["monthly_cap_usd"]),
+                    u["teams"].as_str().unwrap_or(""),
+                    if u["disabled"].as_bool() == Some(true) {
+                        "  (disabled)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+        AdminCmd::Team(TeamCmd::Add { name, budget }) => {
+            c.call(
+                M::POST,
+                "/admin/teams",
+                Some(json!({"name": name, "monthly_budget_usd": budget})),
+            )
+            .await?;
+            println!("created team {name}");
+        }
+        AdminCmd::Team(TeamCmd::List) => {
+            let v = c.call(M::GET, "/admin/teams", None).await?;
+            println!("{:<24} {:>8} {:>10}", "team", "members", "cap/month");
+            for t in v.as_array().into_iter().flatten() {
+                println!(
+                    "{:<24} {:>8} {:>10}",
+                    t["name"].as_str().unwrap_or(""),
+                    t["members"],
+                    usd(&t["monthly_cap_usd"])
+                );
+            }
+        }
+        AdminCmd::Team(TeamCmd::Member { team, email, lead }) => {
+            let role = if lead { "lead" } else { "member" };
+            c.call(
+                M::POST,
+                &format!("/admin/teams/{team}/members"),
+                Some(json!({"email": email, "role": role})),
+            )
+            .await?;
+            println!("{email} is now a {role} of {team}");
+        }
+        AdminCmd::Token(TokenCmd::Issue {
+            email,
+            team,
+            days,
+            name,
+        }) => {
+            let v = c
+                .call(
+                    M::POST,
+                    "/admin/tokens",
+                    Some(json!({"email": email, "team": team, "expires_days": days, "name": name})),
+                )
+                .await?;
+            println!(
+                "token for {email} in {team} (shown once, expires {}):",
+                v["expires_at"].as_str().unwrap_or("?")
+            );
+            println!("  {}", v["token"].as_str().unwrap_or(""));
+            println!(
+                "handle {} · they run: hal login {} <token>",
+                v["handle"].as_str().unwrap_or(""),
+                c.base
+            );
+        }
+        AdminCmd::Token(TokenCmd::Revoke { handle }) => {
+            c.call(M::DELETE, &format!("/admin/tokens/{handle}"), None)
+                .await?;
+            println!("revoked {handle}");
+        }
+        AdminCmd::Budget(BudgetCmd::Set {
+            user,
+            team,
+            usd: amount,
+        }) => {
+            let monthly: Option<f64> = match amount.as_str() {
+                "none" | "off" => None,
+                a => Some(
+                    a.trim_start_matches('$')
+                        .parse()
+                        .context("budget must be a number of USD or `none`")?,
+                ),
+            };
+            c.call(
+                M::PUT,
+                "/admin/budgets",
+                Some(json!({"user": user, "team": team, "monthly_usd": monthly})),
+            )
+            .await?;
+            let who = user
+                .map(|u| format!("user {u}"))
+                .or(team.map(|t| format!("team {t}")))
+                .unwrap_or_default();
+            match monthly {
+                Some(m) => println!("{who}: ${m:.2} per month"),
+                None => println!("{who}: no cap"),
+            }
+        }
+        AdminCmd::Usage => {
+            let v = c.call(M::GET, "/admin/usage", None).await?;
+            println!(
+                "{:<32} {:<16} {:>8} {:>10} {:>12} {:>10}",
+                "user", "team", "requests", "cost", "input tok", "output tok"
+            );
+            let mut total = 0i64;
+            for r in v.as_array().into_iter().flatten() {
+                let micros = r["cost_micros"].as_i64().unwrap_or(0);
+                total += micros;
+                println!(
+                    "{:<32} {:<16} {:>8} {:>10} {:>12} {:>10}",
+                    r["email"].as_str().unwrap_or(""),
+                    r["team"].as_str().unwrap_or(""),
+                    r["requests"],
+                    format!("${:.4}", micros as f64 / 1e6),
+                    r["input_tokens"],
+                    r["output_tokens"]
+                );
+            }
+            println!("total this month: ${:.4}", total as f64 / 1e6);
+        }
+    }
+    Ok(0)
+}

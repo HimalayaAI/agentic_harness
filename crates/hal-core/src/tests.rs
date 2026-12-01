@@ -404,3 +404,17 @@ async fn unattended_question_ends_as_needs_input_after_two_replies() {
         .count();
     assert_eq!(replies, 2);
 }
+
+#[tokio::test]
+async fn spend_limit_is_a_graceful_budget_pause() {
+    let script = Scripted::new(vec![]);
+    script.push_err(hal_providers::ProviderError::new(
+        hal_providers::ErrorKind::SpendLimit,
+        "HAL spend_limit reached for user a@lab: $5.00 of $5.00 used this month.",
+    ));
+    let mut h = harness(script, Mode::Auto);
+    let (r, _) = drive(&mut h, "hi", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::BudgetExhausted);
+    // The user's message stays in the transcript, so the turn can resume.
+    assert_eq!(h.agent.messages.len(), 1);
+}

@@ -1,0 +1,87 @@
+//! `hald`: HAL's control plane (findings/00 §2, §12 week 3).
+//!
+//! Slice 1: accounts and teams, virtual tokens, monthly budgets with
+//! reserve/settle, a micro-dollar usage ledger, and an Anthropic gateway that
+//! injects the org credential so members never hold a real API key.
+
+// Handlers return `Result<_, Response>`: the error *is* the HTTP reply, built
+// once per request, so boxing it would only add noise.
+#![allow(clippy::result_large_err)]
+
+pub mod admin;
+pub mod db;
+pub mod gateway;
+pub mod tokens;
+
+use axum::Router;
+use axum::routing::{delete, get, post, put};
+use sqlx::PgPool;
+use std::sync::Arc;
+
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Anthropic API root, e.g. `https://api.anthropic.com`.
+    pub upstream: String,
+    /// The org's API key. Never sent to clients; injected per request.
+    pub upstream_key: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: PgPool,
+    pub http: reqwest::Client,
+    pub cfg: Arc<Config>,
+}
+
+impl AppState {
+    pub fn new(db: PgPool, cfg: Config) -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .build()
+            .expect("http client");
+        Self {
+            db,
+            http,
+            cfg: Arc::new(cfg),
+        }
+    }
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/v1/messages", post(gateway::messages))
+        .route("/v1/messages/count_tokens", post(gateway::count_tokens))
+        .route("/admin/whoami", get(admin::whoami))
+        .route(
+            "/admin/users",
+            get(admin::list_users).post(admin::create_user),
+        )
+        .route(
+            "/admin/teams",
+            get(admin::list_teams).post(admin::create_team),
+        )
+        .route("/admin/teams/{team}/members", post(admin::add_member))
+        .route("/admin/tokens", post(admin::issue_token))
+        .route("/admin/tokens/{prefix}", delete(admin::revoke_token))
+        .route("/admin/budgets", put(admin::set_budget))
+        .route("/admin/usage", get(admin::usage))
+        .with_state(state)
+}
+
+/// An Anthropic-shaped error body, so clients parse gateway errors the same
+/// way as API errors.
+pub fn api_error(status: u16, kind: &str, msg: impl Into<String>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let body = serde_json::json!({
+        "type": "error",
+        "error": {"type": kind, "message": msg.into()},
+    });
+    (
+        axum::http::StatusCode::from_u16(status).unwrap_or(axum::http::StatusCode::BAD_GATEWAY),
+        axum::Json(body),
+    )
+        .into_response()
+}

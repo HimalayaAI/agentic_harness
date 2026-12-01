@@ -1,0 +1,13 @@
+{$HALD_DOMAIN} {
+	# Admin routes only from the lab network; adjust to your ranges.
+	@admin_outside {
+		path /admin/*
+		not remote_ip private_ranges
+	}
+	respond @admin_outside 403
+
+	reverse_proxy hald:8787 {
+		# Stream SSE replies immediately instead of buffering them.
+		flush_interval -1
+	}
+}

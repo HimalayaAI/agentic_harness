@@ -1,0 +1,90 @@
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use hald::{AppState, Config, MIGRATOR, db, router};
+
+#[derive(Parser)]
+#[command(
+    name = "hald",
+    version,
+    about = "HAL control plane: accounts, tokens, budgets, gateway"
+)]
+struct Cli {
+    #[arg(long, env = "HALD_DATABASE_URL", global = true)]
+    database_url: Option<String>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the server (applies migrations first).
+    Serve {
+        #[arg(long, env = "HALD_LISTEN", default_value = "127.0.0.1:8787")]
+        listen: String,
+        #[arg(
+            long,
+            env = "HALD_UPSTREAM",
+            default_value = "https://api.anthropic.com"
+        )]
+        upstream: String,
+    },
+    /// Apply database migrations.
+    Migrate,
+    /// Create the first admin, their team and a token (printed once).
+    Bootstrap {
+        #[arg(long)]
+        email: String,
+        #[arg(long, default_value = "admins")]
+        team: String,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(std::env::var("HALD_LOG").unwrap_or_else(|_| "hald=info".into()))
+        .init();
+    let cli = Cli::parse();
+    let url = cli
+        .database_url
+        .context("set HALD_DATABASE_URL (postgres://…)")?;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(16)
+        .connect(&url)
+        .await
+        .context("connecting to postgres")?;
+    MIGRATOR.run(&pool).await.context("migrations")?;
+    match cli.cmd {
+        Cmd::Migrate => println!("migrations applied"),
+        Cmd::Bootstrap { email, team } => {
+            let u = db::create_user(&pool, &email, "", "admin").await?;
+            let t = match db::team_id(&pool, &team).await? {
+                Some(t) => t,
+                None => db::create_team(&pool, &team, None).await?,
+            };
+            db::add_member(&pool, u, t, "lead").await?;
+            let tok = db::issue_token(&pool, u, t, "bootstrap", None).await?;
+            println!("admin {email} in team {team}");
+            println!("token (shown once): {}", tok.secret);
+        }
+        Cmd::Serve { listen, upstream } => {
+            let upstream_key = std::env::var("HALD_UPSTREAM_KEY")
+                .or_else(|_| std::env::var("ANTHROPIC_API_KEY"))
+                .ok();
+            if upstream_key.is_none() {
+                tracing::warn!("no HALD_UPSTREAM_KEY: /v1/messages will return 503");
+            }
+            let state = AppState::new(
+                pool,
+                Config {
+                    upstream,
+                    upstream_key,
+                },
+            );
+            let listener = tokio::net::TcpListener::bind(&listen).await?;
+            tracing::info!("hald listening on {listen}");
+            axum::serve(listener, router(state)).await?;
+        }
+    }
+    Ok(())
+}

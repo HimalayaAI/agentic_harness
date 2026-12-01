@@ -1,0 +1,52 @@
+# HAL control plane on one VM (findings/00 §2): postgres + hald + caddy (TLS).
+#   cp deploy/.env.example deploy/.env   # then fill it in
+#   docker compose -f deploy/compose.yaml up -d --build
+#   docker compose -f deploy/compose.yaml run --rm hald bootstrap --email you@lab
+name: hal
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: hald
+      POSTGRES_DB: hald
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hald -d hald"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  hald:
+    build:
+      context: ..
+      dockerfile: deploy/hald.Dockerfile
+    environment:
+      HALD_DATABASE_URL: postgres://hald:${POSTGRES_PASSWORD}@postgres:5432/hald
+      # The org's Anthropic key: lives only here, injected per request.
+      HALD_UPSTREAM_KEY: ${HALD_UPSTREAM_KEY:-}
+      HALD_LOG: hald=info
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      HALD_DOMAIN: ${HALD_DOMAIN:?set HALD_DOMAIN in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - hald
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  caddy_data:

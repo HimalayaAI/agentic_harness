@@ -2,7 +2,7 @@
 
 A terminal agent harness in Rust. HAL owns a small agent loop on the Claude Messages API, and the same loop drives local models (Ollama, llama-swap, vLLM) through an OpenAI-compatible adapter. The design and the research behind every decision are in [`findings/`](findings/README.md); start with [`findings/00-execution-playbook.md`](findings/00-execution-playbook.md).
 
-## Status: week 1–2 slice of the 8-week plan
+## Status: weeks 1–2 done, week 3 (`hald`) in progress
 
 | Area | State |
 |---|---|
@@ -10,13 +10,15 @@ A terminal agent harness in Rust. HAL owns a small agent loop on the Claude Mess
 | Claude client | Raw HTTP + SSE (there is no official Rust SDK), API `2026-10-21`. Adaptive thinking, explicit effort, 1h system cache + automatic transcript cache, eager tool streaming, server-side compaction, retries with jitter. Thinking and compaction blocks are replayed verbatim |
 | Local client | **Ollama is auto-tuned**: HAL reads the model architecture and GPU memory, picks the largest context that stays fully on the GPU, sets it on each request, checks the real load (`/api/ps`), shrinks the context on CPU spill or out-of-memory, and remembers per model and GPU. Other OpenAI-compatible servers (llama.cpp, vLLM) report their context window, and HAL fits each request into it. Chat-only fallback for models without tool support |
 | Tools | `bash` (sandboxed), `read_file`, `write_file`, `edit_file` (read-before-edit and staleness checks), `grep`, `glob`, `todo_write`. Results are capped, and overflow goes to `.hal/out/` |
-| Sandbox | bubblewrap: read-only root, writable workspace, private `/tmp`, secrets masked, no network by default |
+| Sandbox | bubblewrap: read-only root, writable workspace, private `/tmp`, secrets masked, no network. **Egress proxy:** allowlisted domains (`network.allow` in your user config or `--allow-domain`) reachable through HAL's proxy; private and metadata IPs refused after DNS; a repo's own config can't grant network access |
+| Local-model reliability | Per-model recipes (Qwen3: thinking off, vendor sampling, thinking on while a check fails), tool-argument repair, verify-before-done, harness-run `test_cmd` gate, unattended mode with `NeedsInput`, run facts (what actually changed and ran) beside the model's claims. See playbook §16 |
+| Gateway (`hald`) | Virtual tokens, users/teams, monthly budgets with reserve/settle, micro-dollar ledger, Anthropic passthrough that injects the org key, `hal login` / `hal admin`. Not yet: passkeys/device-code login, Cedar, session sync |
 | Policy | ask / accept-edits / plan / auto. Hard denies (`rm -rf /`, `curl \| sh`, force push…), secret paths, session grants. Secrets files in the workspace (`.env`, `*.key`, `*.pem`…) always need a human. Headless runs turn every "ask" into a deny |
 | Context fitting | For fixed-window backends, each request is trimmed to fit: old tool outputs are masked first, then old exchanges dropped, and the stored transcript is never changed |
 | Sessions | Append-only JSONL per session. `--resume` rebuilds the transcript and answers dangling tool calls |
 | TUI | ratatui. Streaming transcript, approval dialog (letters can never approve), mode cycling, queueing, right rail at ≥112 columns |
-| Evals | `hal eval` runs a fresh workspace per trial, deterministic checks, pass@1 and pass^k, JSON results. 6 seed tasks |
-| Not yet | `hald` server (auth, gateway, Commons, jobs), MCP, Claude Code bridge, egress proxy, web console. See the playbook §12 |
+| Evals | `hal eval` runs a fresh workspace per trial, deterministic checks, pass@1 and pass^k, run facts per trial, JSON results. 10 tasks, each validated to fail untouched and pass a reference fix |
+| Not yet | Hybrid routing, guests, Commons, jobs, MCP, Claude Code bridge, web console. See the playbook §12 |
 
 ## Build and run
 
@@ -24,8 +26,10 @@ A terminal agent harness in Rust. HAL owns a small agent loop on the Claude Mess
 cargo build --release                # target/release/hal
 hal doctor                           # backends, sandbox, paths
 
-# Claude (direct key, or HAL gateway token once hald exists)
-export ANTHROPIC_API_KEY=...         # or HAL_TOKEN=... with --base-url <gateway>
+# Claude through the lab gateway (token from your admin)
+hal login https://hal.example.lab hal_vt_...
+# …or directly with a key
+export ANTHROPIC_API_KEY=...
 hal                                  # TUI
 hal -p "fix the failing test"        # headless; answer on stdout, progress on stderr
 hal -p "..." --json                  # one JSON event per line
@@ -62,6 +66,25 @@ model = "qwen3-coder"
 
 Project instructions: put `HAL.md` (or `AGENTS.md` / `CLAUDE.md`) at the repo root. It goes into the cached system prompt.
 
+## Gateway (`hald`)
+
+```bash
+# One VM: postgres + hald + caddy. Fill in deploy/.env first.
+cp deploy/.env.example deploy/.env
+docker compose -f deploy/compose.yaml up -d --build
+docker compose -f deploy/compose.yaml run --rm hald bootstrap --email you@lab   # prints an admin token once
+
+hal login https://hal.example.lab <admin-token>
+hal admin team add nlp --budget 200          # USD per month
+hal admin user add sita@lab
+hal admin team member nlp sita@lab
+hal admin token issue sita@lab --team nlp    # give them the token; they run `hal login`
+hal admin budget set --user sita@lab 50
+hal admin usage
+```
+
+Members never hold the Anthropic key: `hald` drops any credential the client sends and injects the org key. Each request reserves its worst-case cost against the user's and the team's monthly caps (in one transaction), then settles to the real cost from the response's usage. When a cap is used up, HAL pauses the turn with the reason instead of erroring.
+
 ## TUI keys
 
 `enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
@@ -79,15 +102,20 @@ crates/
   hal-policy     allow/ask/deny decisions, hard denies, grants, modes
   hal-core       agent loop, session log, prompts, events
   hal-tui        terminal UI
-  hal-cli        `hal` binary: CLI, headless, eval runner, config
-evals/tasks/     eval tasks (task.toml + repo/)
+  hal-cli        `hal` binary: CLI, headless, eval runner, config, login/admin
+  hald           control plane: tokens, budgets, ledger, gateway (axum + sqlx/Postgres)
+deploy/          docker compose for hald (postgres, caddy)
+evals/tasks/     eval tasks (task.toml + repo/ + hidden checks)
 findings/        research and the execution playbook
 ```
 
 ## Tests
 
 ```bash
-cargo test --workspace        # 69 tests: SSE parsing, replay fidelity, policy, sandbox, tools, agent loop, TUI rendering
+cargo test --workspace        # 111 tests: SSE, replay fidelity, policy, sandbox + egress, tools, agent loop, TUI, gateway
+# Gateway tests need Postgres (they skip without it):
+docker run -d --name hald-dev-pg -e POSTGRES_USER=hald -e POSTGRES_PASSWORD=hald -p 127.0.0.1:55432:5432 pgvector/pgvector:pg16
+HALD_TEST_DATABASE_URL=postgres://hald:hald@127.0.0.1:55432/hald cargo test -p hald
 cargo clippy --workspace --all-targets
 ```
 

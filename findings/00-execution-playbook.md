@@ -571,3 +571,27 @@ Each week ends with something runnable and an eval gate. **Bold** marks the MVP 
 **Also this session:** the sandbox egress proxy (allowlisted domains; workspace config can't grant network access; private IPs refused after DNS), committed as its own phase.
 
 **Next:** `hald` week-3 slice 1, the gateway: virtual tokens, reserve and settle budgets, the micro-dollar ledger and `hal admin` verbs. Then login (Rauthy, passkeys, device code), Cedar, and session sync.
+
+## 17. `hald` slice 1 (2026-12-01): the gateway
+
+**Built:**
+- `crates/hald` uses axum 0.8 and sqlx 0.9 on Postgres 16, with migrations embedded in the binary.
+- **Users, teams and memberships.** Roles are admin, member and guest; team members are leads or members.
+- **Virtual tokens (`hal_vt_…`).** Only a SHA-256 hash and a short handle are stored. Tokens expire and can be revoked. Each token acts for one user in one team.
+- **Gateway `/v1/messages`** (plus `count_tokens`):
+  - It authenticates the token, refuses models it can't price (so nothing unbudgeted gets through), and reserves the worst-case cost.
+  - It forwards the request with the org key. Client `x-api-key` and `Authorization` headers are dropped (§1.6).
+  - It streams the SSE reply through unchanged while reading usage, then settles the ledger row. A client that disconnects is still charged for what was used.
+- **Budgets:** monthly caps per user and per team, stored as micro-dollars.
+  - A reservation locks the user and team rows. A concurrency test confirms 10 parallel requests fill a cap exactly and never overshoot it.
+  - A used-up cap returns an Anthropic-shaped `spend_limit` error. HAL classifies it as `SpendLimit` and ends the turn as `BudgetExhausted`, with the transcript intact.
+- **Admin API, and the matching `hal admin` verbs:** user, team, member, token issue and revoke, budget set, usage.
+- **`hal login`** stores the credentials at mode 0600, in a path the sandbox masks. A gateway token is only ever sent to its own gateway.
+- **Deployment (`deploy/`):** a compose file for Postgres, `hald` and Caddy. Caddy streams SSE with `flush_interval -1` and allows `/admin/*` from private ranges only.
+
+**Next slices:**
+1. Login: Rauthy as the IdP with `hald` as the OIDC relying party, device-code flow for the CLI, passkeys. Tokens are then minted by login instead of by an admin.
+2. Cedar for policy decisions (§9), replacing role checks in handlers.
+3. Per-team workspaces: WIF tokens per team (§9), replacing the single org key.
+4. Session event sync to Postgres, plus OTel.
+5. Guests (week 4): short-lived tokens, local-only sessions, sandbox required.

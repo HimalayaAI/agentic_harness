@@ -1,0 +1,6 @@
+target/
+.git/
+evals/results/
+.hal/
+deploy/.env
+**/*.swp

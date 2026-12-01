@@ -357,6 +357,16 @@ impl Agent {
             };
             let turn = match result {
                 Ok(t) => t,
+                Err(e) if e.kind == hal_providers::ErrorKind::SpendLimit => {
+                    // A gateway or org budget stop: a graceful pause, not a
+                    // crash. The transcript is intact; the turn can resume
+                    // once the budget is raised.
+                    self.journal(Record::Note {
+                        level: "budget".into(),
+                        text: e.message.clone(),
+                    });
+                    return self.end(tx, EndReason::BudgetExhausted, Some(e.message));
+                }
                 Err(e) => {
                     let detail = format!("{:?}: {}", e.kind, e.message);
                     self.journal(Record::Note {

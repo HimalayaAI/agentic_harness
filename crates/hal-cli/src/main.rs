@@ -2,6 +2,7 @@
 
 mod config;
 mod eval;
+mod gateway;
 mod headless;
 
 use anyhow::{Context, Result, bail};
@@ -104,6 +105,13 @@ enum Cmd {
         #[command(flatten)]
         run: RunArgs,
     },
+    /// Log in to a HAL gateway (hald) with a token from your admin.
+    Login { gateway_url: String, token: String },
+    /// Forget the stored gateway credentials.
+    Logout,
+    /// Administer users, teams, tokens and budgets on the gateway.
+    #[command(subcommand)]
+    Admin(gateway::AdminCmd),
 }
 
 fn main() {
@@ -156,6 +164,17 @@ async fn run(cli: Cli) -> Result<i32> {
             trials,
             run,
         }) => eval::run(&dir, filter.as_deref(), trials, &run).await,
+        Some(Cmd::Login { gateway_url, token }) => gateway::login(&gateway_url, &token).await,
+        Some(Cmd::Logout) => {
+            if let Some(p) = gateway::credentials_path().filter(|p| p.exists()) {
+                std::fs::remove_file(&p)?;
+                println!("removed {}", p.display());
+            } else {
+                println!("not logged in");
+            }
+            Ok(0)
+        }
+        Some(Cmd::Admin(cmd)) => gateway::admin(cmd).await,
         Some(Cmd::Sessions { cwd }) => {
             let ws = workspace(&cwd)?;
             let dir = SessionLog::sessions_dir(&ws);
@@ -227,9 +246,11 @@ pub async fn build_provider(
     cfg: &config::FileConfig,
     verbose: bool,
 ) -> Result<(Arc<dyn Provider>, String)> {
-    let has_claude_creds = ["HAL_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
-        .iter()
-        .any(|k| std::env::var_os(k).is_some());
+    let creds = gateway::load_credentials();
+    let has_claude_creds = creds.is_some()
+        || ["HAL_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+            .iter()
+            .any(|k| std::env::var_os(k).is_some());
     let backend = args
         .backend
         .clone()
@@ -243,15 +264,24 @@ pub async fn build_provider(
         });
     match backend.as_str() {
         "anthropic" | "claude" => {
+            // A gateway token only ever goes to its own gateway.
+            let from_login = std::env::var_os("HAL_TOKEN").is_none() && creds.is_some();
             let base = args
                 .base_url
                 .clone()
                 .or_else(|| std::env::var("HAL_GATEWAY_URL").ok())
+                .or_else(|| {
+                    from_login
+                        .then(|| creds.as_ref().map(|c| c.gateway_url.clone()))
+                        .flatten()
+                })
                 .or_else(|| cfg.anthropic.base_url.clone())
                 .or_else(|| std::env::var("ANTHROPIC_BASE_URL").ok())
                 .unwrap_or_else(|| DEFAULT_BASE_URL.into());
             let auth = if let Ok(t) = std::env::var("HAL_TOKEN") {
                 Auth::Bearer(t)
+            } else if let Some(c) = creds.as_ref() {
+                Auth::Bearer(c.token.clone())
             } else if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
                 Auth::ApiKey(k)
             } else if let Ok(t) = std::env::var("ANTHROPIC_AUTH_TOKEN") {
