@@ -58,6 +58,9 @@ pub struct RunArgs {
     /// Stop when this session has spent this many USD.
     #[arg(long, global = true)]
     pub budget: Option<f64>,
+    /// Test command HAL runs itself (sandboxed) before a turn that changed files may end.
+    #[arg(long, global = true)]
+    pub test_cmd: Option<String>,
     /// Headless: emit one JSON event per line.
     #[arg(long)]
     pub json: bool,
@@ -335,6 +338,7 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
     acfg.budget_usd = args.budget.or(cfg.budget_usd);
     // Headless runs (-p, evals, jobs) have nobody to answer questions.
     acfg.interactive = !headless;
+    acfg.test_cmd = args.test_cmd.clone().or(cfg.test_cmd.clone());
 
     let (log, messages) = if !with_log {
         (None, vec![])

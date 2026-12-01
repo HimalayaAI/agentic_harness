@@ -14,6 +14,9 @@ pub struct FileConfig {
     pub sandbox: Option<bool>,
     pub allow_network: Option<bool>,
     pub budget_usd: Option<f64>,
+    /// The project's test command; HAL runs it (sandboxed) when a turn that
+    /// changed files ends.
+    pub test_cmd: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -70,6 +73,7 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(sandbox);
         take!(allow_network);
         take!(budget_usd);
+        take!(test_cmd);
         take!(anthropic.base_url);
         take!(anthropic.model);
         take!(anthropic.effort);

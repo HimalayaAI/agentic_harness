@@ -307,3 +307,81 @@ async fn unverified_edit_gets_one_reminder_before_done() {
     assert!(reminder.is_some_and(|t| t.contains("c.py")));
     assert_eq!(h.provider.requests.lock().unwrap().len(), 4);
 }
+
+#[tokio::test]
+async fn test_gate_sends_failures_back_until_tests_pass() {
+    if !hal_sandbox::available() {
+        eprintln!("bwrap unavailable; skipping");
+        return;
+    }
+    let script = Scripted::new(vec![
+        turn(
+            "",
+            &[(
+                "write_file",
+                json!({"path":"c.py","content":"raise SystemExit('boom')\n"}),
+            )],
+        ),
+        turn("Done, tests pass.", &[]),
+        turn(
+            "",
+            &[(
+                "edit_file",
+                json!({"path":"c.py","old_string":"raise SystemExit('boom')","new_string":"print('ok')"}),
+            )],
+        ),
+        turn("Fixed.", &[]),
+    ]);
+    let mut h = harness(script, Mode::Auto);
+    let ws = h.agent.ctx.workspace.clone();
+    h.agent.ctx.sandbox = SandboxConfig::new(&ws);
+    h.agent.cfg.test_cmd = Some("python3 c.py".into());
+    let (r, seen) = drive(&mut h, "make c.py run", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::Done);
+    let gate_msgs: Vec<String> = h
+        .agent
+        .messages
+        .iter()
+        .flat_map(|m| {
+            m.content
+                .iter()
+                .filter_map(|b| b.as_text())
+                .map(str::to_owned)
+        })
+        .filter(|t| t.contains("HAL ran the project's tests"))
+        .collect();
+    assert_eq!(gate_msgs.len(), 1, "one failure sent back");
+    assert!(gate_msgs[0].contains("boom"), "{}", gate_msgs[0]);
+    // Two gate runs (fail, then pass), and no extra model call after the pass.
+    assert_eq!(
+        seen.iter().filter(|s| *s == "start:bash").count(),
+        2,
+        "{seen:?}"
+    );
+    assert_eq!(h.provider.requests.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn test_gate_skips_when_model_already_ran_it() {
+    if !hal_sandbox::available() {
+        return;
+    }
+    let script = Scripted::new(vec![
+        turn(
+            "",
+            &[("write_file", json!({"path":"c.py","content":"print(1)\n"}))],
+        ),
+        turn("", &[("bash", json!({"command":"python3 c.py"}))]),
+        turn("Done.", &[]),
+    ]);
+    let mut h = harness(script, Mode::Auto);
+    let ws = h.agent.ctx.workspace.clone();
+    h.agent.ctx.sandbox = SandboxConfig::new(&ws);
+    h.agent.cfg.test_cmd = Some("python3 c.py".into());
+    let (_, seen) = drive(&mut h, "make c.py", ApprovalAnswer::Once).await;
+    assert_eq!(
+        seen.iter().filter(|s| *s == "start:bash").count(),
+        1,
+        "{seen:?}"
+    );
+}

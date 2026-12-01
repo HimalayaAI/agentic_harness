@@ -42,6 +42,9 @@ pub struct AgentConfig {
     pub retry: RetryPolicy,
     /// A human can answer questions. False for headless runs, evals and jobs.
     pub interactive: bool,
+    /// The project's test command. HAL runs it itself when a turn that
+    /// changed files ends, and sends failures back (Aider's auto-test).
+    pub test_cmd: Option<String>,
 }
 
 impl AgentConfig {
@@ -57,6 +60,7 @@ impl AgentConfig {
             compact_trigger_tokens: Some(100_000),
             retry: RetryPolicy::default(),
             interactive: true,
+            test_cmd: None,
         }
     }
 }
@@ -79,6 +83,8 @@ pub struct Agent {
 }
 
 const LOOP_LIMIT: u32 = 3;
+/// Test-gate runs per turn (Aider allows 3 reflections).
+const TEST_GATE_RUNS: u32 = 3;
 const INVALID_STREAK_ESCALATE: u32 = 2;
 const TODO_REMINDER_EVERY: u32 = 6;
 
@@ -112,6 +118,84 @@ impl Agent {
             system,
             turn: TurnTracker::default(),
         }
+    }
+
+    /// The test command to run now, if the gate applies: one is configured,
+    /// files changed, and the model hasn't already run it successfully
+    /// since its last change.
+    fn gate_command(&self) -> Option<String> {
+        let cmd = self.cfg.test_cmd.clone()?;
+        if self.turn.changed.is_empty() {
+            return None;
+        }
+        let already = self.turn.unchecked.is_empty()
+            && self
+                .turn
+                .last_check
+                .as_ref()
+                .is_some_and(|c| c.ok && c.command.trim() == cmd.trim());
+        (!already).then_some(cmd)
+    }
+
+    /// Run the configured tests in the shell sandbox. Returns the message to
+    /// send back when they fail; None when they pass or can't run safely.
+    async fn run_test_gate(
+        &mut self,
+        cmd: &str,
+        run: u32,
+        tx: &UnboundedSender<AgentEvent>,
+    ) -> Option<String> {
+        // test_cmd may come from the workspace's own config, which a cloned
+        // repo controls: run it only inside the sandbox, never unsandboxed.
+        if !self.ctx.sandbox.active() || hal_policy::hard_deny(cmd).is_some() {
+            if run == 1 {
+                self.notice(
+                    tx,
+                    NoticeLevel::Warn,
+                    "test_cmd not run: it only runs inside the shell sandbox".into(),
+                );
+            }
+            return None;
+        }
+        let bash = self.tools.get("bash")?.clone();
+        let id = format!("hal_test_{run}");
+        let _ = tx.send(AgentEvent::ToolStarted {
+            id: id.clone(),
+            name: "bash".into(),
+            summary: format!("HAL runs the tests: {cmd}"),
+        });
+        let started = Instant::now();
+        let out = bash
+            .run(
+                serde_json::json!({"command": cmd, "why": "project test_cmd (run by HAL)"}),
+                &self.ctx,
+            )
+            .await;
+        let _ = tx.send(AgentEvent::ToolFinished {
+            id,
+            name: "bash".into(),
+            is_error: out.is_error,
+            preview: out.text.lines().take(6).collect::<Vec<_>>().join("\n"),
+            ms: started.elapsed().as_millis() as u64,
+        });
+        self.turn
+            .observe("bash", None, Some(cmd), out.is_error, &out.text);
+        self.journal(Record::Note {
+            level: "test_gate".into(),
+            text: format!("{cmd}: {}", if out.is_error { "failed" } else { "passed" }),
+        });
+        if !out.is_error {
+            return None;
+        }
+        let tail: String = {
+            let chars: Vec<char> = out.text.chars().collect();
+            chars[chars.len().saturating_sub(4000)..].iter().collect()
+        };
+        Some(format!(
+            "<system-reminder>HAL ran the project's tests (`{cmd}`) after your changes, and they fail \
+             (check {run} of {TEST_GATE_RUNS}):\n{tail}\n\nFix the cause, without changing tests unless the task \
+             asks for it, and finish when they pass.</system-reminder>"
+        ))
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -220,6 +304,7 @@ impl Agent {
         let mut empty_nudges = 0u32;
         let mut done_nudged = false;
         let mut unattended_replies = 0u32;
+        let mut test_runs = 0u32;
         let mut changed_something = false;
         self.turn = TurnTracker::default();
 
@@ -382,6 +467,18 @@ impl Agent {
                          If it is truly impossible or already done, say so plainly.</system-reminder>",
                     )]);
                     continue;
+                }
+                // Test gate: the project's own tests, run by HAL, decide
+                // whether "done" holds. A claim is not evidence.
+                if turn.stop_reason == StopReason::EndTurn
+                    && test_runs < TEST_GATE_RUNS
+                    && let Some(cmd) = self.gate_command()
+                {
+                    test_runs += 1;
+                    if let Some(msg) = self.run_test_gate(&cmd, test_runs, tx).await {
+                        self.push_user(vec![Block::text(msg)]);
+                        continue;
+                    }
                 }
                 // Stop-hook: files were changed but the turn ends unverified
                 // (the last check failed, or nothing ran after the last
