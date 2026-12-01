@@ -624,6 +624,8 @@ The design is `UI/hal-cli-ui`: 38 mockups at 112×40, the Python reference rende
 
 - Between turns the stage stays as a 6-row "ready" strip with the mini yeti. It shrinks there over about 320 ms (ease-out) when a turn ends, and grows back to 14 rows when the next one starts. Reduced motion or an unfocused window skips the animation.
 - Modes follow the role: `[roles.*].modes` in the policy. Interns get ask only; researchers, engineers and admins get all four, auto included. ⇧tab cycles only allowed modes, `/mode` and `/plan` refuse the rest, and a disallowed mode is reset when the gateway names the role. A local session with no role gets every mode.
+- Treks: ← on the home screen (or `/treks`) opens a menu of every saved session in the workspace. Type to filter, ↑↓ to choose, ⏎ to resume it in place (the transcript is replayed and the agent continues that log), and ctrl+x twice to delete one. Sessions live in `~/.local/share/hal/sessions/<workspace>/`, so they are per OS user and per workspace.
+- While HAL works, its plan is pinned above the stage as a task list: ✔ done (grey, struck through), ◼ in progress (blue, white text), ◻ to do. Past 8 items, older finished ones fold into "… +N tasks (done)". When the turn ends the plan goes back into the transcript.
 - Devanagari is printed raw to the terminal after each frame, over cells reserved as hidden blanks, so the terminal shapes the conjuncts and the buffer diff clears them when they go.
 
 **Fixed along the way:** the core never told the UI about tool calls that were denied or failed their precheck, so refusals were invisible. Those calls now emit started and finished events with their reason.

@@ -270,6 +270,29 @@ pub fn prompt_box(t: &mut Term, y: i32, text: &str, placeholder: bool, cursor: b
     }
 }
 
+/// Prompt box with typed text and the cursor at char index `cur` (None =
+/// at the end). The cursor cell shows the character under it inverted; at
+/// the end it is a block, exactly as `prompt_box`. Text wider than the box
+/// scrolls so the cursor stays in view.
+pub fn prompt_input(t: &mut Term, y: i32, text: &str, cur: Option<usize>) {
+    t.frame(1, y, t.cols - 2, 3, BORDER, None, None);
+    t.put(3, y + 1, "❯", TURQ, None, true);
+    let chars: Vec<char> = text.chars().collect();
+    let cur = cur.unwrap_or(chars.len()).min(chars.len());
+    let w = (t.cols - 8).max(1) as usize; // x = 5 .. cols - 3
+    let start = (cur + 1).saturating_sub(w);
+    let shown: String = chars[start..].iter().take(w).collect();
+    t.put(5, y + 1, &shown, FG, None, false);
+    if start > 0 {
+        t.put(5, y + 1, "…", DIM, None, false);
+    }
+    let x = 5 + (cur - start) as i32;
+    match chars.get(cur) {
+        Some(c) => t.put(x, y + 1, &c.to_string(), NAVY, Some(TURQ), false),
+        None => t.put(x, y + 1, "█", TURQ, None, false),
+    };
+}
+
 /// Status bar: left segments on the bar colour, dim right text.
 pub fn status(t: &mut Term, y: i32, left: &[(&str, Rgb, bool)], right: &str) {
     t.put(0, y, &" ".repeat(t.cols as usize), FG, Some(SBG), false);

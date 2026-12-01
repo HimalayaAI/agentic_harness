@@ -210,6 +210,14 @@ impl Agent {
     pub fn session_id(&self) -> Option<&str> {
         self.log.as_ref().map(|l| l.id.as_str())
     }
+    /// Continue a saved session: its log and messages replace the current
+    /// ones (the TUI's "recent treks" picker).
+    pub fn resume(&mut self, log: SessionLog, mut messages: Vec<Message>) {
+        crate::session::repair_dangling(&mut messages);
+        self.log = Some(log);
+        self.messages = messages;
+        self.ctx.todos.lock().unwrap().clear();
+    }
     pub fn session_path(&self) -> Option<&std::path::Path> {
         self.log.as_ref().map(|l| l.path.as_path())
     }

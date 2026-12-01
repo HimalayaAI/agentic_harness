@@ -22,11 +22,11 @@ use futures::StreamExt;
 use hal_core::{Agent, AgentEvent};
 use hal_proto::{Block as PBlock, KnownBlock, Role};
 use hal_ui::model::{Block, ResultTone, ToolLine, ToolMark, display_name, icon_for_tool};
-use hal_ui::screens::core::{HomeView, Trek};
+use hal_ui::screens::core::{HomeView, Trek, TrekItem};
 use live::{Action, Live};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc;
@@ -37,6 +37,7 @@ pub use live::Budget;
 enum Cmd {
     Submit(String),
     Clear,
+    Resume(Box<hal_core::SessionLog>, Vec<hal_proto::Message>),
 }
 
 /// Fetches the gateway budget; called at startup and after every turn.
@@ -85,10 +86,11 @@ fn age(t: SystemTime) -> String {
     }
 }
 
-/// The last few sessions in this workspace, for "Your recent treks".
-pub fn recent_treks(ws: &Path, skip: Option<&str>) -> Vec<Trek> {
+/// Saved sessions in this workspace, newest first, with their files: the
+/// home screen shows three, the trek menu (←) all of them up to `limit`.
+pub fn load_treks(ws: &Path, skip: Option<&str>, limit: usize) -> Vec<(TrekItem, PathBuf)> {
     let dir = hal_core::SessionLog::sessions_dir(ws);
-    let mut files: Vec<(SystemTime, std::path::PathBuf)> = std::fs::read_dir(&dir)
+    let mut files: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(&dir)
         .map(|r| {
             r.flatten()
                 .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
@@ -105,47 +107,89 @@ pub fn recent_treks(ws: &Path, skip: Option<&str>) -> Vec<Trek> {
         let Ok(raw) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let mut title = None;
-        let mut ending = None;
-        for line in raw.lines() {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            if title.is_none() && v["message"]["role"] == "user" {
-                title = v["message"]["content"].as_array().and_then(|c| {
-                    c.iter().find_map(|b| {
-                        b["text"]
-                            .as_str()
-                            .filter(|t| {
-                                !t.starts_with("<env>") && !t.starts_with("<system-reminder>")
-                            })
-                            .map(str::to_owned)
-                    })
-                });
-            }
-            if v["type"] == "note" && v["level"] == "end" {
-                ending = v["text"].as_str().map(str::to_owned);
-            }
+        if let Some(item) = parse_trek(&raw, age(mtime)) {
+            out.push((item, path));
         }
-        let Some(title) = title else { continue };
-        let first = title.lines().next().unwrap_or("").to_string();
-        let (status, done) = match ending.as_deref() {
-            Some(e) if e.starts_with("Done") => ("✓ summit".to_string(), true),
-            Some(e) if e.starts_with("Interrupted") => ("◐ paused".to_string(), false),
-            Some(_) => ("✗ stopped".to_string(), false),
-            None => ("◐ unfinished".to_string(), false),
-        };
-        out.push(Trek {
-            when: age(mtime),
-            title: first,
-            status,
-            done,
-        });
-        if out.len() == 3 {
+        if out.len() == limit {
             break;
         }
     }
     out
+}
+
+/// One session log → its menu entry (None when the user never said anything).
+fn parse_trek(raw: &str, when: String) -> Option<TrekItem> {
+    let mut it = TrekItem {
+        when,
+        ..Default::default()
+    };
+    let mut title = None;
+    let mut ending = None;
+    for line in raw.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        match v["type"].as_str() {
+            Some("meta") => {
+                it.model = v["model"].as_str().unwrap_or("").to_string();
+                // "2026-12-01T23:56:51+05:45" → "2026-12-01 23:56"
+                let c = v["created"].as_str().unwrap_or("");
+                if c.len() >= 16 {
+                    it.started = format!("{} {}", &c[..10], &c[11..16]);
+                }
+            }
+            Some("usage") => it.cost_usd += v["cost_usd"].as_f64().unwrap_or(0.0),
+            Some("note") if v["level"] == "end" => {
+                ending = v["text"].as_str().map(str::to_owned);
+            }
+            _ => {}
+        }
+        let Some(content) = v["message"]["content"].as_array() else {
+            continue;
+        };
+        if v["message"]["role"] == "user" {
+            let text = content.iter().find_map(|b| {
+                b["text"]
+                    .as_str()
+                    .filter(|t| !t.starts_with("<env>") && !t.starts_with("<system-reminder>"))
+            });
+            if let Some(t) = text {
+                it.turns += 1;
+                title.get_or_insert_with(|| t.to_string());
+            }
+        } else {
+            for b in content {
+                match b["type"].as_str() {
+                    Some("tool_use") => it.tool_calls += 1,
+                    Some("text") => {
+                        let t = b["text"].as_str().unwrap_or("").trim();
+                        if let Some(first) = t.lines().find(|l| !l.trim().is_empty()) {
+                            it.last_reply = first.trim().to_string();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    it.title = title?.lines().next().unwrap_or("").to_string();
+    (it.status, it.done) = match ending.as_deref() {
+        Some(e) if e.starts_with("Done") => ("✓ summit".to_string(), true),
+        Some(e) if e.starts_with("Interrupted") => ("◐ paused".to_string(), false),
+        Some(_) => ("✗ stopped".to_string(), false),
+        None => ("◐ unfinished".to_string(), false),
+    };
+    Some(it)
+}
+
+/// A menu entry as the home screen's "Your recent treks" row.
+pub fn trek_row(it: &TrekItem) -> Trek {
+    Trek {
+        when: it.when.clone(),
+        title: it.title.clone(),
+        status: it.status.clone(),
+        done: it.done,
+    }
 }
 
 /// Rebuild the transcript of a resumed session.
@@ -225,6 +269,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
         .or(agent.cfg.compact_trigger_tokens)
         .unwrap_or(200_000);
     let user = std::env::var("USER").unwrap_or_else(|_| "you".into());
+    let treks = load_treks(&ws, session_id.as_deref(), 50);
     let home = HomeView {
         member: user,
         member_note: if opts.budget.is_some() {
@@ -237,7 +282,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
         cwd: cwd.clone(),
         mode: live::mode_phrase(mode.get()).into(),
         yeti: true,
-        recent: recent_treks(&ws, session_id.as_deref()),
+        recent: treks.iter().take(3).map(|t| trek_row(&t.0)).collect(),
         skills: vec![],
         connected: opts.connected.clone(),
         ctx: 0.0,
@@ -248,9 +293,15 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
         },
         input: String::new(),
         mode_label: format!("{} mode", mode.get().label()),
+        input_cursor: None,
+        picker: None,
+        trek_hint: false,
     };
     let mut app = Live::new(mode, &model, &cwd, home, sandbox);
     app.window = window;
+    app.treks = treks;
+    app.ws = Some(ws.clone());
+    app.current_log = agent.session_path().map(Path::to_path_buf);
     // ~/.hal/org/policy.toml (screen 14), else the example org policy.
     app.policy = std::env::var("HOME")
         .ok()
@@ -298,6 +349,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                     agent.messages.clear();
                     agent.ctx.todos.lock().unwrap().clear();
                 }
+                Cmd::Resume(log, messages) => agent.resume(*log, messages),
             }
         }
     });
@@ -388,6 +440,15 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                         Action::Interrupt => cancel.lock().unwrap().cancel(),
                         Action::Clear => { let _ = cmd_tx.send(Cmd::Clear); }
                         Action::Quit => break,
+                        Action::Resume(path) => match hal_core::SessionLog::open(&path) {
+                            Ok((log, mut msgs)) => {
+                                hal_core::session::repair_dangling(&mut msgs);
+                                app.reset_session(path);
+                                replay(&mut app, &msgs);
+                                let _ = cmd_tx.send(Cmd::Resume(Box::new(log), msgs));
+                            }
+                            Err(e) => app.say(format!("couldn't open that trek: {e}")),
+                        },
                         Action::None => {}
                     }
                 }

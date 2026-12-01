@@ -80,6 +80,8 @@ pub struct Cell {
     pub fg: Rgb,
     pub bg: Option<Rgb>,
     pub bold: bool,
+    /// Struck through (done tasks).
+    pub strike: bool,
 }
 
 impl Default for Cell {
@@ -89,6 +91,7 @@ impl Default for Cell {
             fg: FG,
             bg: None,
             bold: false,
+            strike: false,
         }
     }
 }
@@ -151,6 +154,7 @@ impl Term {
                 c.ch = ch;
                 c.fg = fg;
                 c.bold = bold;
+                c.strike = false;
                 if bg.is_some() {
                     c.bg = bg;
                 }
@@ -158,6 +162,15 @@ impl Term {
             n = i as i32 + 1;
         }
         x + n
+    }
+
+    /// Strike through `w` cells from (x, y).
+    pub fn strike(&mut self, x: i32, y: i32, w: i32) {
+        for xx in x..x + w {
+            if let Some(c) = self.cell_mut(xx, y) {
+                c.strike = true;
+            }
+        }
     }
 
     /// `put` with defaults: no bg, not bold.

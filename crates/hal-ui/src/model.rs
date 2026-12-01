@@ -266,6 +266,8 @@ pub struct Session {
     pub status: StatusBar,
     /// Text typed in the prompt box.
     pub input: String,
+    /// Cursor position in `input`, in chars (None = at the end).
+    pub input_cursor: Option<usize>,
     pub busy: bool,
     /// When set, `/yeti off`: stage poses become a one-line spinner.
     pub yeti: bool,
@@ -275,6 +277,11 @@ pub struct Session {
     pub show_plan: bool,
     /// Stage panel height while it grows or shrinks (None = full, 14 rows).
     pub stage_h: Option<i32>,
+    /// Live app: while HAL works, the plan is pinned above the stage as a
+    /// task list instead of sitting in the transcript.
+    pub tasks_pinned: bool,
+    /// The task list's header note, e.g. "(26s · ↓ 2.1k tokens)".
+    pub tasks_note: String,
 }
 
 impl Default for Session {
@@ -294,11 +301,14 @@ impl Default for Session {
                 yeti_on: true,
             },
             input: String::new(),
+            input_cursor: None,
             busy: false,
             yeti: true,
             expand: false,
             show_plan: true,
             stage_h: None,
+            tasks_pinned: false,
+            tasks_note: String::new(),
         }
     }
 }

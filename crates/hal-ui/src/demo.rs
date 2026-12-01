@@ -56,6 +56,9 @@ pub fn home_view() -> HomeView {
         badge: s("HAL internal"),
         input: String::new(),
         mode_label: s("ask mode"),
+        input_cursor: None,
+        picker: None,
+        trek_hint: false,
     }
 }
 

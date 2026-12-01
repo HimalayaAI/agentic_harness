@@ -501,7 +501,7 @@ pub fn draw_stage_h(t: &mut Term, y: i32, s: &StageView, frame: u32, yeti: bool,
     if h >= 14 {
         return draw_stage(t, y, s, frame, yeti);
     }
-    if h <= 6 {
+    if h <= 6 && s.pose == Pose::Idle {
         let h = h.max(3);
         t.boxed(
             1,
@@ -530,11 +530,116 @@ pub fn draw_stage_h(t: &mut Term, y: i32, s: &StageView, frame: u32, yeti: bool,
         }
         return;
     }
+    let h = h.max(2);
     let mut full = Term::new(t.cols, 14);
     draw_stage(&mut full, 0, s, frame, yeti);
     paste(t, &full, 0, y, h - 1);
     let bar = "─".repeat((t.cols - 4).max(0) as usize);
     t.put(1, y + h - 1, &format!("╰{bar}╯"), BORDER, None, false);
+}
+
+/// Rows the pinned task list needs (header + items, at most `cap` items).
+pub fn task_list_height(items: &[PlanItem], cap: usize) -> i32 {
+    1 + items.len().min(cap) as i32
+}
+
+/// Which items the task list shows when there are more than `cap`: the one
+/// in progress and those still to do come first, then the latest done
+/// ones. Returns the shown indices (in order) and the hidden ones.
+fn task_rows(items: &[PlanItem], cap: usize) -> (Vec<usize>, Vec<usize>) {
+    if items.len() <= cap {
+        return ((0..items.len()).collect(), vec![]);
+    }
+    let room = cap - 1; // one row says what was folded away
+    let is = |i: &usize, st: PlanState| items[*i].state == st;
+    let done_latest: Vec<usize> = (0..items.len())
+        .rev()
+        .filter(|i| is(i, PlanState::Done))
+        .collect();
+    // In progress, the last one finished (for context), what's left, then
+    // older finished ones.
+    let mut order: Vec<usize> = (0..items.len())
+        .filter(|i| is(i, PlanState::Active))
+        .collect();
+    order.extend(done_latest.first());
+    order.extend((0..items.len()).filter(|i| is(i, PlanState::Todo)));
+    order.extend(done_latest.iter().skip(1));
+    let mut shown: Vec<usize> = order[..room].to_vec();
+    shown.sort_unstable();
+    let hidden = (0..items.len()).filter(|i| !shown.contains(i)).collect();
+    (shown, hidden)
+}
+
+/// The task list pinned above the stage while HAL works, Claude Code style:
+/// ✔ done (grey, struck through), ◼ in progress (blue box, white),
+/// ◻ still to do (white).
+pub fn draw_task_list(
+    t: &mut Term,
+    y: i32,
+    items: &[PlanItem],
+    cap: usize,
+    verb: &str,
+    note: &str,
+    frame: u32,
+) {
+    const SPIN: [&str; 8] = ["✻", "✶", "✳", "✢", "·", "✢", "✳", "✶"];
+    let k = items.iter().filter(|i| i.state == PlanState::Done).count();
+    let verb = if verb.is_empty() { "Working" } else { verb };
+    t.segs(
+        2,
+        y,
+        &[
+            (SPIN[frame as usize % SPIN.len()], hx("#E8A46A"), true, None),
+            (" ", FG, false, None),
+            (&format!("{verb}…"), hx("#E8A46A"), true, None),
+            (&format!(" {note}"), DIM, false, None),
+        ],
+    );
+    t.rput(
+        t.cols - 3,
+        y,
+        &format!("{k}/{} done", items.len()),
+        FAINT,
+        None,
+        false,
+    );
+    let (shown, hidden) = task_rows(items, cap);
+    let w = t.cols - 10;
+    let mut yy = y + 1;
+    for &i in &shown {
+        let it = &items[i];
+        let text = fit(&it.text, w);
+        match it.state {
+            PlanState::Done => {
+                t.put(4, yy, "✔", LEAF_L, None, false);
+                t.put(6, yy, &text, DIM, None, false);
+                t.strike(6, yy, text.chars().count() as i32);
+            }
+            PlanState::Active => {
+                t.put(4, yy, "◼", BLUE_L, None, false);
+                t.put(6, yy, &text, WHITE, None, true);
+            }
+            PlanState::Todo => {
+                t.put(4, yy, "◻", WHITE, None, false);
+                t.put(6, yy, &text, WHITE, None, false);
+            }
+        }
+        yy += 1;
+    }
+    if !hidden.is_empty() {
+        let d = hidden
+            .iter()
+            .filter(|&&i| items[i].state == PlanState::Done)
+            .count();
+        let n = hidden.len();
+        let s = if n == 1 { "" } else { "s" };
+        let msg = if d == n {
+            format!("… +{n} task{s} (done)")
+        } else {
+            format!("… +{n} more task{s} ({d} done)")
+        };
+        t.put(4, yy, &msg, DIM, None, false);
+    }
 }
 
 /// Permission card, 17 rows.
@@ -778,12 +883,28 @@ pub fn session_w(s: &Session, cols: i32, rows: i32, frame: u32) -> Term {
         } else {
             0
         };
-    let area_end = if dock_h > 0 { dock_y } else { prompt_y }; // exclusive
+    let mut area_end = if dock_h > 0 { dock_y } else { prompt_y }; // exclusive
+    // While HAL works, the live app pins the plan above the stage.
+    let pinned = s
+        .blocks
+        .iter()
+        .rev()
+        .find_map(|b| match b {
+            Block::Plan { items, .. } if !items.is_empty() => Some(items),
+            _ => None,
+        })
+        .filter(|_| s.tasks_pinned && s.busy && s.show_plan);
+    let cap = 8.min(((area_end - 1) / 3).max(2) as usize);
+    let tasks_y = pinned.map(|items| {
+        let y = area_end - 1 - task_list_height(items, cap);
+        area_end = y;
+        y
+    });
     // Transcript: lay out every block, then show the tail that fits.
     let shown: Vec<&Block> = s
         .blocks
         .iter()
-        .filter(|b| s.show_plan || !matches!(b, Block::Plan { .. }))
+        .filter(|b| s.show_plan && pinned.is_none() || !matches!(b, Block::Plan { .. }))
         .collect();
     let mut total = 0;
     for b in &shown {
@@ -799,6 +920,13 @@ pub fn session_w(s: &Session, cols: i32, rows: i32, frame: u32) -> Term {
     let avail = area_end - 1;
     let skip = (total - avail).max(0);
     paste(&mut t, &tr, skip, 1, avail);
+    if let (Some(items), Some(ty)) = (pinned, tasks_y) {
+        let verb = match &s.dock {
+            Dock::Stage(st) => st.verb.as_str(),
+            _ => "",
+        };
+        draw_task_list(&mut t, ty, items, cap, verb, &s.tasks_note, frame);
+    }
     match &s.dock {
         Dock::Stage(st) => draw_stage_h(&mut t, dock_y, st, frame, s.yeti, dock_h),
         Dock::Permission(p) => draw_permission(&mut t, dock_y, p, frame, s.yeti),
@@ -817,12 +945,16 @@ pub fn session_w(s: &Session, cols: i32, rows: i32, frame: u32) -> Term {
         Dock::Summit(_) => ("queue a follow-up…", true, true),
         Dock::None => ("Ask HAL to build, fix or explain something…", true, true),
     };
-    kit::prompt_box(&mut t, prompt_y, ph, placeholder, cursor);
+    if s.input.is_empty() {
+        kit::prompt_box(&mut t, prompt_y, ph, placeholder, cursor);
+    } else {
+        kit::prompt_input(&mut t, prompt_y, ph, s.input_cursor);
+    }
     if let Some(hy) = hints_y {
         let hints = match &s.dock {
             Dock::Summit(_) => "tab focus a sherpa   ctrl+k stop one   esc stop all",
             Dock::Stage(_) if !s.busy => {
-                "⏎ send   ⇧⏎ newline   / commands   ⇧tab mode   ctrl+o expand thoughts"
+                "⏎ send   ⇧⏎ newline   / commands   ⇧tab mode   ← treks   ctrl+o expand thoughts"
             }
             _ => "⇧tab mode   esc stop   ctrl+o expand thoughts   ctrl+t toggle plan",
         };
@@ -911,8 +1043,261 @@ pub struct HomeView {
     pub ctx: f64,
     pub badge: String,
     pub input: String,
+    /// Cursor position in `input`, in chars (None = at the end).
+    pub input_cursor: Option<usize>,
+    /// The trek menu opened with ← (live app only; not in the mockup).
+    pub picker: Option<TrekPicker>,
+    /// Show the "← all treks" hint (live app only; not in the mockup).
+    pub trek_hint: bool,
     /// Status bar mode label, e.g. "ask mode".
     pub mode_label: String,
+}
+
+/// One saved session, as the trek menu shows it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrekItem {
+    pub when: String,
+    pub title: String,
+    /// "✓ summit", "◐ paused", "◐ unfinished", "✗ stopped".
+    pub status: String,
+    pub done: bool,
+    pub model: String,
+    /// Messages the user sent.
+    pub turns: usize,
+    pub tool_calls: usize,
+    pub cost_usd: f64,
+    /// HAL's last words in that session.
+    pub last_reply: String,
+    /// e.g. "Dec 1, 23:56".
+    pub started: String,
+}
+
+/// The trek menu: every saved session in this workspace, filtered as you type.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrekPicker {
+    pub items: Vec<TrekItem>,
+    /// Index into the filtered list.
+    pub sel: usize,
+    pub query: String,
+    /// ctrl+x pressed once: the selected trek is marked for deletion.
+    pub armed: bool,
+}
+
+impl TrekPicker {
+    /// Indices of the items matching the query (case-insensitive, every word).
+    pub fn filtered(&self) -> Vec<usize> {
+        let q = self.query.to_lowercase();
+        let words: Vec<&str> = q.split_whitespace().collect();
+        (0..self.items.len())
+            .filter(|&i| {
+                let hay =
+                    format!("{} {}", self.items[i].title, self.items[i].last_reply).to_lowercase();
+                words.iter().all(|w| hay.contains(w))
+            })
+            .collect()
+    }
+
+    /// The selected item's index into `items`.
+    pub fn selected(&self) -> Option<usize> {
+        self.filtered().get(self.sel).copied()
+    }
+}
+
+/// The trek menu, `h` rows tall at row `y`: a filter line, the list, and a
+/// preview of the selected trek with the mini yeti.
+pub fn draw_trek_picker(t: &mut Term, y: i32, h: i32, p: &TrekPicker) {
+    if h < 10 {
+        return;
+    }
+    // The home screen's Devanagari overlay would print over the panel.
+    t.overlays
+        .retain(|o| (o.row as i32) < y || (o.row as i32) >= y + h);
+    let w = t.cols - 2;
+    let shown = p.filtered();
+    let count = if p.query.is_empty() {
+        format!("{} in this workspace", p.items.len())
+    } else {
+        format!("{} of {}", shown.len(), p.items.len())
+    };
+    // Blank the home screen under the panel (fill only sets colours).
+    for yy in y..y + h {
+        t.put(1, yy, &" ".repeat(w as usize), FG, Some(BG), false);
+    }
+    t.boxed(
+        1,
+        y,
+        w,
+        h,
+        BORDER,
+        Some("◆ your treks"),
+        TURQ,
+        Some(&count),
+        DIM,
+        Some(BG),
+    );
+    // Filter line.
+    t.put(3, y + 1, "⌕", TURQ, None, true);
+    if p.query.is_empty() {
+        t.put(5, y + 1, "t", NAVY, Some(TURQ), false);
+        t.put(6, y + 1, "ype to filter", DIM, None, false);
+    } else {
+        let q = fit(&p.query, w - 40);
+        t.put(5, y + 1, &q, FG, None, false);
+        t.put(5 + q.chars().count() as i32, y + 1, "█", TURQ, None, false);
+    }
+    let keys: &[Seg] = if p.armed {
+        &[
+            ("ctrl+x", hx("#F08080"), true, None),
+            (" again to delete   ", DIM, false, None),
+            ("any key", FG, false, None),
+            (" keeps it", DIM, false, None),
+        ]
+    } else {
+        &[
+            ("↑↓", FG, false, None),
+            (" choose  ", DIM, false, None),
+            ("⏎", FG, false, None),
+            (" resume  ", DIM, false, None),
+            ("^x^x", FG, false, None),
+            (" delete  ", DIM, false, None),
+            ("esc", FG, false, None),
+            (" close", DIM, false, None),
+        ]
+    };
+    let kw: i32 = keys.iter().map(|s| s.0.chars().count() as i32).sum();
+    t.segs(t.cols - 3 - kw, y + 1, keys);
+    t.put(2, y + 2, &"─".repeat((w - 2) as usize), FAINT, None, false);
+    // The list, scrolled to keep the selection in view.
+    let preview_h = 5;
+    let list_y = y + 3;
+    let list_h = h - 3 - 1 - preview_h - 1;
+    let sep_y = list_y + list_h;
+    if shown.is_empty() {
+        let msg = if p.items.is_empty() {
+            "No treks left in this workspace.".to_string()
+        } else {
+            format!("No treks match “{}”.", p.query)
+        };
+        t.put(5, list_y + 1, &msg, DIM, None, false);
+    }
+    let first = (p.sel as i32 - list_h + 1).max(0) as usize;
+    for (row, &i) in shown.iter().skip(first).take(list_h as usize).enumerate() {
+        let it = &p.items[i];
+        let yy = list_y + row as i32;
+        let on = first + row == p.sel;
+        let danger = on && p.armed;
+        if on {
+            let tint = if danger {
+                mix(NAVY, hx("#F08080"), 0.18)
+            } else {
+                mix(NAVY, TURQ, 0.16)
+            };
+            t.fill(2, yy, w - 2, 1, tint);
+        }
+        let turns = format!("{} turn{}", it.turns, if it.turns == 1 { "" } else { "s" });
+        let right_w = 12 + 14;
+        let title = fit(&it.title, t.cols - 3 - 16 - right_w - 2);
+        let mark = if danger {
+            ("✗ ", hx("#F08080"), true, None)
+        } else if on {
+            ("❯ ", TURQ, true, None)
+        } else {
+            ("  ", FAINT, false, None)
+        };
+        t.segs(
+            3,
+            yy,
+            &[
+                mark,
+                (&format!("{:<9}  ", it.when), DIM, false, None),
+                (&title, if on { WHITE } else { FG }, on, None),
+            ],
+        );
+        t.rput(t.cols - 3 - 14, yy, &turns, DIM, None, false);
+        let sc = if it.done {
+            LEAF_L
+        } else if it.status.starts_with('✗') {
+            hx("#F08080")
+        } else {
+            TURQ
+        };
+        t.put(t.cols - 3 - 12, yy, &it.status, sc, None, false);
+    }
+    if shown.len() > list_h as usize {
+        let more = format!("{} more ↓", shown.len() - first - list_h as usize);
+        if first + (list_h as usize) < shown.len() {
+            t.rput(t.cols - 3, sep_y - 1, &more, FAINT, None, false);
+        }
+    }
+    // Preview of the selected trek.
+    t.put(2, sep_y, &"─".repeat((w - 2) as usize), FAINT, None, false);
+    let py = sep_y + 1;
+    let Some(i) = shown.get(p.sel).copied() else {
+        return;
+    };
+    let it = &p.items[i];
+    sprites::mini(t, 4, py);
+    let x = 15;
+    let tw = t.cols - x - 3;
+    if p.armed {
+        t.segs(x, py, &[("Delete this trek?", hx("#F08080"), true, None)]);
+        t.put(
+            x,
+            py + 1,
+            &fit(
+                &format!(
+                    "“{}” and its log are removed from this machine. This can't be undone.",
+                    it.title
+                ),
+                tw,
+            ),
+            FG,
+            None,
+            false,
+        );
+        t.put(
+            x,
+            py + 2,
+            "Press ctrl+x again to delete, or any other key to keep it.",
+            DIM,
+            None,
+            false,
+        );
+        return;
+    }
+    t.put(x, py, &fit(&it.title, tw), WHITE, None, true);
+    if !it.last_reply.is_empty() {
+        t.segs(
+            x,
+            py + 1,
+            &[
+                ("HAL  ", TURQ, true, None),
+                (&fit(&it.last_reply, tw - 5), FG, false, None),
+            ],
+        );
+    }
+    let mut facts = vec![];
+    if !it.started.is_empty() {
+        facts.push(it.started.clone());
+    }
+    if !it.model.is_empty() {
+        facts.push(it.model.clone());
+    }
+    facts.push(format!(
+        "{} tool call{}",
+        it.tool_calls,
+        if it.tool_calls == 1 { "" } else { "s" }
+    ));
+    if it.cost_usd >= 0.005 {
+        facts.push(format!("${:.2}", it.cost_usd));
+    }
+    t.put(x, py + 2, &fit(&facts.join("  ·  "), tw), DIM, None, false);
+    let (next, nc) = if it.done {
+        ("⏎ to pick up where it ended", DIM)
+    } else {
+        ("⏎ to resume — it didn't reach the summit", TURQ)
+    };
+    t.put(x, py + 3, next, nc, None, false);
 }
 
 /// Screen 02: home after boot.
@@ -997,6 +1382,16 @@ pub fn home_w(h: &HomeView, cols: i32, rows: i32, frame: u32) -> Term {
     t.put(36, 20, "·", FAINT, None, false);
     t.overlay(38, 20, "हाम्रो AI, राम्रो AI", TEAL);
     t.put(3, 22, "Your recent treks", WHITE, None, true);
+    if !h.recent.is_empty() && h.trek_hint {
+        t.segs(
+            t.cols - 3 - 16,
+            22,
+            &[
+                ("←", TURQ, true, None),
+                (" all your treks", DIM, false, None),
+            ],
+        );
+    }
     if h.recent.is_empty() {
         t.put(
             3,
@@ -1071,6 +1466,9 @@ pub fn home_w(h: &HomeView, cols: i32, rows: i32, frame: u32) -> Term {
         false,
     );
     let py = rows - 5;
+    if let Some(p) = &h.picker {
+        draw_trek_picker(&mut t, 16, py - 16, p);
+    }
     if h.input.is_empty() {
         kit::prompt_box(
             &mut t,
@@ -1080,7 +1478,7 @@ pub fn home_w(h: &HomeView, cols: i32, rows: i32, frame: u32) -> Term {
             true,
         );
     } else {
-        kit::prompt_box(&mut t, py, &h.input, false, true);
+        kit::prompt_input(&mut t, py, &h.input, h.input_cursor);
     }
     t.put(
         3,

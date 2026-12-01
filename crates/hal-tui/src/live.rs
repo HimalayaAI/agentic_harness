@@ -4,13 +4,14 @@
 
 use crate::input::Input;
 use crate::palette;
+use crate::trek_row;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use hal_core::{AgentEvent, ApprovalAnswer, EndReason, NoticeLevel, TurnFacts};
 use hal_policy::{Grant, Mode, ModeCell};
 use hal_proto::StreamDelta;
 use hal_tools::TodoItem;
 use hal_ui::model::*;
-use hal_ui::screens::core::{self, HomeView};
+use hal_ui::screens::core::{self, HomeView, TrekItem, TrekPicker};
 use hal_ui::sprites::Pose;
 use hal_ui::term::*;
 use std::collections::HashMap;
@@ -25,6 +26,8 @@ pub enum Action {
     Interrupt,
     Clear,
     Quit,
+    /// Continue a saved session (picked from the recent treks).
+    Resume(std::path::PathBuf),
 }
 
 struct Pending {
@@ -134,6 +137,14 @@ pub struct Live {
     /// gateway names the role).
     pub modes: Vec<Mode>,
     role_name: Option<String>,
+    /// Saved sessions in this workspace (newest first) and their files.
+    pub treks: Vec<(TrekItem, std::path::PathBuf)>,
+    /// The trek menu, while open.
+    picker: Option<TrekPicker>,
+    /// Workspace, to reload the treks each time the menu opens.
+    pub ws: Option<std::path::PathBuf>,
+    /// This session's log, left out of the menu.
+    pub current_log: Option<std::path::PathBuf>,
 }
 
 /// How long the stage takes to grow or shrink.
@@ -332,6 +343,7 @@ fn todo_items(todos: &[TodoItem]) -> Vec<PlanItem> {
 impl Live {
     pub fn new(mode: ModeCell, model: &str, cwd: &str, home: HomeView, sandbox: bool) -> Self {
         let mut s = Session::new(model, cwd);
+        s.tasks_pinned = true;
         s.status.mode = format!("{} mode", mode.get().label());
         Live {
             s,
@@ -364,6 +376,10 @@ impl Live {
             stage_anim: None,
             modes: vec![Mode::Ask, Mode::AcceptEdits, Mode::Plan, Mode::Auto],
             role_name: None,
+            treks: vec![],
+            picker: None,
+            ws: None,
+            current_log: None,
         }
     }
 
@@ -371,7 +387,7 @@ impl Live {
         self.s.busy
     }
 
-    fn say(&mut self, msg: impl Into<String>) {
+    pub fn say(&mut self, msg: impl Into<String>) {
         self.flash = Some((msg.into(), Instant::now()));
     }
 
@@ -946,6 +962,19 @@ impl Live {
             }
             return Action::None;
         }
+        // The trek menu (← on the home screen) has the keyboard.
+        if self.picker.is_some() {
+            return self.picker_key(k, ctrl);
+        }
+        // ← on an empty prompt opens the treks, at home or in a session.
+        if k.code == KeyCode::Left
+            && self.input.text.is_empty()
+            && self.approval.is_none()
+            && (!self.treks.is_empty() || self.ws.is_some())
+        {
+            self.open_treks();
+            return Action::None;
+        }
         // The permission card has the keyboard: arrows or a number choose,
         // enter confirms, esc declines. Letters only type a note.
         if self.approval.is_some() {
@@ -1129,6 +1158,9 @@ impl Live {
                     return Action::Clear;
                 }
             }
+            "treks" | "resume" => {
+                self.open_treks();
+            }
             "plan" => {
                 if self.set_mode(Mode::Plan) {
                     self.say(
@@ -1226,6 +1258,122 @@ impl Live {
         }
     }
 
+    /// Open the trek menu, from home or from inside a session. The list is
+    /// reloaded so the session just left shows up and this one doesn't.
+    pub fn open_treks(&mut self) {
+        if self.s.busy {
+            self.say("HAL is working · treks open once it finishes (esc stops it)");
+            return;
+        }
+        if let Some(ws) = &self.ws {
+            let skip = self
+                .current_log
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned());
+            self.treks = crate::load_treks(ws, skip.as_deref(), 50);
+            self.home.recent = self.treks.iter().take(3).map(|t| trek_row(&t.0)).collect();
+        }
+        if self.treks.is_empty() {
+            self.say("no other treks in this workspace yet");
+            return;
+        }
+        self.picker = Some(TrekPicker {
+            items: self.treks.iter().map(|t| t.0.clone()).collect(),
+            ..Default::default()
+        });
+    }
+
+    /// Forget the transcript on screen before another session is replayed.
+    pub fn reset_session(&mut self, log: std::path::PathBuf) {
+        self.s.blocks.clear();
+        self.s.dock = Dock::None;
+        self.s.busy = false;
+        self.s.status.ctx = 0.0;
+        self.s.status.timer = None;
+        self.queued.clear();
+        self.thinking = None;
+        self.streaming = false;
+        self.text_buf.clear();
+        self.turn_start = None;
+        self.stage_anim = None;
+        self.current_log = Some(log);
+    }
+
+    /// Keys in the trek menu: type to filter, ↑↓ choose, ⏎ resume, esc
+    /// close, ctrl+x twice deletes the selected trek's log.
+    fn picker_key(&mut self, k: KeyEvent, ctrl: bool) -> Action {
+        let Some(p) = self.picker.as_mut() else {
+            return Action::None;
+        };
+        let n = p.filtered().len();
+        if ctrl && k.code == KeyCode::Char('x') {
+            if !p.armed {
+                p.armed = n > 0;
+                return Action::None;
+            }
+            p.armed = false;
+            if let Some(i) = p.selected() {
+                let path = self.treks[i].1.clone();
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {
+                        let title = self.treks.remove(i).0.title;
+                        p.items.remove(i);
+                        p.sel = p.sel.min(p.filtered().len().saturating_sub(1));
+                        self.home.recent =
+                            self.treks.iter().take(3).map(|t| trek_row(&t.0)).collect();
+                        self.say(format!("deleted trek “{}”", core::fit(&title, 60)));
+                    }
+                    Err(e) => self.say(format!("couldn't delete that trek: {e}")),
+                }
+            }
+            return Action::None;
+        }
+        if p.armed {
+            // Any other key keeps the trek.
+            p.armed = false;
+            return Action::None;
+        }
+        match k.code {
+            KeyCode::Esc if !p.query.is_empty() => {
+                p.query.clear();
+                p.sel = 0;
+            }
+            KeyCode::Esc | KeyCode::Right => self.picker = None,
+            KeyCode::Char('c') if ctrl => self.picker = None,
+            KeyCode::Up if n > 0 => p.sel = (p.sel + n - 1) % n,
+            KeyCode::Down | KeyCode::Tab if n > 0 => p.sel = (p.sel + 1) % n,
+            KeyCode::PageUp => p.sel = p.sel.saturating_sub(5),
+            KeyCode::PageDown if n > 0 => p.sel = (p.sel + 5).min(n - 1),
+            KeyCode::Enter => {
+                if let Some(i) = p.selected() {
+                    self.picker = None;
+                    return Action::Resume(self.treks[i].1.clone());
+                }
+            }
+            KeyCode::Backspace => {
+                p.query.pop();
+                p.sel = 0;
+            }
+            KeyCode::Char(c) if !ctrl => {
+                p.query.push(c);
+                p.sel = 0;
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    /// The input as one line (newlines shown as ⏎) and the cursor's char
+    /// index in that line.
+    fn shown_input(&self) -> (String, Option<usize>) {
+        let show = |s: &str| s.replace('\n', " ⏎ ");
+        let at = self.input.cursor.min(self.input.text.len());
+        let before = self.input.text.get(..at).unwrap_or(&self.input.text);
+        let cur = show(before).chars().count();
+        (show(&self.input.text), Some(cur))
+    }
+
     /// Draw the whole screen.
     pub fn render(&self, cols: i32, rows: i32) -> Term {
         let frame = self.frame;
@@ -1242,12 +1390,23 @@ impl Live {
         }
         let mut t = if !self.started {
             let mut h = self.home.clone();
-            h.input = self.input.text.replace('\n', " ⏎ ");
+            (h.input, h.input_cursor) = self.shown_input();
+            h.picker = self.picker.clone();
+            h.trek_hint = self.input.text.is_empty() && !self.treks.is_empty();
             h.yeti = self.s.yeti;
             core::home_w(&h, cols, rows.max(30), frame)
         } else {
             let mut s = self.s.clone();
-            s.input = self.input.text.replace('\n', " ⏎ ");
+            (s.input, s.input_cursor) = self.shown_input();
+            if let Some(t0) = self.turn_start {
+                let secs = t0.elapsed().as_secs();
+                let el = if secs < 60 {
+                    format!("{secs}s")
+                } else {
+                    format!("{}m {:02}s", secs / 60, secs % 60)
+                };
+                s.tasks_note = format!("({el} · ↓ {})", ktok(self.turn_tokens));
+            }
             match s.dock {
                 // Between turns the stage stays as a small "ready" strip,
                 // shrinking into it when a turn ends.
@@ -1260,6 +1419,14 @@ impl Live {
             }
             core::session_w(&s, cols, rows.max(30), frame)
         };
+        if self.started
+            && let Some(p) = &self.picker
+        {
+            // Inside a session the menu sits just above the prompt box.
+            let h = (t.rows - 10).min(24);
+            let y = (t.rows - 6 - h).max(1);
+            core::draw_trek_picker(&mut t, y, h, p);
+        }
         self.draw_palette(&mut t);
         if let Some((m, at)) = &self.flash
             && at.elapsed() < Duration::from_secs(4)
@@ -1542,6 +1709,175 @@ mod tests {
         }
         assert_eq!(l.mode.get(), Mode::Auto);
         assert_eq!(l.home.mode_label, "auto mode");
+    }
+
+    #[test]
+    fn prompt_cursor_follows_the_arrow_keys() {
+        let mut l = live();
+        for c in "namaste".chars() {
+            l.on_key(key(KeyCode::Char(c)));
+        }
+        let cursor_x = |l: &Live| {
+            let t = l.render(112, 40);
+            let y = (0..t.rows).find(|&y| t.cell(3, y).ch == '❯').unwrap();
+            (5..t.cols).find(|&x| t.cell(x, y).bg == Some(TURQ) || t.cell(x, y).ch == '█')
+        };
+        assert_eq!(cursor_x(&l), Some(12), "a block after the text");
+        l.on_key(key(KeyCode::Left));
+        l.on_key(key(KeyCode::Left));
+        assert_eq!(cursor_x(&l), Some(10), "on the 't' after two ←");
+        l.on_key(key(KeyCode::Home));
+        assert_eq!(cursor_x(&l), Some(5));
+    }
+
+    #[test]
+    fn trek_menu_filters_resumes_and_deletes() {
+        let dir = std::env::temp_dir().join(format!("hal-treks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut l = live();
+        for (i, title) in [
+            "fix the tokenizer",
+            "add a namaste greeting",
+            "tidy the docs",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let path = dir.join(format!("{i}.jsonl"));
+            std::fs::write(&path, "{}").unwrap();
+            let item = TrekItem {
+                when: format!("{}m ago", i + 1),
+                title: title.to_string(),
+                status: "✓ summit".into(),
+                done: true,
+                turns: 2,
+                ..Default::default()
+            };
+            l.treks.push((item, path));
+        }
+        let row = |l: &Live, needle: &str| {
+            let t = l.render(112, 40);
+            (0..t.rows).find(|&y| t.row_text(y).contains(needle))
+        };
+        assert!(
+            row(&l, "all your treks").is_some(),
+            "the home screen says ← opens them"
+        );
+        l.on_key(key(KeyCode::Left));
+        assert!(row(&l, "◆ your treks").is_some());
+        assert!(row(&l, "3 in this workspace").is_some());
+        // Type to filter, then resume.
+        for c in "namaste".chars() {
+            l.on_key(key(KeyCode::Char(c)));
+        }
+        assert!(row(&l, "1 of 3").is_some());
+        match l.on_key(key(KeyCode::Enter)) {
+            Action::Resume(p) => assert!(p.ends_with("1.jsonl")),
+            _ => panic!("enter resumes the match"),
+        }
+        assert!(l.picker.is_none());
+        // ctrl+x once arms, any other key keeps it, twice deletes.
+        l.on_key(key(KeyCode::Left));
+        l.on_key(key(KeyCode::Down));
+        let ctrl_x = KeyEvent {
+            code: KeyCode::Char('x'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        };
+        l.on_key(ctrl_x);
+        assert!(row(&l, "Delete this trek?").is_some());
+        l.on_key(key(KeyCode::Up));
+        assert!(
+            row(&l, "Delete this trek?").is_none(),
+            "another key keeps it"
+        );
+        assert_eq!(l.treks.len(), 3);
+        l.on_key(ctrl_x);
+        l.on_key(ctrl_x);
+        assert_eq!(l.treks.len(), 2);
+        assert!(!dir.join("1.jsonl").exists());
+        assert!(row(&l, "2 in this workspace").is_some());
+        assert!(l.treks.iter().all(|t| !t.0.title.contains("namaste")));
+        l.on_key(key(KeyCode::Esc));
+        assert!(l.picker.is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn tasks_pin_above_the_stage_while_working() {
+        let mut l = live();
+        l.begin_turn("ship it");
+        let items: Vec<PlanItem> = (0..11)
+            .map(|i| PlanItem {
+                text: format!("task {i}"),
+                state: match i {
+                    0..4 => PlanState::Done,
+                    4 => PlanState::Active,
+                    _ => PlanState::Todo,
+                },
+            })
+            .collect();
+        l.s.apply(UiEvent::PlanUpdate { items, hint: None });
+        let t = l.render(112, 40);
+        let find = |s: &str| (0..t.rows).find(|&y| t.row_text(y).contains(s));
+        let head = find("Thinking…").expect("a header names what HAL is doing");
+        assert!(t.row_text(head).contains("4/11 done"));
+        // Done: tick, grey, struck through. Doing: blue filled box, white.
+        let y = find("task 3").unwrap();
+        assert_eq!(t.cell(4, y).ch, '✔');
+        assert!(t.cell(6, y).strike);
+        let y = find("task 4").unwrap();
+        assert_eq!(t.cell(4, y).ch, '◼');
+        assert_eq!(t.cell(6, y).fg, WHITE);
+        assert_eq!(t.cell(4, find("task 5").unwrap()).ch, '◻');
+        // Folded: older done ones and the last to-dos; the latest done stays.
+        assert!(find("task 0").is_none());
+        assert!(find("task 10").is_none());
+        assert!(find("… +4 more tasks (3 done)").is_some());
+        // Not in the transcript as well; back there when the turn ends.
+        assert!(find("☰ plan").is_none());
+        l.s.busy = false;
+        let t = l.render(112, 40);
+        assert!((0..t.rows).any(|y| t.row_text(y).contains("☰ plan")));
+    }
+
+    #[test]
+    fn treks_open_from_inside_a_session_too() {
+        let mut l = live();
+        l.treks.push((
+            TrekItem {
+                when: "5m ago".into(),
+                title: "an older trek".into(),
+                status: "✓ summit".into(),
+                done: true,
+                ..Default::default()
+            },
+            "/s/old.jsonl".into(),
+        ));
+        l.begin_turn("current work");
+        // Not while HAL works.
+        l.on_key(key(KeyCode::Left));
+        assert!(l.picker.is_none());
+        l.on_agent_event(AgentEvent::TurnEnded {
+            reason: EndReason::Done,
+            detail: None,
+            facts: TurnFacts::default(),
+        });
+        l.on_key(key(KeyCode::Left));
+        let t = l.render(112, 40);
+        assert!((0..t.rows).any(|y| t.row_text(y).contains("◆ your treks")));
+        match l.on_key(key(KeyCode::Enter)) {
+            Action::Resume(p) => {
+                l.reset_session(p);
+                assert!(l.s.blocks.is_empty(), "the old transcript is cleared");
+                assert_eq!(
+                    l.current_log.as_deref(),
+                    Some(std::path::Path::new("/s/old.jsonl"))
+                );
+            }
+            _ => panic!("enter switches to the picked trek"),
+        }
     }
 
     #[test]

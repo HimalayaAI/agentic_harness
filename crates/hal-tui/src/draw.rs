@@ -148,6 +148,9 @@ pub fn blit(t: &Term, buf: &mut Buffer, area: Rect, skip: i32, mode: ColorMode) 
             if cell.bold {
                 st = st.add_modifier(Modifier::BOLD);
             }
+            if cell.strike {
+                st = st.add_modifier(Modifier::CROSSED_OUT);
+            }
             if let Some(c) = buf.cell_mut((x as u16, oy + row as u16)) {
                 c.set_char(cell.ch);
                 c.set_style(st);
