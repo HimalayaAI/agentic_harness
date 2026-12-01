@@ -94,6 +94,42 @@ impl Client {
     }
 }
 
+/// For the TUI: fetch this user's gateway budget (None when not logged in to
+/// a gateway, or when it can't be reached within 3 s).
+pub fn budget_source() -> Option<hal_tui::BudgetSource> {
+    let creds = load_credentials()?;
+    let base = std::env::var("HAL_GATEWAY_URL").unwrap_or(creds.gateway_url);
+    let token = std::env::var("HAL_TOKEN").unwrap_or(creds.token);
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .ok()?;
+    Some(std::sync::Arc::new(move || {
+        let (http, base, token) = (http.clone(), base.clone(), token.clone());
+        Box::pin(async move {
+            let v: Value = http
+                .get(format!("{}/v1/hal/me", base.trim_end_matches('/')))
+                .header("x-api-key", token)
+                .send()
+                .await
+                .ok()?
+                .error_for_status()
+                .ok()?
+                .json()
+                .await
+                .ok()?;
+            let usd = |k: &str| v[k].as_i64().map(|m| m as f64 / 1e6);
+            Some(hal_tui::Budget {
+                team: v["team"].as_str().unwrap_or("").to_string(),
+                user_spent: usd("user_spent_micros").unwrap_or(0.0),
+                user_cap: usd("user_cap_micros"),
+                team_spent: usd("team_spent_micros").unwrap_or(0.0),
+                team_cap: usd("team_cap_micros"),
+            })
+        })
+    }))
+}
+
 /// Check the token against the gateway, then store it.
 pub async fn login(url: &str, token: &str) -> Result<i32> {
     let c = Client::new(url.to_string(), token.to_string());

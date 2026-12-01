@@ -1,0 +1,13 @@
+[package]
+name = "hal-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "HAL's terminal design system: character grid, widgets, the yeti, the 3D logo, screens"
+
+[dependencies]
+
+[dev-dependencies]
+flate2 = "1"
+serde_json = "1.0.154"

@@ -711,3 +711,45 @@ pub async fn recent_requests(
         })
         .collect())
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MyBudget {
+    pub email: String,
+    pub role: String,
+    pub team: String,
+    pub user_spent_micros: i64,
+    pub user_cap_micros: Option<i64>,
+    pub team_spent_micros: i64,
+    pub team_cap_micros: Option<i64>,
+}
+
+/// The caller's own spend and caps this month (what `reserve` checks).
+pub async fn my_budget(db: &PgPool, p: &Principal) -> sqlx::Result<MyBudget> {
+    let user_cap: Option<i64> =
+        sqlx::query_scalar("SELECT monthly_cap_micros FROM users WHERE id = $1")
+            .bind(p.user_id)
+            .fetch_one(db)
+            .await?;
+    let team_cap: Option<i64> =
+        sqlx::query_scalar("SELECT monthly_cap_micros FROM teams WHERE id = $1")
+            .bind(p.team_id)
+            .fetch_one(db)
+            .await?;
+    let user_spent: i64 = sqlx::query_scalar(spent_sql!("user_id"))
+        .bind(p.user_id)
+        .fetch_one(db)
+        .await?;
+    let team_spent: i64 = sqlx::query_scalar(spent_sql!("team_id"))
+        .bind(p.team_id)
+        .fetch_one(db)
+        .await?;
+    Ok(MyBudget {
+        email: p.email.clone(),
+        role: p.role.clone(),
+        team: p.team.clone(),
+        user_spent_micros: user_spent,
+        user_cap_micros: user_cap,
+        team_spent_micros: team_spent,
+        team_cap_micros: team_cap,
+    })
+}

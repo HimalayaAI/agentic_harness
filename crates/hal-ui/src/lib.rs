@@ -1,0 +1,13 @@
+//! HAL's terminal design system, ported from the reference renderer in
+//! UI/hal-cli-ui/reference: a character grid (`term`), widgets (`kit`), the
+//! yeti (`sprites`), the 3D logo boot (`logo3d`), and the screens. Pure: no
+//! IO, no terminal. `hal-tui` draws these grids to the screen.
+
+pub mod kit;
+pub mod logo3d;
+pub mod pyrand;
+pub mod screens;
+pub mod sprites;
+pub mod term;
+
+pub use term::{Cell, Overlay, Rgb, Term};

@@ -226,6 +226,20 @@ async fn gateway_meters_budgets_and_hides_the_org_key() {
         "a refused request never reaches upstream"
     );
 
+    // The member sees their own budget.
+    let me: Value = http
+        .get(format!("{base}/v1/hal/me"))
+        .header("x-api-key", &tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(me["user_spent_micros"], 14_000);
+    assert_eq!(me["user_cap_micros"], 10_000);
+    assert_eq!(me["team_cap_micros"], 5_000_000);
+
     // Usage report, then revocation.
     let usage: Value = http
         .get(format!("{base}/admin/usage"))

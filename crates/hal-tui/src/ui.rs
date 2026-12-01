@@ -74,6 +74,14 @@ fn transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     for e in &app.entries {
         match e {
             Entry::Banner(lines) => {
+                let mut lines = lines.clone();
+                if let Some((who, spent, cap, frac)) = app.budget.as_ref().and_then(|b| b.binding())
+                {
+                    lines.push(format!(
+                        "budget: ${spent:.2} of ${cap:.2} this month ({who}, {:.0}%)",
+                        frac * 100.0
+                    ));
+                }
                 let text: Vec<Line<'static>> = lines
                     .iter()
                     .enumerate()
@@ -213,6 +221,106 @@ fn transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
                 ));
             }
             Entry::Info(t) => out.extend(wrap(t, width, dim, "  ", "  ", dim)),
+            Entry::Summary(s) => {
+                out.push(Line::default());
+                out.push(Line::from(vec![
+                    Span::styled(
+                        "✓ ",
+                        Style::default()
+                            .fg(Color::Green)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        s.title.clone(),
+                        Style::default().add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+                let name_w = s
+                    .files
+                    .iter()
+                    .map(|f| f.path.chars().count())
+                    .chain(s.other_files.iter().map(|p| p.chars().count()))
+                    .max()
+                    .unwrap_or(0)
+                    .min(width.saturating_sub(24) as usize);
+                for f in &s.files {
+                    let mut spans = vec![Span::raw(format!(
+                        "  {:<name_w$}  ",
+                        ellipsize(&f.path, name_w)
+                    ))];
+                    if f.added > 0 {
+                        spans.push(Span::styled(
+                            format!("+{} ", f.added),
+                            Style::default().fg(Color::Green),
+                        ));
+                    }
+                    if f.removed > 0 {
+                        spans.push(Span::styled(
+                            format!("−{} ", f.removed),
+                            Style::default().fg(Color::Red),
+                        ));
+                    }
+                    if f.new {
+                        spans.push(Span::styled("new", dim));
+                    }
+                    out.push(Line::from(spans));
+                }
+                for p in &s.other_files {
+                    out.push(Line::from(vec![
+                        Span::raw(format!("  {:<name_w$}  ", ellipsize(p, name_w))),
+                        Span::styled("changed", dim),
+                    ]));
+                }
+                match &s.check {
+                    Some(c) if c.ok => out.push(Line::from(vec![
+                        Span::styled("  checked ", dim),
+                        Span::styled("✓ ", Style::default().fg(Color::Green)),
+                        Span::styled(
+                            ellipsize(&c.command, width.saturating_sub(14) as usize),
+                            dim,
+                        ),
+                    ])),
+                    Some(c) => out.push(Line::from(vec![
+                        Span::styled("  check failed ", Style::default().fg(Color::Red)),
+                        Span::styled(
+                            ellipsize(
+                                &format!("{} {}", c.command, c.status),
+                                width.saturating_sub(18) as usize,
+                            ),
+                            dim,
+                        ),
+                    ])),
+                    None if s.unverified => out.push(Line::from(Span::styled(
+                        "  not verified: nothing ran after the last change",
+                        Style::default().fg(Color::Yellow),
+                    ))),
+                    None => {}
+                }
+                if !s.files.is_empty() || !s.other_files.is_empty() {
+                    out.push(Line::from(Span::styled("  /diff to review", dim)));
+                }
+            }
+            Entry::Diff(lines) => {
+                out.push(Line::default());
+                for l in lines {
+                    let style =
+                        if l.starts_with("+++") || l.starts_with("---") || l.starts_with("diff ") {
+                            Style::default().add_modifier(Modifier::BOLD)
+                        } else if l.starts_with('+') {
+                            Style::default().fg(Color::Green)
+                        } else if l.starts_with('-') {
+                            Style::default().fg(Color::Red)
+                        } else if l.starts_with("@@") {
+                            Style::default().fg(ACCENT)
+                        } else {
+                            dim
+                        };
+                    out.push(Line::from(Span::styled(
+                        format!("  {}", ellipsize(l, width.saturating_sub(3) as usize)),
+                        style,
+                    )));
+                }
+            }
         }
     }
     out
@@ -327,6 +435,19 @@ fn draw_rail(f: &mut Frame, app: &App, area: Rect) {
         Span::styled(" spent ", dim),
         Span::raw(format!("${:.4}", app.session_cost)),
     ]));
+    if let Some((who, spent, cap, frac)) = app.budget.as_ref().and_then(|b| b.binding()) {
+        lines.push(Line::default());
+        lines.push(Line::from(Span::styled(format!(" budget · {who}"), dim)));
+        lines.push(meter(frac.min(1.0), 26));
+        lines.push(Line::from(Span::styled(
+            format!(" ${spent:.2} of ${cap:.2} · {:.0}%", frac * 100.0),
+            if frac >= 0.8 {
+                Style::default().fg(Color::Yellow)
+            } else {
+                dim
+            },
+        )));
+    }
     lines.push(Line::default());
     if !app.todos.is_empty() {
         lines.push(Line::from(Span::styled(" plan", dim)));
@@ -470,6 +591,23 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Span::styled(format!("· ctx {}K ", app.context_tokens / 1000), dim),
         Span::styled(format!("· ${:.4} ", app.session_cost), dim),
         Span::styled(
+            app.budget
+                .as_ref()
+                .and_then(|b| b.binding())
+                .map(|(_, _, _, f)| format!("· budget {:.0}% ", f * 100.0))
+                .unwrap_or_default(),
+            if app
+                .budget
+                .as_ref()
+                .and_then(|b| b.binding())
+                .is_some_and(|b| b.3 >= 0.8)
+            {
+                Style::default().fg(Color::Yellow)
+            } else {
+                dim
+            },
+        ),
+        Span::styled(
             if app.sandbox {
                 "· sandbox "
             } else {
@@ -506,6 +644,48 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+/// One approval-diff line; words between EMPH markers (the words that
+/// changed) are bold and underlined.
+fn diff_line(l: &str, style: Style, max: usize) -> Line<'static> {
+    use hal_core::agent::{EMPH_END, EMPH_START};
+    let mut spans = vec![Span::raw("  ")];
+    let mut used = 0usize;
+    let mut emph = false;
+    let mut cur = String::new();
+    let flush = |cur: &mut String, emph: bool, spans: &mut Vec<Span<'static>>| {
+        if !cur.is_empty() {
+            let st = if emph {
+                style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                style
+            };
+            spans.push(Span::styled(std::mem::take(cur), st));
+        }
+    };
+    for c in l.chars() {
+        match c {
+            EMPH_START => {
+                flush(&mut cur, emph, &mut spans);
+                emph = true;
+            }
+            EMPH_END => {
+                flush(&mut cur, emph, &mut spans);
+                emph = false;
+            }
+            _ => {
+                if used + 1 >= max {
+                    cur.push('…');
+                    break;
+                }
+                cur.push(c);
+                used += 1;
+            }
+        }
+    }
+    flush(&mut cur, emph, &mut spans);
+    Line::from(spans)
+}
+
 fn draw_approval(f: &mut Frame, app: &App, area: Rect) {
     let Some(ap) = &app.approval else { return };
     let w = area.width.saturating_sub(4).min(90);
@@ -528,10 +708,7 @@ fn draw_approval(f: &mut Frame, app: &App, area: Rect) {
         } else {
             Style::default().fg(Color::Rgb(180, 200, 230))
         };
-        lines.push(Line::from(Span::styled(
-            format!("  {}", ellipsize(l, inner_w as usize - 2)),
-            style,
-        )));
+        lines.push(diff_line(l, style, inner_w as usize - 2));
     }
     if ap.detail.lines().count() > 14 {
         lines.push(Line::from(Span::styled(

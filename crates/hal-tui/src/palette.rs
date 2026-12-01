@@ -18,6 +18,24 @@ pub const COMMANDS: &[SlashCmd] = &[
         choices: &[],
     },
     SlashCmd {
+        name: "diff",
+        args: "",
+        desc: "what changed since the last commit",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "context",
+        args: "",
+        desc: "how full the context window is",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "budget",
+        args: "",
+        desc: "gateway budget for you and your team",
+        choices: &[],
+    },
+    SlashCmd {
         name: "clear",
         args: "",
         desc: "start a fresh conversation",

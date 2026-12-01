@@ -1,0 +1,448 @@
+[
+ {
+  "id": "01_boot_sequence",
+  "title": "3D logo boot — full spin in 1 second",
+  "features": [
+   "Boot animation"
+  ],
+  "mockup": "mockups/01_boot_sequence.png"
+ },
+ {
+  "id": "02_home",
+  "title": "Home after boot",
+  "features": [
+   "Home",
+   "Recent treks",
+   "Team skills"
+  ],
+  "mockup": "mockups/02_home.png"
+ },
+ {
+  "id": "03_working",
+  "title": "Working — mascot stage, plan, tool calls",
+  "features": [
+   "Thinking",
+   "Tool calls",
+   "Plan",
+   "Mascot stage"
+  ],
+  "mockup": "mockups/03_working.png"
+ },
+ {
+  "id": "04_edit_permission",
+  "title": "Edit diff + permission prompt",
+  "features": [
+   "Diff",
+   "Permission"
+  ],
+  "mockup": "mockups/04_edit_permission.png"
+ },
+ {
+  "id": "05_summit_subagents",
+  "title": "Parallel sherpas (subagents)",
+  "features": [
+   "Subagents"
+  ],
+  "mockup": "mockups/05_summit_subagents.png"
+ },
+ {
+  "id": "06_summit_done",
+  "title": "Summit reached — results",
+  "features": [
+   "Done summary"
+  ],
+  "mockup": "mockups/06_summit_done.png"
+ },
+ {
+  "id": "08_onboarding",
+  "title": "First run — sign in & pick an inference backend",
+  "features": [
+   "HAL SSO sign-in",
+   "Managed key (IAM)",
+   "Personal API key",
+   "Local model",
+   "Hybrid routing"
+  ],
+  "mockup": "mockups/08_onboarding.png"
+ },
+ {
+  "id": "09_api_key",
+  "title": "Personal API key entry, validation and token counting",
+  "features": [
+   "Personal API key",
+   "Token counting",
+   "Cost estimate before send"
+  ],
+  "mockup": "mockups/09_api_key.png"
+ },
+ {
+  "id": "10_local_inference",
+  "title": "Local model running · hybrid escalation to Claude",
+  "features": [
+   "Local model",
+   "Hybrid routing",
+   "Escalate to Claude (permission)",
+   "Message streaming"
+  ],
+  "mockup": "mockups/10_local_inference.png"
+ },
+ {
+  "id": "11_model_settings",
+  "title": "/model — model, effort, thinking, fast mode, tier, residency",
+  "features": [
+   "Model picker",
+   "Effort",
+   "Per-message effort",
+   "Adaptive thinking",
+   "Extended thinking",
+   "Preserved thinking",
+   "Fast mode",
+   "Service tiers",
+   "Data residency",
+   "Role locks"
+  ],
+  "mockup": "mockups/11_model_settings.png"
+ },
+ {
+  "id": "12_admin_users",
+  "title": "hal admin — members, roles, keys, spend; single out a user",
+  "features": [
+   "Managed IAM",
+   "Issue/revoke per-user Claude keys",
+   "Single out (suspend/restrict) a member",
+   "Roles: Intern/Researcher/Engineer/Admin"
+  ],
+  "mockup": "mockups/12_admin_users.png"
+ },
+ {
+  "id": "13_admin_issue_key",
+  "title": "Issue a Claude key to one member — key shown once",
+  "features": [
+   "Issue per-user Claude key",
+   "Model allowlist",
+   "Budget & expiry",
+   "Session budgets",
+   "Tool & MCP scopes"
+  ],
+  "mockup": "mockups/13_admin_issue_key.png"
+ },
+ {
+  "id": "14_admin_roles",
+  "title": "Role policies — Guest / Intern / Researcher / Engineer / Admin",
+  "features": [
+   "Role policy matrix",
+   "Permission policies",
+   "Effort & model limits per role"
+  ],
+  "mockup": "mockups/14_admin_roles.png"
+ },
+ {
+  "id": "15_admin_requests",
+  "title": "Access requests inbox · usage, sessions & telemetry",
+  "features": [
+   "Access requests",
+   "Session viewer",
+   "OpenTelemetry (API + SDK tracing)",
+   "Usage per member"
+  ],
+  "mockup": "mockups/15_admin_requests.png"
+ },
+ {
+  "id": "16_member_limits",
+  "title": "Member side — role limit, budget cap, revoked or suspended key",
+  "features": [
+   "Permission denied by role",
+   "Request access flow",
+   "Budget hard stop",
+   "Key revoked/suspended"
+  ],
+  "mockup": "mockups/16_member_limits.png"
+ },
+ {
+  "id": "17_commons_hit",
+  "title": "Commons hit — reuse a teammate's finding instead of spending tokens",
+  "features": [
+   "Commons lookup (shared DB)",
+   "Semantic match",
+   "Tokens saved",
+   "Freshness check"
+  ],
+  "mockup": "mockups/17_commons_hit.png"
+ },
+ {
+  "id": "18_commons_save",
+  "title": "Share a finding to Commons — title, tags, visibility, freshness",
+  "features": [
+   "Save finding to shared DB",
+   "Visibility by role",
+   "Provenance (commit, files, session)",
+   "Staleness TTL"
+  ],
+  "mockup": "mockups/18_commons_save.png"
+ },
+ {
+  "id": "19_commons_browse",
+  "title": "/commons — browse, search, stale findings, team feed",
+  "features": [
+   "Commons browser",
+   "Stale/conflicting findings",
+   "Team activity feed",
+   "Token savings"
+  ],
+  "mockup": "mockups/19_commons_browse.png"
+ },
+ {
+  "id": "20_claude_bridge",
+  "title": "/claude — HAL drives the Claude Code CLI and mirrors its session",
+  "features": [
+   "Claude Code CLI bridge",
+   "Live mirror of Claude Code output",
+   "Relayed permission prompts"
+  ],
+  "mockup": "mockups/20_claude_bridge.png"
+ },
+ {
+  "id": "21_claude_bridge_states",
+  "title": "Claude bridge states — not installed, sign-in, finished, summary to Commons",
+  "features": [
+   "Claude Code not installed",
+   "Claude Code sign-in",
+   "Bridge finished + handback",
+   "Detach/attach"
+  ],
+  "mockup": "mockups/21_claude_bridge_states.png"
+ },
+ {
+  "id": "22_mcp_manager",
+  "title": "/mcp — servers, org catalog, tunnels, auth & failures",
+  "features": [
+   "MCP connector (remote)",
+   "Local stdio MCP (client-side helpers)",
+   "MCP tunnels (private network)",
+   "Org MCP catalog (admin)",
+   "MCP auth"
+  ],
+  "mockup": "mockups/22_mcp_manager.png"
+ },
+ {
+  "id": "23_tools_parallel",
+  "title": "Tool calls — MCP, parallel, tool search, programmatic, structured output",
+  "features": [
+   "MCP tool call",
+   "Parallel tool use",
+   "Tool search tool",
+   "Programmatic tool calling",
+   "Code execution tool",
+   "Structured outputs",
+   "Strict tool use",
+   "Forced tool use",
+   "Custom tools",
+   "Fine-grained tool streaming"
+  ],
+  "mockup": "mockups/23_tools_parallel.png"
+ },
+ {
+  "id": "24_context_cache",
+  "title": "/context — usage, prompt cache, diagnostics, compaction, context editing",
+  "features": [
+   "Prompt caching",
+   "5-minute / 1-hour cache",
+   "Automatic caching",
+   "Explicit cache breakpoints",
+   "Cache diagnostics",
+   "Threshold compaction",
+   "On-demand compaction",
+   "Keep-tail compaction",
+   "Background compaction",
+   "Context editing",
+   "Mid-conversation system messages",
+   "Mid-conversation tool changes",
+   "Turn-scoped system messages",
+   "Message threads"
+  ],
+  "mockup": "mockups/24_context_cache.png"
+ },
+ {
+  "id": "25_budgets",
+  "title": "Session $ budget, task token budget, warnings and hard stops",
+  "features": [
+   "Session budgets",
+   "Task budgets",
+   "Budget warning",
+   "Budget hard stop"
+  ],
+  "mockup": "mockups/25_budgets.png"
+ },
+ {
+  "id": "26_refusals_errors",
+  "title": "Refusals, fallback, streaming refusal, API errors & retries",
+  "features": [
+   "Classifier refusals",
+   "Server-side fallback",
+   "Client-side fallback",
+   "Fallback credit",
+   "Streaming refusals",
+   "Error / retry"
+  ],
+  "mockup": "mockups/26_refusals_errors.png"
+ },
+ {
+  "id": "27_batch_schedule",
+  "title": "Batch jobs, background jobs, scheduled runs, webhooks",
+  "features": [
+   "Batch processing",
+   "Background jobs (/chiya)",
+   "Scheduled deployments",
+   "Webhooks"
+  ],
+  "mockup": "mockups/27_batch_schedule.png"
+ },
+ {
+  "id": "28_computer_browser",
+  "title": "Browser & computer use — live pixel preview, actions, confirmations",
+  "features": [
+   "Browser use tool",
+   "Computer use tool",
+   "Browser/computer use SDK toolsets",
+   "Sensitive-action confirmation"
+  ],
+  "mockup": "mockups/28_computer_browser.png"
+ },
+ {
+  "id": "29_files_citations",
+  "title": "Files, PDFs, images — with citations to exact passages",
+  "features": [
+   "Files API",
+   "PDF support",
+   "Vision (images)",
+   "Citations",
+   "Search results (custom sources)",
+   "Web search tool",
+   "Web fetch tool",
+   "Web domain restrictions"
+  ],
+  "mockup": "mockups/29_files_citations.png"
+ },
+ {
+  "id": "30_memory_advisor",
+  "title": "Memory, advisor consult, outcomes grading, multi-agent threads",
+  "features": [
+   "Memory tool",
+   "Memory stores",
+   "Dreams (memory reorganisation)",
+   "Advisor tool",
+   "Outcomes (rubric grader)",
+   "Multiagent orchestration",
+   "Session threads",
+   "Dynamic workflows"
+  ],
+  "mockup": "mockups/30_memory_advisor.png"
+ },
+ {
+  "id": "31_skills",
+  "title": "Skills — team skills, pre-built document skills, slash commands",
+  "features": [
+   "Agent Skills",
+   "Custom Skills",
+   "Pre-built Agent Skills (pptx, xlsx, docx, pdf)",
+   "Text editor tool",
+   "Bash tool"
+  ],
+  "mockup": "mockups/31_skills.png"
+ },
+ {
+  "id": "32_admin_security",
+  "title": "Admin › security — residency, retention, vaults, sandboxes, telemetry",
+  "features": [
+   "Data residency (inference geo, workspace geo)",
+   "Enterprise Frontier Safeguards / ZDR",
+   "Vaults (credentials)",
+   "Self-hosted sandboxes",
+   "Self-hosted Managed Agents",
+   "Permission policies",
+   "OpenTelemetry export",
+   "Linked billing",
+   "SDK middleware"
+  ],
+  "mockup": "mockups/32_admin_security.png"
+ },
+ {
+  "id": "34_admin_guests",
+  "title": "Guests — invite people outside HAL, bring-your-own compute",
+  "features": [
+   "Guest role (external)",
+   "Bring-your-own: local / own API key / own Claude Code",
+   "No org budget",
+   "Guest expiry & isolation"
+  ],
+  "mockup": "mockups/34_admin_guests.png"
+ },
+ {
+  "id": "35_guest_experience",
+  "title": "What a guest sees — three backends, clear boundaries, upgrade path",
+  "features": [
+   "Guest onboarding",
+   "Guest auto mode",
+   "Guest boundaries",
+   "Guest expiry",
+   "Request membership"
+  ],
+  "mockup": "mockups/35_guest_experience.png"
+ },
+ {
+  "id": "36_admin_teams",
+  "title": "Teams — leads, members, budget pools and team-owned resources",
+  "features": [
+   "Teams",
+   "Team leads (scoped admins)",
+   "Team budget pools",
+   "Team-owned repos, MCP, skills, vaults, GPU queues",
+   "Members in several teams"
+  ],
+  "mockup": "mockups/36_admin_teams.png"
+ },
+ {
+  "id": "37_team_sharing",
+  "title": "Team-to-team sharing — default deny, leads open links, Safety stays sealed",
+  "features": [
+   "Cross-team sharing matrix",
+   "Default deny",
+   "Sealed team (Safety & Alignment)",
+   "Two-person approval",
+   "Team policy as code"
+  ],
+  "mockup": "mockups/37_team_sharing.png"
+ },
+ {
+  "id": "38_member_teams",
+  "title": "Member view — team switcher, team-scoped Commons search, sharing a finding",
+  "features": [
+   "Team switcher (multi-team members)",
+   "Team-scoped Commons search",
+   "Request cross-team access",
+   "Share to team / teams / all HAL / public shelf"
+  ],
+  "mockup": "mockups/38_member_teams.png"
+ },
+ {
+  "id": "39_settings_sharing",
+  "title": "/settings › sharing — choose which teams see your findings",
+  "features": [
+   "Sharing settings",
+   "Default visibility per member",
+   "Per-team share toggles",
+   "Per-project overrides",
+   "Auto-share mode",
+   "Lead/admin limits shown"
+  ],
+  "mockup": "mockups/39_settings_sharing.png"
+ },
+ {
+  "id": "33_yeti_sheet",
+  "title": "The Yeti — new design, 19 animations",
+  "features": [
+   "Mascot per function"
+  ],
+  "mockup": "mockups/33_yeti_sheet.png"
+ }
+]

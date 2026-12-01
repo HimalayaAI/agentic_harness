@@ -9,7 +9,9 @@
 //! - Tools run only after a complete, non-truncated, non-refused response.
 //! - Read-only parallel-safe calls run concurrently; everything else serially.
 
-use crate::events::{AgentEvent, ApprovalAnswer, Check, EndReason, NoticeLevel, TurnFacts};
+use crate::events::{
+    AgentEvent, ApprovalAnswer, Check, EndReason, FileStat, NoticeLevel, TurnFacts,
+};
 use crate::prompt;
 use crate::session::{Record, SessionLog};
 use hal_policy::{Call, Decision, Grant, ModeCell, Policy};
@@ -672,6 +674,7 @@ impl Agent {
                     facts.changed.push(p);
                 }
             }
+            facts.diffstat = diffstat(&self.ctx.workspace, &facts.changed);
         }
         let mut text = format!("{reason:?} {}", detail.clone().unwrap_or_default());
         if let Some(f) = facts.summary() {
@@ -912,20 +915,18 @@ impl Agent {
 }
 
 /// What the approval prompt shows: the literal command, or the edit.
+/// Markers around changed words in an approval diff line; the TUI renders
+/// the span between them emphasized.
+pub const EMPH_START: char = '\u{1}';
+pub const EMPH_END: char = '\u{2}';
+
 fn approval_detail(input: &serde_json::Value, command: &Option<String>) -> String {
     if let Some(cmd) = command {
         return cmd.clone();
     }
     let s = |k: &str| input.get(k).and_then(|v| v.as_str());
     if let (Some(old), Some(new)) = (s("old_string"), s("new_string")) {
-        let mut d = String::new();
-        for l in old.lines().take(20) {
-            d.push_str(&format!("- {l}\n"));
-        }
-        for l in new.lines().take(20) {
-            d.push_str(&format!("+ {l}\n"));
-        }
-        return d;
+        return edit_diff(old, new, 40);
     }
     if let Some(content) = s("content") {
         let n = content.lines().count();
@@ -941,6 +942,41 @@ fn approval_detail(input: &serde_json::Value, command: &Option<String>) -> Strin
         );
     }
     serde_json::to_string_pretty(input).unwrap_or_default()
+}
+
+/// A line diff of an edit (`- `, `+ `, `  ` prefixes) with changed words
+/// wrapped in EMPH markers, capped at `max` lines.
+pub fn edit_diff(old: &str, new: &str, max: usize) -> String {
+    use similar::{ChangeTag, TextDiff};
+    let diff = TextDiff::from_lines(old, new);
+    let mut out: Vec<String> = Vec::new();
+    for op in diff.ops() {
+        for change in diff.iter_inline_changes(op) {
+            let prefix = match change.tag() {
+                ChangeTag::Delete => "- ",
+                ChangeTag::Insert => "+ ",
+                ChangeTag::Equal => "  ",
+            };
+            let mut line = String::from(prefix);
+            for (emph, part) in change.iter_strings_lossy() {
+                let part = part.trim_end_matches('\n');
+                if emph && change.tag() != ChangeTag::Equal && !part.trim().is_empty() {
+                    line.push(EMPH_START);
+                    line.push_str(part);
+                    line.push(EMPH_END);
+                } else {
+                    line.push_str(part);
+                }
+            }
+            out.push(line);
+        }
+    }
+    let total = out.len();
+    if total > max {
+        out.truncate(max);
+        out.push(format!("… (+{} lines)", total - max));
+    }
+    out.join("\n")
 }
 
 /// Rough prompt size (≈4 chars/token) of everything sent.
@@ -1042,6 +1078,7 @@ impl TurnTracker {
             last_check: self.last_check.clone(),
             tool_errors: self.tool_errors,
             unverified: self.unverified(),
+            diffstat: vec![],
         }
     }
 
@@ -1186,6 +1223,54 @@ impl WorkspaceSnapshot {
     }
 }
 
+/// `git diff --numstat HEAD` for the given files; untracked files count all
+/// their lines as added. Empty outside git or when nothing changed.
+fn diffstat(ws: &std::path::Path, paths: &[String]) -> Vec<FileStat> {
+    if paths.is_empty() {
+        return vec![];
+    }
+    let out = std::process::Command::new("git")
+        .args(["diff", "--numstat", "HEAD", "--"])
+        .args(paths)
+        .current_dir(ws)
+        .output();
+    let mut stats: Vec<FileStat> = match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.splitn(3, '\t');
+                let (a, r, p) = (it.next()?, it.next()?, it.next()?);
+                Some(FileStat {
+                    path: p.to_string(),
+                    added: a.parse().unwrap_or(0),
+                    removed: r.parse().unwrap_or(0),
+                    new: false,
+                })
+            })
+            .collect(),
+        _ => vec![],
+    };
+    for p in paths {
+        if stats.iter().any(|s| &s.path == p) {
+            continue;
+        }
+        let tracked = std::process::Command::new("git")
+            .args(["ls-files", "--error-unmatch", "--", p])
+            .current_dir(ws)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !tracked && let Ok(text) = std::fs::read_to_string(ws.join(p)) {
+            stats.push(FileStat {
+                path: p.clone(),
+                added: text.lines().count() as u64,
+                removed: 0,
+                new: true,
+            });
+        }
+    }
+    stats
+}
+
 fn file_fingerprint(p: &std::path::Path) -> u64 {
     use std::hash::{Hash, Hasher};
     use std::os::unix::fs::PermissionsExt;
@@ -1265,7 +1350,32 @@ fn asks_for_change(input: &str) -> bool {
 
 #[cfg(test)]
 mod nudge_tests {
-    use super::{TurnTracker, WorkspaceSnapshot, announces_next_step, asks_for_change, asks_user};
+    use super::{
+        EMPH_END, EMPH_START, TurnTracker, WorkspaceSnapshot, announces_next_step, asks_for_change,
+        asks_user, edit_diff,
+    };
+
+    #[test]
+    fn edit_diff_marks_changed_words() {
+        let d = edit_diff(
+            "a = 1\ntotal = calc_total(items, tax)\n",
+            "a = 1\ntotal = compute_total(items, tax)\n",
+            40,
+        );
+        let lines: Vec<&str> = d.lines().collect();
+        assert_eq!(lines[0], "  a = 1");
+        assert!(
+            lines[1].starts_with("- total = ") && lines[1].contains(EMPH_START),
+            "{d:?}"
+        );
+        // Whitespace-delimited words: the changed word is emphasized whole.
+        assert!(
+            lines[2].contains(&format!("{EMPH_START}compute_total(items,{EMPH_END}")),
+            "{d:?}"
+        );
+        let long = edit_diff(&"x\n".repeat(100), "y\n", 10);
+        assert!(long.ends_with("lines)"), "{long}");
+    }
 
     #[test]
     fn detects_announced_but_undone_steps() {

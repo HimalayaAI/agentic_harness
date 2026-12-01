@@ -32,6 +32,53 @@ pub enum Entry {
     },
     Notice(NoticeLevel, String),
     Info(String),
+    /// End-of-task card: what changed, the last check, time and cost.
+    Summary(Summary),
+    /// Output of /diff, one line per entry, colored by prefix.
+    Diff(Vec<String>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Summary {
+    pub title: String,
+    pub files: Vec<hal_core::FileStat>,
+    /// Changed files git couldn't stat (outside git, or binary).
+    pub other_files: Vec<String>,
+    pub check: Option<hal_core::Check>,
+    pub unverified: bool,
+}
+
+/// The gateway budget for this user and team, from `hald`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Budget {
+    pub team: String,
+    pub user_spent: f64,
+    pub user_cap: Option<f64>,
+    pub team_spent: f64,
+    pub team_cap: Option<f64>,
+}
+
+impl Budget {
+    /// The tighter of the two caps, as (label, spent, cap, fraction used).
+    pub fn binding(&self) -> Option<(String, f64, f64, f64)> {
+        let mut best: Option<(String, f64, f64, f64)> = None;
+        for (label, spent, cap) in [
+            ("you".to_string(), self.user_spent, self.user_cap),
+            (
+                format!("team {}", self.team),
+                self.team_spent,
+                self.team_cap,
+            ),
+        ] {
+            if let Some(c) = cap.filter(|c| *c > 0.0) {
+                let f = spent / c;
+                if best.as_ref().is_none_or(|b| f > b.3) {
+                    best = Some((label, spent, c, f));
+                }
+            }
+        }
+        best
+    }
 }
 
 pub struct Approval {
@@ -79,6 +126,12 @@ pub struct App {
     pub graphics: crate::yeti::Tier,
     /// How the last turn ended, and when (picks the yeti's pose).
     pub last_end: Option<(EndReason, Instant)>,
+    /// Session cost when the current turn started (for per-turn cost).
+    pub turn_cost_start: f64,
+    pub budget: Option<Budget>,
+    /// Highest budget warning already shown (0, 80, 100).
+    pub budget_warned: u8,
+    pub workspace: String,
     pub ctrl_c_at: Option<Instant>,
     pub status_msg: Option<(String, Instant)>,
     pub session_id: Option<String>,
@@ -127,6 +180,10 @@ impl App {
             reduced_motion,
             graphics: crate::yeti::detect(),
             last_end: None,
+            turn_cost_start: 0.0,
+            budget: None,
+            budget_warned: 0,
+            workspace: workspace.to_string(),
             ctrl_c_at: None,
             status_msg: None,
             session_id,
@@ -141,6 +198,32 @@ impl App {
     }
 
     /// Start a turn: show the user message and mark busy.
+    /// New budget numbers from the gateway. Warns once at 80% and once at
+    /// 100% of the tighter cap (findings/10 screen 25).
+    pub fn set_budget(&mut self, b: Budget) {
+        if let Some((who, spent, cap, frac)) = b.binding() {
+            let level = if frac >= 1.0 {
+                100
+            } else if frac >= 0.8 {
+                80
+            } else {
+                0
+            };
+            if level > self.budget_warned {
+                self.budget_warned = level;
+                self.entries.push(Entry::Notice(
+                    NoticeLevel::Warn,
+                    if level == 100 {
+                        format!("the monthly budget is used up ({who}: ${spent:.2} of ${cap:.2}); new requests will be refused until an admin raises it")
+                    } else {
+                        format!("{:.0}% of the monthly budget is used ({who}: ${spent:.2} of ${cap:.2}); /budget for details", frac * 100.0)
+                    },
+                ));
+            }
+        }
+        self.budget = Some(b);
+    }
+
     /// The yeti's pose: waiting on the human, working, a short summit or
     /// error moment after a turn ends, otherwise idle.
     pub fn yeti_pose(&self) -> crate::yeti::Pose {
@@ -169,6 +252,7 @@ impl App {
         self.entries.push(Entry::User(text.to_owned()));
         self.busy = true;
         self.last_end = None;
+        self.turn_cost_start = self.session_cost;
         self.turn_started = Some(Instant::now());
         self.stream_open = false;
         self.scroll = 0;
@@ -236,8 +320,14 @@ impl App {
             AgentEvent::TurnEnded { reason, detail, facts } => {
                 self.busy = false;
                 self.last_end = Some((reason, Instant::now()));
-                // HAL's own record of the turn, beside the model's summary.
-                if let Some(f) = facts.summary() {
+                self.stream_open = false;
+                self.approval = None;
+                let secs = self.turn_started.take().map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+                let turn_cost = (self.session_cost - self.turn_cost_start).max(0.0);
+                // HAL's own record of the turn sits beside the model's summary.
+                if reason != EndReason::Done
+                    && let Some(f) = facts.summary()
+                {
                     let failed = facts.last_check.as_ref().is_some_and(|c| !c.ok);
                     self.entries.push(if failed || facts.unverified {
                         Entry::Notice(NoticeLevel::Warn, f)
@@ -245,25 +335,58 @@ impl App {
                         Entry::Info(f)
                     });
                 }
-                self.stream_open = false;
-                self.approval = None;
-                let secs = self.turn_started.take().map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
                 match reason {
                     EndReason::Done => {
                         if let Some(d) = detail {
                             self.entries.push(Entry::Notice(NoticeLevel::Warn, d));
                         }
-                        self.entries.push(Entry::Info(format!("done in {secs:.1}s · ${:.4} this session", self.session_cost)));
+                        let title = format!("done · {secs:.1}s · ${turn_cost:.4}");
+                        if facts.changed.is_empty() && facts.commands == 0 {
+                            self.entries.push(Entry::Info(title));
+                        } else {
+                            let other_files = facts
+                                .changed
+                                .iter()
+                                .filter(|p| !facts.diffstat.iter().any(|d| &d.path == *p))
+                                .cloned()
+                                .collect();
+                            self.entries.push(Entry::Summary(Summary {
+                                title,
+                                files: facts.diffstat.clone(),
+                                other_files,
+                                check: facts.last_check.clone(),
+                                unverified: facts.unverified,
+                            }));
+                        }
                     }
-                    EndReason::Interrupted => self.entries.push(Entry::Notice(NoticeLevel::Warn, "interrupted · nothing was lost; tell HAL what to do instead".into())),
-                    // The notice line already says "error:"; don't repeat it.
-                    EndReason::Error => self.entries.push(Entry::Notice(
-                        NoticeLevel::Error,
-                        detail.unwrap_or_else(|| "the turn failed".into()),
+                    EndReason::Interrupted => self.entries.push(Entry::Notice(
+                        NoticeLevel::Warn,
+                        "interrupted · nothing was lost; tell HAL what to do instead".into(),
                     )),
-                    other => self.entries.push(Entry::Notice(
+                    EndReason::Error => self
+                        .entries
+                        .push(Entry::Notice(NoticeLevel::Error, error_copy(detail.as_deref()))),
+                    EndReason::BudgetExhausted => self.entries.push(Entry::Notice(
                         NoticeLevel::Error,
-                        format!("{}: {}", end_label(other), detail.unwrap_or_default()),
+                        format!(
+                            "budget reached: {}\nyour conversation is kept; once the budget is raised, send a message to continue",
+                            detail.unwrap_or_default()
+                        ),
+                    )),
+                    EndReason::Refusal => self.entries.push(Entry::Notice(
+                        NoticeLevel::Error,
+                        format!(
+                            "the model declined this request ({})\nrephrase it, or narrow what you're asking for",
+                            detail.unwrap_or_default()
+                        ),
+                    )),
+                    EndReason::MaxIterations => self.entries.push(Entry::Notice(
+                        NoticeLevel::Warn,
+                        "stopped at the step limit for one turn without finishing\ntell HAL how to continue, or narrow the task".into(),
+                    )),
+                    EndReason::NeedsInput => self.entries.push(Entry::Notice(
+                        NoticeLevel::Warn,
+                        format!("HAL needs input: {}", detail.unwrap_or_default()),
                     )),
                 }
                 if !self.queued.is_empty() {
@@ -498,7 +621,51 @@ impl App {
                     [Mode::Ask, Mode::AcceptEdits, Mode::Plan, Mode::Auto].map(|m| format!("  {}: {}", m.label(), mode_help(m))).join("\n")
                 ))),
             },
-            "/status" | "/cost" | "/context" => self.entries.push(Entry::Info(format!(
+            "/context" => {
+                let pct = if self.context_window > 0 {
+                    self.context_tokens as f64 / self.context_window as f64
+                } else {
+                    0.0
+                };
+                let filled = ((pct * 30.0).round() as usize).min(30);
+                self.entries.push(Entry::Info(format!(
+                    "context  [{}{}] {:.0}% used · {}K of {}K tokens\ncache    {:.0}% of the prompt came from cache last request\n{}",
+                    "█".repeat(filled),
+                    "░".repeat(30 - filled),
+                    pct * 100.0,
+                    self.context_tokens / 1000,
+                    self.context_window / 1000,
+                    self.cache_hit * 100.0,
+                    if pct > 0.7 {
+                        "it's getting full: /clear starts fresh (Claude compacts old turns automatically)"
+                    } else {
+                        "plenty of room"
+                    }
+                )));
+            }
+            "/budget" => self.entries.push(match &self.budget {
+                None => Entry::Info(format!(
+                    "no gateway budget: this session isn't using a HAL gateway\nsession spend ${:.4}",
+                    self.session_cost
+                )),
+                Some(b) => {
+                    let line = |who: &str, spent: f64, cap: Option<f64>| match cap {
+                        Some(c) if c > 0.0 => format!(
+                            "{who:<14} ${spent:.2} of ${c:.2} this month ({:.0}%)",
+                            spent / c * 100.0
+                        ),
+                        _ => format!("{who:<14} ${spent:.2} this month (no cap)"),
+                    };
+                    Entry::Info(format!(
+                        "{}\n{}\nthis session   ${:.4}",
+                        line("you", b.user_spent, b.user_cap),
+                        line(&format!("team {}", b.team), b.team_spent, b.team_cap),
+                        self.session_cost
+                    ))
+                }
+            }),
+            "/diff" => self.entries.push(Entry::Diff(git_diff(&self.workspace))),
+            "/status" | "/cost" => self.entries.push(Entry::Info(format!(
                 "model {} via {}\nmode {} · sandbox {}\ncontext {}K tokens · cache hit {:.0}% · session ${:.4}\nsession {}",
                 self.model,
                 self.backend,
@@ -515,6 +682,64 @@ impl App {
         }
         Action::None
     }
+}
+
+/// Plain error copy: what happened, then the next step on the last line.
+pub fn error_copy(detail: Option<&str>) -> String {
+    let d = detail.unwrap_or("the turn failed");
+    let (kind, rest) = d.split_once(": ").unwrap_or(("", d));
+    match kind {
+        "Network" => format!(
+            "couldn't reach the model: {rest}\ncheck the network or the gateway URL (/status), then send again"
+        ),
+        "Auth" => format!(
+            "the model provider rejected the credentials: {rest}\nrun `hal login` (or check ANTHROPIC_API_KEY), then send again"
+        ),
+        "RateLimited" | "Overloaded" => {
+            format!(
+                "the model is busy and HAL's retries ran out: {rest}\nwait a minute, then send again"
+            )
+        }
+        "TooLarge" => format!(
+            "the request was too large: {rest}\n/clear to start fresh, or ask about fewer files at once"
+        ),
+        _ => format!("{d}\nsend again to retry, or /status to check the setup"),
+    }
+}
+
+/// `git diff --stat` and the diff itself, for /diff (capped).
+fn git_diff(ws: &str) -> Vec<String> {
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(ws)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+    };
+    let Some(stat) = run(&["diff", "--stat", "HEAD"]) else {
+        return vec!["not a git repository (or no commits yet): nothing to diff".into()];
+    };
+    let untracked = run(&["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
+    if stat.trim().is_empty() && untracked.trim().is_empty() {
+        return vec!["no changes since the last commit".into()];
+    }
+    let mut out: Vec<String> = stat.lines().map(str::to_owned).collect();
+    for u in untracked.lines().take(20) {
+        out.push(format!(" {u} (new, untracked)"));
+    }
+    out.push(String::new());
+    let diff = run(&["diff", "HEAD", "--no-color"]).unwrap_or_default();
+    let lines: Vec<&str> = diff.lines().collect();
+    out.extend(lines.iter().take(300).map(|l| l.to_string()));
+    if lines.len() > 300 {
+        out.push(format!(
+            "… {} more lines (git diff HEAD)",
+            lines.len() - 300
+        ));
+    }
+    out
 }
 
 fn parse_mode(s: &str) -> Option<Mode> {
@@ -536,22 +761,14 @@ pub fn mode_help(m: Mode) -> &'static str {
     }
 }
 
-fn end_label(r: EndReason) -> &'static str {
-    match r {
-        EndReason::Refusal => "declined",
-        EndReason::MaxIterations => "stopped",
-        EndReason::BudgetExhausted => "budget reached",
-        EndReason::Error => "error",
-        EndReason::NeedsInput => "needs input",
-        _ => "ended",
-    }
-}
-
 pub const HELP: &str = "commands
   /help            this list
   /clear           start a fresh conversation (same session log)
   /mode [m]        ask | accept-edits | plan | auto
   /status          model, mode, context, cost
+  /context         how full the context window is
+  /diff            what changed since the last commit
+  /budget          gateway budget for you and your team
   /todos           current todo list
   /expand          toggle tool output and thinking (ctrl+o)
   /exit            quit (or ctrl+d, ctrl+c twice)

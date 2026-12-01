@@ -55,6 +55,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/messages", post(gateway::messages))
         .route("/v1/messages/count_tokens", post(gateway::count_tokens))
+        .route("/v1/hal/me", get(gateway::me))
         .route("/admin/whoami", get(admin::whoami))
         .route(
             "/admin/users",

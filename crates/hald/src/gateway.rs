@@ -186,6 +186,19 @@ pub async fn messages(State(state): State<AppState>, headers: HeaderMap, body: B
         .unwrap()
 }
 
+/// The caller's own budget: for the TUI's home screen and `/budget`.
+pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    use axum::response::IntoResponse;
+    let p = match principal(&state, &headers).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match db::my_budget(&state.db, &p).await {
+        Ok(b) => axum::Json(b).into_response(),
+        Err(e) => api_error(500, "api_error", format!("hald database: {e}")),
+    }
+}
+
 /// Token counting is free: authenticate and forward, no ledger row.
 pub async fn count_tokens(
     State(state): State<AppState>,

@@ -9,7 +9,7 @@ pub mod prompt;
 pub mod session;
 
 pub use agent::{Agent, AgentConfig};
-pub use events::{AgentEvent, ApprovalAnswer, Check, EndReason, NoticeLevel, TurnFacts};
+pub use events::{AgentEvent, ApprovalAnswer, Check, EndReason, FileStat, NoticeLevel, TurnFacts};
 pub use session::{Record, SessionLog};
 
 #[cfg(test)]

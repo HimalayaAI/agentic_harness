@@ -62,6 +62,9 @@ pub struct RunArgs {
     /// Stop when this session has spent this many USD.
     #[arg(long, global = true)]
     pub budget: Option<f64>,
+    /// Skip the boot animation.
+    #[arg(long, global = true)]
+    pub no_intro: bool,
     /// Test command HAL runs itself (sandboxed) before a turn that changed files may end.
     #[arg(long, global = true)]
     pub test_cmd: Option<String>,
@@ -105,6 +108,8 @@ enum Cmd {
         #[command(flatten)]
         run: RunArgs,
     },
+    /// Every yeti pose, animating (the mascot sheet).
+    Yeti,
     /// Log in to a HAL gateway (hald) with a token from your admin.
     ///
     ///   hal login https://hal.lab --invite ABCD-EFGH-JKLM   (from your admin)
@@ -194,6 +199,10 @@ async fn run(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Some(Cmd::Admin(cmd)) => gateway::admin(cmd).await,
+        Some(Cmd::Yeti) => {
+            hal_tui::showcase::yeti_sheet().await?;
+            Ok(0)
+        }
         Some(Cmd::Sessions { cwd }) => {
             let ws = workspace(&cwd)?;
             let dir = SessionLog::sessions_dir(&ws);
@@ -232,7 +241,14 @@ async fn run(cli: Cli) -> Result<i32> {
             match cli.print {
                 Some(prompt) => headless::run(agent, &prompt, &cli.run).await,
                 None => {
-                    hal_tui::run(agent).await?;
+                    use std::io::IsTerminal;
+                    let opts = hal_tui::TuiOpts {
+                        budget: gateway::budget_source(),
+                        intro: !cli.run.no_intro
+                            && std::io::stdout().is_terminal()
+                            && std::io::stdin().is_terminal(),
+                    };
+                    hal_tui::run(agent, opts).await?;
                     Ok(0)
                 }
             }

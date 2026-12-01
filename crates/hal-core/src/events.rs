@@ -102,6 +102,18 @@ pub struct TurnFacts {
     pub tool_errors: u32,
     /// Code changed, and nothing ran after the last change or the last check failed.
     pub unverified: bool,
+    /// Lines added/removed per changed file since the last commit (git
+    /// workspaces only). New files count all their lines as added.
+    #[serde(default)]
+    pub diffstat: Vec<FileStat>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FileStat {
+    pub path: String,
+    pub added: u64,
+    pub removed: u64,
+    pub new: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -166,6 +178,7 @@ mod tests {
             }),
             tool_errors: 1,
             unverified: true,
+            diffstat: vec![],
         };
         assert_eq!(
             f.summary().unwrap(),

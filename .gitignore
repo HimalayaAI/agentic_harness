@@ -3,3 +3,7 @@
 *.swp
 /evals/results/
 /deploy/.env
+/UI/*.zip
+/UI/hal-cli-ui/mockups/
+/UI/hal-cli-ui/out/
+__pycache__/

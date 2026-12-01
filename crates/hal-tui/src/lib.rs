@@ -2,8 +2,10 @@
 //! channels, so typing, scrolling and mode switches never wait on the model.
 
 mod app;
+pub mod draw;
 mod input;
 mod palette;
+pub mod showcase;
 mod ui;
 mod wrap;
 pub mod yeti;
@@ -32,9 +34,26 @@ enum Cmd {
     Clear,
 }
 
-pub async fn run(agent: Agent) -> Result<()> {
+pub use app::Budget;
+
+/// Fetches the gateway budget; called at startup and after every turn.
+pub type BudgetSource = Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Budget>> + Send>>
+        + Send
+        + Sync,
+>;
+
+#[derive(Default, Clone)]
+pub struct TuiOpts {
+    pub budget: Option<BudgetSource>,
+    /// Play the boot intro first (interactive terminals, not --no-intro).
+    pub intro: bool,
+}
+
+pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     let mode = agent.mode.clone();
     let model = agent.cfg.model.clone();
+    let boot_model = model.clone();
     let backend = agent.provider.label();
     let sandbox = agent.ctx.sandbox.active();
     let workspace = agent.ctx.workspace.display().to_string();
@@ -66,6 +85,21 @@ pub async fn run(agent: Agent) -> Result<()> {
         ));
     }
 
+    let (budget_tx, mut budget_rx) = mpsc::unbounded_channel::<Budget>();
+    let refresh_budget = {
+        let src = opts.budget.clone();
+        move || {
+            if let Some(src) = src.clone() {
+                let tx = budget_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(b) = src().await {
+                        let _ = tx.send(b);
+                    }
+                });
+            }
+        }
+    };
+    refresh_budget();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<Cmd>();
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
     let cancel: Arc<Mutex<CancellationToken>> = Arc::new(Mutex::new(CancellationToken::new()));
@@ -111,16 +145,27 @@ pub async fn run(agent: Agent) -> Result<()> {
     term.clear()?;
 
     let mut events = EventStream::new();
+    if opts.intro {
+        showcase::play_boot(&mut term, &mut events, &boot_model).await?;
+        term.clear()?;
+    }
     let mut tick = tokio::time::interval(Duration::from_millis(100)); // ≤10 fps
     let result: Result<()> = async {
         loop {
             term.draw(|f| ui::draw(f, &app))?;
             tokio::select! {
+                Some(b) = budget_rx.recv() => app.set_budget(b),
                 Some(ev) = ev_rx.recv() => {
+                    let ended = matches!(ev, AgentEvent::TurnEnded { .. });
                     let mut next = app.on_agent_event(ev);
                     // Drain bursts of stream deltas before redrawing.
+                    let mut ended = ended;
                     while let Ok(ev) = ev_rx.try_recv() {
+                        ended |= matches!(ev, AgentEvent::TurnEnded { .. });
                         if let Some(n) = app.on_agent_event(ev) { next = Some(n); }
+                    }
+                    if ended {
+                        refresh_budget();
                     }
                     if let Some(text) = next {
                         app.begin_turn(&text);

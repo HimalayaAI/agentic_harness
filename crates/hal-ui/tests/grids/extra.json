@@ -1,0 +1,154 @@
+{
+ "wordmark": [
+  "       ▄▖                                            ",
+  " ▄▖ ▗▄ █▌               ▐█                   ▗▄▖  ▄▖ ",
+  " █▌ ▐█ ▄▖▗▄▗▄ ▗▄   ▗▄▖▄▖▐█  ▄▄▗▄▗▄  ▄▄ ▄▄▗▄  ▐██  █▌ ",
+  " █▙▄▟█ █▌▐██████▙ ▗████▌▐█ ▟████ █▌ █▌▟████  █▛█▖ █▌ ",
+  " █████ █▌▐█ ▐█ ▐█ ▐█  █▌▐█ █▌ ▐█ ▜▙▐█ █▌ ▐█ ▗█▘█▌ █▌ ",
+  " █▌ ▐█ █▌▐█ ▐█ ▐█ ▐█  █▌▐█ █▌ ▐█ ▝█▟▛ █▌ ▐█ ▟█▄██ █▌ ",
+  " █▌ ▐█ █▌▐█ ▐█ ▐█ ▝████▌▐█ ▜████  ██▘ ▜████ █▛▀▀█▖█▌ ",
+  " ▀▘ ▝▀ ▀▘▝▀ ▝▀ ▝▀  ▝▀▘▀▘▝▀  ▀▀▝▀  ▐█   ▀▀▝▀▝▀▘  ▀▘▀▘ ",
+  "                                  █▌                 ",
+  "                                 ▐█                  ",
+  "                                                     "
+ ],
+ "poses": {
+  "idle": {
+   "verb": "Ready",
+   "fn": "idle",
+   "blurb": "breathes and blinks as you type",
+   "n": 3
+  },
+  "think": {
+   "verb": "Thinking",
+   "fn": "think",
+   "blurb": "eyes up, thought cloud fills",
+   "n": 3
+  },
+  "read": {
+   "verb": "Reading scrolls",
+   "fn": "read",
+   "blurb": "scans the scroll line by line",
+   "n": 3
+  },
+  "scout": {
+   "verb": "Scouting",
+   "fn": "grep · glob",
+   "blurb": "binoculars sweep; sparks = hits",
+   "n": 3
+  },
+  "web": {
+   "verb": "Spinning the prayer wheel",
+   "fn": "web.search · fetch",
+   "blurb": "wheel turns as pages arrive",
+   "n": 2
+  },
+  "carve": {
+   "verb": "Carving",
+   "fn": "write · edit",
+   "blurb": "chisels lines into a mani stone",
+   "n": 3
+  },
+  "chiya": {
+   "verb": "Brewing chiya",
+   "fn": "bash · run",
+   "blurb": "steam curls while it runs",
+   "n": 2
+  },
+  "flags": {
+   "verb": "Hanging prayer flags",
+   "fn": "plan · todo",
+   "blurb": "a flag lights up per done task",
+   "n": 2
+  },
+  "pack": {
+   "verb": "Packing the rucksack",
+   "fn": "compact",
+   "blurb": "folds old context into the pack",
+   "n": 2
+  },
+  "ask": {
+   "verb": "Asking first",
+   "fn": "permission",
+   "blurb": "holds up a sign, waits for yes",
+   "n": 3
+  },
+  "whiteout": {
+   "verb": "Whiteout",
+   "fn": "error · retry",
+   "blurb": "snowed in; regroups and retries",
+   "n": 3
+  },
+  "summit": {
+   "verb": "Summit reached",
+   "fn": "done",
+   "blurb": "plants the flag on the peak",
+   "n": 2
+  },
+  "commons": {
+   "verb": "Checking the village notebook",
+   "fn": "commons",
+   "blurb": "looks up what teammates found",
+   "n": 3
+  },
+  "keys": {
+   "verb": "Handing out keys",
+   "fn": "iam",
+   "blurb": "issues and revokes member keys",
+   "n": 2
+  },
+  "rope": {
+   "verb": "Roping in Claude Code",
+   "fn": "claude bridge",
+   "blurb": "passes the task along the rope",
+   "n": 3
+  },
+  "lantern": {
+   "verb": "Consulting the advisor",
+   "fn": "advisor",
+   "blurb": "lifts a lantern to a wiser model",
+   "n": 2
+  },
+  "caravan": {
+   "verb": "Leading the yak caravan",
+   "fn": "batch · schedule",
+   "blurb": "many requests, half the price",
+   "n": 2
+  },
+  "hearth": {
+   "verb": "Running on the home hearth",
+   "fn": "local model",
+   "blurb": "your own GPU, no tokens billed",
+   "n": 2
+  },
+  "denied": {
+   "verb": "Needs admin approval",
+   "fn": "role limit",
+   "blurb": "this role cannot do that yet",
+   "n": 1
+  }
+ },
+ "order": [
+  "idle",
+  "think",
+  "read",
+  "scout",
+  "web",
+  "carve",
+  "chiya",
+  "flags",
+  "pack",
+  "ask",
+  "whiteout",
+  "summit"
+ ],
+ "order2": [
+  "commons",
+  "keys",
+  "rope",
+  "lantern",
+  "caravan",
+  "hearth",
+  "denied"
+ ]
+}
