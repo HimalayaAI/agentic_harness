@@ -90,6 +90,23 @@ async fn main() -> Result<()> {
         .await
         .context("connecting to postgres")?;
     MIGRATOR.run(&pool).await.context("migrations")?;
+    // The sealed teams' own database (findings/06 §5.6), ideally on its own
+    // cluster with its own credentials.
+    let sealed = match std::env::var("HALD_SEALED_DATABASE_URL") {
+        Ok(u) => {
+            let p = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(8)
+                .connect(&u)
+                .await
+                .context("connecting to the sealed database")?;
+            MIGRATOR
+                .run(&p)
+                .await
+                .context("sealed database migrations")?;
+            Some(p)
+        }
+        Err(_) => None,
+    };
     match cli.cmd {
         Cmd::Migrate => println!("migrations applied"),
         Cmd::Bootstrap { email, team } => {
@@ -150,13 +167,27 @@ async fn main() -> Result<()> {
                     }
                 }
             });
-            let state = AppState::new(
+            // Sealed teams dream inside their own database, rule-based only:
+            // their transcripts don't go to an external model by default.
+            if let Some(sp) = sealed.clone() {
+                tokio::spawn(async move {
+                    let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
+                    loop {
+                        tick.tick().await;
+                        if let Err(e) = hald::improve::dream_due_in(&sp, None, true).await {
+                            tracing::warn!("sealed dream: {e}");
+                        }
+                    }
+                });
+            }
+            let mut state = AppState::new(
                 pool,
                 Config {
                     upstream,
                     upstream_key,
                 },
             );
+            state.sealed = sealed;
             let listener = tokio::net::TcpListener::bind(&listen).await?;
             tracing::info!("hald listening on {listen}");
             axum::serve(listener, router(state)).await?;

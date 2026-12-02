@@ -194,11 +194,22 @@ pub async fn dream(db: &PgPool, team: Uuid) -> sqlx::Result<usize> {
 /// background when a dreamer is configured. Sealed teams dream only inside
 /// their own database (findings/06 §5.6), never here.
 pub async fn dream_due(db: &PgPool, dreamer: Option<&Dreamer>) -> sqlx::Result<usize> {
+    dream_due_in(db, dreamer, false).await
+}
+
+/// `sealed = true` runs inside the sealed database, for its sealed teams
+/// only: sealed transcripts never meet a non-sealed dream.
+pub async fn dream_due_in(
+    db: &PgPool,
+    dreamer: Option<&Dreamer>,
+    sealed: bool,
+) -> sqlx::Result<usize> {
     let teams: Vec<Uuid> = sqlx::query_scalar(
         "SELECT t.id FROM teams t
-          WHERE NOT t.sealed AND NOT EXISTS (SELECT 1 FROM dream_runs d
+          WHERE t.sealed = $1 AND NOT EXISTS (SELECT 1 FROM dream_runs d
                             WHERE d.team_id = t.id AND d.at > now() - interval '20 hours')",
     )
+    .bind(sealed)
     .fetch_all(db)
     .await?;
     let mut n = 0;

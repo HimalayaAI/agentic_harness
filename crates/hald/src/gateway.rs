@@ -477,7 +477,12 @@ pub async fn sync_session(
             "bad session id, offset or batch size",
         );
     }
-    match db::sync_session(&state.db, &p, &client_id, &b.workspace, &b.model, b.from, &b.records).await {
+    // Sealed teams' transcripts go to the sealed database only.
+    let pool = match crate::commons::pool_for(&state, &p).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    match db::sync_session(pool, &p, &client_id, &b.workspace, &b.model, b.from, &b.records).await {
         Ok(db::SyncResult::Stored(n)) => axum::Json(serde_json::json!({"stored": n})).into_response(),
         Ok(db::SyncResult::Gap(n)) => (
             axum::http::StatusCode::CONFLICT,
@@ -495,7 +500,11 @@ pub async fn list_sessions(State(state): State<AppState>, headers: HeaderMap) ->
         Ok(p) => p,
         Err(r) => return r,
     };
-    match db::visible_sessions(&state.db, &p, 100).await {
+    let pool = match crate::commons::pool_for(&state, &p).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    match db::visible_sessions(pool, &p, 100).await {
         Ok(rows) => axum::Json(rows).into_response(),
         Err(e) => api_error(500, "api_error", format!("hald database: {e}")),
     }

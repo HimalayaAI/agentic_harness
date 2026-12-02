@@ -206,6 +206,55 @@ fn db_err(e: sqlx::Error) -> Response {
     api_error(500, "api_error", format!("hald database: {e}"))
 }
 
+/// Where this caller's Commons lives: the sealed database for sealed teams
+/// (with their identity mirrored there), the shared one otherwise. A sealed
+/// team without a sealed database gets nothing: fail closed.
+pub async fn pool_for<'a>(state: &'a AppState, p: &Principal) -> Result<&'a PgPool, Response> {
+    if !p.team_sealed {
+        return Ok(&state.db);
+    }
+    let Some(sealed) = &state.sealed else {
+        return Err(api_error(
+            503,
+            "api_error",
+            "this team is sealed and hald has no sealed database (HALD_SEALED_DATABASE_URL); its data can't go to the shared one",
+        ));
+    };
+    mirror_identity(sealed, p).await.map_err(db_err)?;
+    Ok(sealed)
+}
+
+/// Copy the caller's user, team and membership into the sealed database
+/// (identity flows in; nothing flows back out).
+pub async fn mirror_identity(sealed: &PgPool, p: &Principal) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO users (id, email, name, role, expires_at, claude_access)
+         VALUES ($1, $2, '', $3, $4, $5) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(p.user_id)
+    .bind(&p.email)
+    .bind(&p.role)
+    .bind(p.account_expires_at)
+    .bind(p.claude_access)
+    .execute(sealed)
+    .await?;
+    sqlx::query(
+        "INSERT INTO teams (id, name, sealed) VALUES ($1, $2, true) ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(p.team_id)
+    .bind(&p.team)
+    .execute(sealed)
+    .await?;
+    sqlx::query(
+        "INSERT INTO memberships (user_id, team_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING",
+    )
+    .bind(p.user_id)
+    .bind(p.team_id)
+    .execute(sealed)
+    .await?;
+    Ok(())
+}
+
 async fn caller(state: &AppState, h: &HeaderMap) -> Result<Principal, Response> {
     let p = crate::gateway::principal(state, h).await?;
     if !state.authz.allows(&p, crate::authz::Action::CommonsRead) {
@@ -344,6 +393,10 @@ pub async fn save(State(state): State<AppState>, h: HeaderMap, Json(r): Json<Sav
         Ok(p) => p,
         Err(e) => return e,
     };
+    let db = match pool_for(&state, &p).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
     if !state.authz.allows(&p, crate::authz::Action::CommonsWrite) {
         return api_error(
             403,
@@ -373,7 +426,7 @@ pub async fn save(State(state): State<AppState>, h: HeaderMap, Json(r): Json<Sav
     let (expires, review) = rules::expiry(&fresh, now);
     let quarantined = !scan.suspicious.is_empty();
 
-    let mut tx = match as_user(&state.db, &p).await {
+    let mut tx = match as_user(db, &p).await {
         Ok(t) => t,
         Err(e) => return db_err(e),
     };
@@ -512,7 +565,8 @@ pub async fn save(State(state): State<AppState>, h: HeaderMap, Json(r): Json<Sav
     // Embeddings are best effort: a finding without them is still found by
     // its exact context, full-text and trigram matches.
     let mut embedded = false;
-    if let Some(em) = &state.embedder
+    // Sealed findings are never sent to the (shared, external) embedder.
+    if let Some(em) = state.embedder.as_ref().filter(|_| !p.team_sealed)
         && let Ok(v) = em
             .embed(&[&format!("{}\n{}", r.title, r.question), &summary])
             .await
@@ -548,6 +602,8 @@ pub async fn save(State(state): State<AppState>, h: HeaderMap, Json(r): Json<Sav
     // Similar findings in scope, so the user can merge or supersede (§5.5).
     let similar = match search_inner(
         &state,
+        db,
+        !p.team_sealed,
         &p,
         &r.question,
         None,
@@ -624,7 +680,11 @@ pub async fn get(State(state): State<AppState>, h: HeaderMap, Path(id): Path<Uui
         Ok(p) => p,
         Err(e) => return e,
     };
-    let mut tx = match as_user(&state.db, &p).await {
+    let db = match pool_for(&state, &p).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let mut tx = match as_user(db, &p).await {
         Ok(t) => t,
         Err(e) => return db_err(e),
     };
@@ -692,6 +752,10 @@ pub struct SearchOut {
 #[allow(clippy::too_many_arguments)]
 pub async fn search_inner(
     state: &AppState,
+    db: &PgPool,
+    // false for sealed searches: no embedder, reranker or judge (they're
+    // outside the sealed boundary).
+    external: bool,
     p: &Principal,
     query: &str,
     context_key: Option<&Value>,
@@ -701,7 +765,10 @@ pub async fn search_inner(
     session_id: Option<&str>,
 ) -> sqlx::Result<SearchOut> {
     let q = query.trim();
-    let mut tx = as_user(&state.db, p).await?;
+    let mut tx = as_user(db, p).await?;
+    let embedder = state.embedder.as_ref().filter(|_| external);
+    let reranker = state.reranker.as_ref().filter(|_| external);
+    let judge_ = state.judge.as_ref().filter(|_| external);
     let live = "f.status IN ('active','stale') AND f.invalidated_at IS NULL";
     // 1. Exact tier.
     let mut exact: Vec<Uuid> = vec![];
@@ -733,7 +800,7 @@ pub async fn search_inner(
     .fetch_all(&mut *tx)
     .await?;
     let mut vecs: Vec<Uuid> = vec![];
-    if let Some(em) = &state.embedder
+    if let Some(em) = embedder
         && let Ok(v) = em.embed(&[q]).await
     {
         vecs = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -762,7 +829,7 @@ pub async fn search_inner(
     let mut ranked: Vec<(Uuid, f64)> = score.into_iter().collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     // The reranker sees the top 20; exact matches stay first either way.
-    ranked.truncate(if state.reranker.is_some() {
+    ranked.truncate(if reranker.is_some() {
         20
     } else {
         limit.clamp(1, 20)
@@ -791,7 +858,7 @@ pub async fn search_inner(
         rows.iter().map(|r| (r.get::<Uuid, _>("id"), r)).collect();
     // 5. Rerank (findings/06 §5.3 step 5).
     let mut reranked = false;
-    if let Some(rr) = &state.reranker {
+    if let Some(rr) = reranker {
         let present: Vec<(Uuid, f64)> = ranked
             .iter()
             .filter(|r| by_id.contains_key(&r.0))
@@ -866,7 +933,7 @@ pub async fn search_inner(
         if d == Decision::Verify
             && i < 3
             && why.is_some_and(|w| w.starts_with("near match"))
-            && let (Some(j), Some(ctx)) = (&state.judge, context_key)
+            && let (Some(j), Some(ctx)) = (judge_, context_key)
             && judge::context_covers(&r.get::<Value, _>("context_key"), ctx)
         {
             let f = json!({"question": r.get::<String, _>("question"),
@@ -930,7 +997,7 @@ pub async fn search_inner(
     if !reuse_ids.is_empty() {
         let _ = sqlx::query("UPDATE findings SET hits = hits + 1 WHERE id = ANY ($1)")
             .bind(&reuse_ids)
-            .execute(&state.db)
+            .execute(db)
             .await;
     }
     Ok(SearchOut {
@@ -954,8 +1021,14 @@ pub async fn search(
     if r.context_key.as_ref().is_some_and(|c| !c.is_object()) {
         return bad("context_key must be a JSON object");
     }
-    match search_inner(
+    let db = match pool_for(&state, &p).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let mut out = match search_inner(
         &state,
+        db,
+        !p.team_sealed,
         &p,
         &r.query,
         r.context_key.as_ref(),
@@ -966,9 +1039,52 @@ pub async fn search(
     )
     .await
     {
-        Ok(s) => Json(json!({"decision": s.decision, "candidates": s.candidates})).into_response(),
-        Err(e) => db_err(e),
+        Ok(s) => s,
+        Err(e) => return db_err(e),
+    };
+    // A sealed session may *read* the shared Commons (findings/06 §5.6
+    // default), but only as VERIFY: nothing shared is reused inside, and the
+    // shared side is told nothing (no event, no hit count, no external call).
+    if p.team_sealed
+        && let Ok(shared) = search_shared_readonly(&state, &p, &r.query, r.limit.unwrap_or(5)).await
+    {
+        for mut c in shared {
+            c["decision"] = json!("verify");
+            c["reason"] = json!("from the shared Commons: sealed sessions verify, never reuse");
+            c["origin"] = json!("shared");
+            if out.decision == Decision::Miss {
+                out.decision = Decision::Verify;
+            }
+            out.candidates.push(c);
+        }
     }
+    Json(json!({"decision": out.decision, "candidates": out.candidates})).into_response()
+}
+
+/// Full-text and trigram matches from the shared Commons for a sealed
+/// caller, read under RLS as that user, without audit events or counters
+/// (so nothing about the sealed query lands in the shared database).
+async fn search_shared_readonly(
+    state: &AppState,
+    p: &Principal,
+    query: &str,
+    limit: usize,
+) -> sqlx::Result<Vec<Value>> {
+    let mut tx = as_user(&state.db, p).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {FINDING_COLS} FROM findings f JOIN teams t ON t.id = f.team_id,
+                (SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('nepali', $1)
+                        || websearch_to_tsquery('simple', $1) AS q) s
+          WHERE f.status IN ('active','stale') AND f.invalidated_at IS NULL
+            AND (f.tsv @@ s.q OR similarity(f.question, $1) > 0.15)
+          ORDER BY ts_rank_cd(f.tsv, s.q) DESC, similarity(f.question, $1) DESC, f.id LIMIT $2"
+    )))
+    .bind(query.trim())
+    .bind(limit.clamp(1, 20) as i64)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.rollback().await?;
+    Ok(rows.iter().map(|r| finding_json(r, false)).collect())
 }
 
 // ------------------------------------------------- confirm, feedback, verify
@@ -996,10 +1112,14 @@ pub async fn confirm(
         Ok(p) => p,
         Err(e) => return e,
     };
+    let db = match pool_for(&state, &p).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
     if !["team", "private"].contains(&r.visibility.as_str()) {
         return bad("visibility must be team or private (sharing wider needs a curator)");
     }
-    let mut tx = match as_user(&state.db, &p).await {
+    let mut tx = match as_user(db, &p).await {
         Ok(t) => t,
         Err(e) => return db_err(e),
     };
@@ -1057,11 +1177,15 @@ pub async fn feedback(
         Ok(p) => p,
         Err(e) => return e,
     };
+    let db = match pool_for(&state, &p).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
     if !["correct", "wrong", "stale", "unsafe"].contains(&r.verdict.as_str()) || r.note.len() > 2000
     {
         return bad("verdict must be correct, wrong, stale or unsafe");
     }
-    let mut tx = match as_user(&state.db, &p).await {
+    let mut tx = match as_user(db, &p).await {
         Ok(t) => t,
         Err(e) => return db_err(e),
     };
@@ -1105,7 +1229,7 @@ pub async fn feedback(
     // The caller may see the finding (proved above); the owner team's state
     // changes are made by hald.
     let effect = async {
-        let mut t = state.db.begin().await?;
+        let mut t = db.begin().await?;
         let status = match r.verdict.as_str() {
             "wrong" | "unsafe" => {
                 sqlx::query("UPDATE findings SET status = 'quarantined', neg_feedback = neg_feedback + 1 WHERE id = $1 AND status IN ('active','stale')")
@@ -1151,7 +1275,11 @@ pub async fn verify(State(state): State<AppState>, h: HeaderMap, Path(id): Path<
         Ok(p) => p,
         Err(e) => return e,
     };
-    let mut tx = match as_user(&state.db, &p).await {
+    let db = match pool_for(&state, &p).await {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let mut tx = match as_user(db, &p).await {
         Ok(t) => t,
         Err(e) => return db_err(e),
     };
@@ -1194,7 +1322,7 @@ pub async fn verify(State(state): State<AppState>, h: HeaderMap, Path(id): Path<
     let _ = tx.commit().await;
     // Authorized by the RLS read and the checks above; hald writes it.
     let write = async {
-        let mut t = state.db.begin().await?;
+        let mut t = db.begin().await?;
         sqlx::query(
             "UPDATE findings SET trust = 3, last_verified_at = now(), verified_by = $2, verify_method = 'human',
                     status = 'active', neg_feedback = 0 WHERE id = $1",

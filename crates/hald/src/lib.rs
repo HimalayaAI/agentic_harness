@@ -48,6 +48,9 @@ pub struct AppState {
     pub judge: Option<commons::judge::Judge>,
     /// The model-written nightly dream (via the upstream key), if any.
     pub dreamer: Option<improve::Dreamer>,
+    /// The sealed teams' database (HALD_SEALED_DATABASE_URL): their Commons
+    /// and sessions live only there (findings/06 §5.6).
+    pub sealed: Option<PgPool>,
 }
 
 impl AppState {
@@ -69,6 +72,7 @@ impl AppState {
             reranker: commons::judge::Reranker::from_env(),
             judge,
             dreamer,
+            sealed: None,
         }
     }
 }

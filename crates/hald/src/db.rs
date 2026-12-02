@@ -22,6 +22,9 @@ pub struct Principal {
     pub claude_access: bool,
     /// When the account ends (always set for guests).
     pub account_expires_at: Option<DateTime<Utc>>,
+    /// The token's team is sealed (the Safety team): its data lives in the
+    /// sealed database only (findings/06 §5.6).
+    pub team_sealed: bool,
 }
 
 /// Guest tokens last this long, with no refresh (findings/00 §9).
@@ -41,7 +44,7 @@ pub async fn authenticate(db: &PgPool, secret: &str) -> sqlx::Result<Option<Prin
     }
     let row = sqlx::query(
         "SELECT t.id AS token_id, u.id AS user_id, u.email, u.role, tm.id AS team_id, tm.name AS team,
-                u.claude_access, u.expires_at AS account_expires_at
+                u.claude_access, u.expires_at AS account_expires_at, tm.sealed AS team_sealed
            FROM tokens t
            JOIN users u ON u.id = t.user_id
            JOIN teams tm ON tm.id = t.team_id
@@ -65,6 +68,7 @@ pub async fn authenticate(db: &PgPool, secret: &str) -> sqlx::Result<Option<Prin
         token_id: r.get("token_id"),
         claude_access: r.get("claude_access"),
         account_expires_at: r.get("account_expires_at"),
+        team_sealed: r.get("team_sealed"),
     };
     // Best effort; never fail a request over bookkeeping.
     let _ = sqlx::query("UPDATE tokens SET last_used_at = now() WHERE id = $1")

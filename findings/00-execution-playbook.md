@@ -851,3 +851,16 @@ The tools confirm file dependencies against the working copy (`git hash-object`)
 
 **Still deferred:** rubric-based t2 verification, skill authoring from candidates, retrieval-tuning reports.
 
+## 27. v1: the sealed Safety database (2026-12-02)
+
+Following findings/06 §5.6:
+- **Routing.** With `HALD_SEALED_DATABASE_URL` set, `hald` opens and migrates a second database for sealed teams, ideally on its own cluster with its own credentials. The token's team decides the connection: for a sealed team, every Commons operation and every session upload goes there. The caller's user, team and membership are mirrored in; nothing flows back out.
+- **Fail closed.** A sealed team without a sealed database gets 503 for Commons and session sync, so its data never falls back to the shared database.
+- **Reading shared knowledge.** A sealed session may read the shared Commons (the §5.6 default): full text and trigram only, under RLS, and always **VERIFY**, tagged `origin: shared`. Nothing about the sealed query is recorded in the shared database: no audit event, no hit count.
+- **No external services.** Sealed searches and saves don't use the embedder, reranker or judge, which are outside the boundary; that needs the sealed team's own self-hosted endpoints.
+- **No path out.** The sealed-team triggers block org visibility and grants in the sealed database too.
+- **Dreams.** Sealed teams dream inside the sealed database, rule-based only, and never in the shared one.
+- **Test:** two real databases. The sealed team fails closed without one. With one, its findings and transcripts exist only in the sealed database. The shared t3 finding comes back as VERIFY, and the shared audit log is unchanged. The nlp team can't see the sealed finding. Each side's dreams cover only its own teams.
+
+**Still to do before onboarding Safety:** the red-team of the seal (§9) across embeddings, logs, caches and admin views; the sealed team's own embedding endpoint; and deciding whether it may read the shared Commons at all, which is a policy choice.
+

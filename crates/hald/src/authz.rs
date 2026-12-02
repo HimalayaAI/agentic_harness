@@ -123,6 +123,7 @@ mod tests {
             token_id: Uuid::new_v4(),
             claude_access: claude,
             account_expires_at: None,
+            team_sealed: false,
         }
     }
 
