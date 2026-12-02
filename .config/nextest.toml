@@ -1,0 +1,6 @@
+# CI test runner settings. A test that hangs is reported by name and killed
+# instead of stalling the job until its timeout.
+[profile.ci]
+slow-timeout = { period = "30s", terminate-after = 4 }
+fail-fast = false
+failure-output = "immediate-final"

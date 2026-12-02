@@ -32,7 +32,8 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 20
     env:
       CARGO_TERM_COLOR: always
-      HALD_TEST_DATABASE_URL: postgres://hald:hald@localhost:5432/hald
+      # 127.0.0.1, not localhost: the service port is published on IPv4.
+      HALD_TEST_DATABASE_URL: postgres://hald:hald@127.0.0.1:5432/hald
     steps:
       - uses: actions/checkout@v4
       - name: Sandbox and fixtures (bubblewrap, python3)
@@ -45,6 +46,12 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - name: Check the sandbox works here
+        run: bwrap --ro-bind / / --unshare-all --die-with-parent true && echo "bubblewrap OK"
+      # nextest names and kills a test that hangs (see .config/nextest.toml).
+      - run: cargo nextest run --workspace --profile ci

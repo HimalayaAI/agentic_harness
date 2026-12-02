@@ -124,12 +124,12 @@ enum Cmd {
         #[arg(default_value = "all")]
         id: String,
     },
-    /// Log in to a HAL gateway (hald) with a token from your admin.
+    /// Log in to a HAL gateway (hald): approve a code in its console, or use
+    /// an invite or a token.
     ///
+    ///   hal login https://hal.lab                          (shows a code to approve)
     ///   hal login https://hal.lab --invite ABCD-EFGH-JKLM   (from your admin)
     ///   hal login https://hal.lab hal_vt_…                 (a token you were given)
-    /// Sign in to a HAL gateway. With no token or invite, shows a code to
-    /// approve in the gateway's console (device login, RFC 8628).
     Login {
         gateway_url: String,
         /// A token issued to you (`hal_vt_…`).
