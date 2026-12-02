@@ -30,5 +30,21 @@ code { font: 12px ui-monospace, Menlo, monospace; }
   <button type="submit">Sign in</button>
   <p style="margin:14px 0 0;font-size:12px">The first admin token comes from <code>hald bootstrap</code>.</p>
 </form>
+<form class="box" id="pk" style="margin-top:12px">
+  <h1 style="font-size:15px">Or use a passkey</h1>
+  <label for="pkemail">Email</label>
+  <input id="pkemail" type="email" autocomplete="username webauthn" required>
+  <button type="submit">Sign in with a passkey</button>
+  <div id="pkerr" class="err" role="alert" hidden></div>
+</form>
+<script src="/console/static/passkeys.js"></script>
+<script>
+document.getElementById("pk").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const e = document.getElementById("pkerr");
+  try { await halPasskeyLogin(document.getElementById("pkemail").value); }
+  catch (x) { e.hidden = false; e.textContent = x.message; }
+});
+</script>
 </body>
 </html>

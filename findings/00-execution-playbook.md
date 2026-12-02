@@ -864,3 +864,16 @@ Following findings/06 §5.6:
 
 **Still to do before onboarding Safety:** the red-team of the seal (§9) across embeddings, logs, caches and admin views; the sealed team's own embedding endpoint; and deciding whether it may read the shared Commons at all, which is a policy choice.
 
+## 28. v1: passkeys for the console (2026-12-02)
+
+`webauthn-rs` 0.6 is configured by `HALD_PUBLIC_URL`: its host is the relying-party id, and without it passkeys are off and the endpoints return 503.
+- **Register:** on the console's **Passkeys** page, signed in by token or device approval. The page's CSRF token is required.
+- **Sign in:** email, then the passkey, on the login page. It produces the same HttpOnly, SameSite=Strict console session as a token: admins go to the console, members to the device page.
+- **Challenges** are single-use (deleted when taken), expire after 5 minutes, and are bound to the user they were issued for.
+- **Storage:** credentials as webauthn-rs serializes them, keyed by the credential id's raw bytes in hex (unique). The signature counter is updated on every sign-in, for clone detection.
+- **Test:** `webauthn-authenticator-rs`'s software passkey drives both ceremonies through the real endpoints. Covered: register, sign in to a 200 console page, `last_used_at` set; refused: a replayed challenge, a wrong origin, an unknown account, and a missing CSRF token.
+
+This covers the browser side of §9's "passkeys". Rauthy as a full identity provider stays deferred, because device login and passkeys cover the lab's needs without another service.
+
+**Not done: gVisor for job runs.** Auto mode's safety check wouldn't let me download and run `runsc` on this machine, so I couldn't test it here. It belongs on the runner VM, together with the runner setup (`docs/operations.md` §3).
+

@@ -31,8 +31,10 @@ opentelemetry = "0.33"
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
 tracing-opentelemetry = "0.34"
+webauthn-rs = { version = "0.6.2", features = ["danger-allow-state-serialisation"] }
 uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
 
 [dev-dependencies]
+webauthn-authenticator-rs = { version = "0.6.2", features = ["softpasskey"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["form"] }
 tokio = { version = "1.54.1", features = ["full"] }

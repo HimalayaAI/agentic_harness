@@ -16,6 +16,7 @@ pub mod db;
 pub mod gateway;
 pub mod improve;
 pub mod jobs;
+pub mod passkeys;
 pub mod tokens;
 
 use axum::Router;
@@ -51,6 +52,8 @@ pub struct AppState {
     /// The sealed teams' database (HALD_SEALED_DATABASE_URL): their Commons
     /// and sessions live only there (findings/06 §5.6).
     pub sealed: Option<PgPool>,
+    /// Passkeys for the console (HALD_PUBLIC_URL), if configured.
+    pub webauthn: Option<Arc<webauthn_rs::Webauthn>>,
 }
 
 impl AppState {
@@ -73,6 +76,7 @@ impl AppState {
             judge,
             dreamer,
             sealed: None,
+            webauthn: passkeys::from_env(),
         }
     }
 }

@@ -43,6 +43,24 @@ pub fn routes() -> Router<AppState> {
         .route("/console/review/dream", post(review_dream))
         .route("/console/review/{id}/{verdict}", post(review_decide))
         .route("/console/device", get(device_page))
+        .route("/console/passkeys", get(passkeys_page))
+        .route(
+            "/console/passkeys/register/start",
+            post(crate::passkeys::register_start),
+        )
+        .route(
+            "/console/passkeys/register/finish",
+            post(crate::passkeys::register_finish),
+        )
+        .route(
+            "/console/passkey/login/start",
+            post(crate::passkeys::login_start),
+        )
+        .route(
+            "/console/passkey/login/finish",
+            post(crate::passkeys::login_finish),
+        )
+        .route("/console/static/passkeys.js", get(passkeys_js))
         .route("/console/device/approve", post(device_approve))
         .route("/console/device/deny", post(device_deny))
 }
@@ -104,6 +122,26 @@ fn secure(h: &HeaderMap) -> bool {
 enum Gate {
     Ok(ConsoleUser),
     Out(Response),
+}
+
+/// The console's session cookie: HttpOnly, SameSite=Strict, /console only.
+pub fn session_cookie(secret: &str, h: &HeaderMap) -> String {
+    format!(
+        "{COOKIE}={secret}; Path=/console; HttpOnly; SameSite=Strict; Max-Age=43200{}",
+        if secure(h) { "; Secure" } else { "" }
+    )
+}
+
+/// Any signed-in person, for handlers outside this module.
+pub async fn signed_in_any(
+    s: &AppState,
+    h: &HeaderMap,
+    mutating: bool,
+) -> Result<ConsoleUser, Response> {
+    match any_session(s, h, mutating).await {
+        Gate::Ok(u) => Ok(u),
+        Gate::Out(r) => Err(r),
+    }
 }
 
 /// The signed-in admin, or the response to send instead.
@@ -419,10 +457,7 @@ async fn login(State(s): State<AppState>, h: HeaderMap, Form(f): Form<LoginForm>
         Ok(v) => v,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    let cookie = format!(
-        "{COOKIE}={secret}; Path=/console; HttpOnly; SameSite=Strict; Max-Age=43200{}",
-        if secure(&h) { "; Secure" } else { "" }
-    );
+    let cookie = session_cookie(&secret, &h);
     let to = if p.is_admin() {
         "/console/"
     } else {
@@ -1257,4 +1292,51 @@ async fn review_decide(
         Ok(None) => flash(false, "That proposal was already decided."),
         Err(e) => flash(false, e.to_string()),
     }
+}
+
+// ------------------------------------------------------------- passkeys
+
+#[derive(Template)]
+#[template(path = "passkeys.html")]
+struct PasskeysPage {
+    csrf: String,
+    email: String,
+    enabled: bool,
+    keys: Vec<(String, String, String)>,
+}
+
+async fn passkeys_page(State(s): State<AppState>, h: HeaderMap) -> Response {
+    let u = match any_session(&s, &h, false).await {
+        Gate::Ok(u) => u,
+        Gate::Out(r) => return r,
+    };
+    let keys = sqlx::query("SELECT name, created_at, last_used_at FROM passkeys WHERE user_id = $1 ORDER BY created_at")
+        .bind(u.user_id)
+        .fetch_all(&s.db)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            let n: String = r.get("name");
+            (
+                if n.is_empty() { "passkey".into() } else { n },
+                day(Some(r.get("created_at"))),
+                ago(r.get("last_used_at")),
+            )
+        })
+        .collect();
+    render(PasskeysPage {
+        csrf: u.csrf.clone(),
+        email: u.email.clone(),
+        enabled: s.webauthn.is_some(),
+        keys,
+    })
+}
+
+async fn passkeys_js() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../templates/passkeys.js"),
+    )
+        .into_response()
 }
