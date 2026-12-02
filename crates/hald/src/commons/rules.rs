@@ -121,6 +121,9 @@ pub enum Path {
 #[derive(Debug, Clone)]
 pub struct Candidate {
     pub exact: bool,
+    /// The equivalence judge confirmed a near match answers the same
+    /// question in the same context (rule 1's judged path).
+    pub judged: bool,
     pub status: String,
     pub invalidated: bool,
     pub expires_at: Option<DateTime<Utc>>,
@@ -149,7 +152,7 @@ pub fn decide(
     }
     // Rule 1: only an exact context match can be reused without a judge
     // (v0 has no judge, so near matches are VERIFY).
-    let block = if !c.exact {
+    let block = if !c.exact && !c.judged {
         Some("near match: verify it (no 0-token reuse without an exact context match)")
     } else if c.status != "active" {
         Some("stale")
@@ -219,6 +222,7 @@ mod tests {
     fn good() -> Candidate {
         Candidate {
             exact: true,
+            judged: false,
             status: "active".into(),
             invalidated: false,
             expires_at: Some(Utc::now() + chrono::Duration::days(30)),
@@ -247,8 +251,19 @@ mod tests {
             decide(&c, now, &current, fresh).0
         };
         use Decision::*;
-        // 1 exact match
+        // 1 exact match, or a near match the judge confirmed
         assert_eq!(verify(&|c| c.exact = false, cur(), false), Verify);
+        assert_eq!(
+            verify(
+                &|c| {
+                    c.exact = false;
+                    c.judged = true
+                },
+                cur(),
+                false
+            ),
+            Reuse
+        );
         // 2 active, unexpired, not volatile
         assert_eq!(verify(&|c| c.status = "stale".into(), cur(), false), Verify);
         assert_eq!(verify(&|c| c.expires_at = Some(now), cur(), false), Verify);

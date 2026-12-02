@@ -1207,8 +1207,23 @@ async fn review_dream(State(s): State<AppState>, h: HeaderMap) -> Response {
             Ok(k) => n += k,
             Err(e) => return flash(false, e.to_string()),
         }
+        if let Some(d) = s.dreamer.clone() {
+            let db = s.db.clone();
+            tokio::spawn(async move {
+                let _ = crate::improve::llm_dream(&db, t, &d).await;
+            });
+        }
     }
-    let mut r = flash(true, format!("Dream finished: {n} new proposal(s)."));
+    let mut r = flash(
+        true,
+        if s.dreamer.is_some() {
+            format!(
+                "{n} new rule-based proposal(s); the model-written pass runs in the background (Batch API) and adds its proposals here when done."
+            )
+        } else {
+            format!("Dream finished: {n} new proposal(s).")
+        },
+    );
     r.headers_mut()
         .insert("hx-refresh", "true".parse().unwrap());
     r

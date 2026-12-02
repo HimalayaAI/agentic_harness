@@ -9,6 +9,7 @@
 //! may see the finding.
 
 pub mod ident;
+pub mod judge;
 pub mod rules;
 
 use crate::db::Principal;
@@ -760,7 +761,12 @@ pub async fn search_inner(
     }
     let mut ranked: Vec<(Uuid, f64)> = score.into_iter().collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    ranked.truncate(limit.clamp(1, 20));
+    // The reranker sees the top 20; exact matches stay first either way.
+    ranked.truncate(if state.reranker.is_some() {
+        20
+    } else {
+        limit.clamp(1, 20)
+    });
     let ids: Vec<Uuid> = ranked.iter().map(|r| r.0).collect();
     // 4. Load, then decide per candidate.
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -783,6 +789,43 @@ pub async fn search_inner(
     .await?;
     let by_id: HashMap<Uuid, &sqlx::postgres::PgRow> =
         rows.iter().map(|r| (r.get::<Uuid, _>("id"), r)).collect();
+    // 5. Rerank (findings/06 §5.3 step 5).
+    let mut reranked = false;
+    if let Some(rr) = &state.reranker {
+        let present: Vec<(Uuid, f64)> = ranked
+            .iter()
+            .filter(|r| by_id.contains_key(&r.0))
+            .cloned()
+            .collect();
+        let texts: Vec<String> = present
+            .iter()
+            .map(|(id, _)| {
+                let r = by_id[id];
+                format!(
+                    "{}\n{}\n{}",
+                    r.get::<String, _>("title"),
+                    r.get::<String, _>("question"),
+                    r.get::<String, _>("summary")
+                )
+            })
+            .collect();
+        if let Some(sc) = rr.scores(q, &texts).await {
+            // (id, exact first, rerank score)
+            let mut order: Vec<(Uuid, f64, f64)> = present
+                .iter()
+                .zip(sc)
+                .map(|((id, _), s)| (*id, if exact.contains(id) { 1.0 } else { 0.0 }, s))
+                .collect();
+            order.sort_by(|a, b| {
+                b.1.total_cmp(&a.1)
+                    .then(b.2.total_cmp(&a.2))
+                    .then(a.0.cmp(&b.0))
+            });
+            ranked = order.into_iter().map(|(id, _, s)| (id, s)).collect();
+            reranked = true;
+        }
+    }
+    ranked.truncate(limit.clamp(1, 20));
     let now = Utc::now();
     let mut out = vec![];
     let mut best = Decision::Miss;
@@ -796,8 +839,9 @@ pub async fn search_inner(
         } else {
             rules::Path::Org
         };
-        let c = Candidate {
+        let mut c = Candidate {
             exact: exact.contains(id),
+            judged: false,
             status: r.get("status"),
             invalidated: r
                 .get::<Option<DateTime<Utc>>, _>("invalidated_at")
@@ -816,7 +860,25 @@ pub async fn search_inner(
                 .map(|s| (s.1.clone(), s.2.clone(), s.3.clone()))
                 .collect(),
         };
-        let (d, why) = rules::decide(&c, now, deps, fresh);
+        let (mut d, mut why) = rules::decide(&c, now, deps, fresh);
+        // 6. The judge, on the top three near matches that only rule 1
+        // blocks, and only when the request's context covers the finding's.
+        if d == Decision::Verify
+            && i < 3
+            && why.is_some_and(|w| w.starts_with("near match"))
+            && let (Some(j), Some(ctx)) = (&state.judge, context_key)
+            && judge::context_covers(&r.get::<Value, _>("context_key"), ctx)
+        {
+            let f = json!({"question": r.get::<String, _>("question"),
+                           "summary": r.get::<String, _>("summary"),
+                           "context_key": r.get::<Value, _>("context_key")});
+            if let Some(v) = j.judge(q, ctx, &f).await
+                && v.passes()
+            {
+                c.judged = true;
+                (d, why) = rules::decide(&c, now, deps, fresh);
+            }
+        }
         if d == Decision::Reuse {
             reuse_ids.push(*id);
         }
@@ -824,7 +886,16 @@ pub async fn search_inner(
             best = d;
         }
         let mut v = finding_json(r, i < BODIES_INLINE);
-        v["match"] = json!(if c.exact { "exact" } else { "hybrid" });
+        v["match"] = json!(if c.exact {
+            "exact"
+        } else if c.judged {
+            "judged"
+        } else {
+            "hybrid"
+        });
+        if reranked {
+            v["reranked"] = json!(true);
+        }
         v["score"] = json!((sc * 10_000.0).round() / 10_000.0);
         v["decision"] = json!(d);
         v["reason"] = json!(why);

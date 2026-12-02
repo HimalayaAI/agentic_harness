@@ -42,6 +42,12 @@ pub struct AppState {
     pub authz: Arc<authz::Authz>,
     /// Embedding endpoint for the Commons (HALD_EMBED_URL), if any.
     pub embedder: Option<commons::Embedder>,
+    /// Commons reranker (HALD_RERANK_URL), if any.
+    pub reranker: Option<commons::judge::Reranker>,
+    /// Commons equivalence judge (via the upstream key), if any.
+    pub judge: Option<commons::judge::Judge>,
+    /// The model-written nightly dream (via the upstream key), if any.
+    pub dreamer: Option<improve::Dreamer>,
 }
 
 impl AppState {
@@ -52,12 +58,17 @@ impl AppState {
             .expect("http client");
         // A broken HALD_POLICY stops startup rather than failing open or shut.
         let authz = authz::Authz::from_env().unwrap_or_else(|e| panic!("{e}"));
+        let judge = commons::judge::Judge::from_env(&cfg.upstream, cfg.upstream_key.as_deref());
+        let dreamer = improve::Dreamer::from_env(&cfg.upstream, cfg.upstream_key.as_deref());
         Self {
             db,
             http,
             cfg: Arc::new(cfg),
             authz: Arc::new(authz),
             embedder: commons::Embedder::from_env(),
+            reranker: commons::judge::Reranker::from_env(),
+            judge,
+            dreamer,
         }
     }
 }

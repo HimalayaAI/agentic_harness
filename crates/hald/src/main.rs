@@ -112,6 +112,7 @@ async fn main() -> Result<()> {
             }
             // Schedules and stuck runs, every 20 seconds.
             let sched_pool = pool.clone();
+            let dreamer = hald::improve::Dreamer::from_env(&upstream, upstream_key.as_deref());
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(20));
                 loop {
@@ -122,7 +123,7 @@ async fn main() -> Result<()> {
                         Err(e) => tracing::warn!("scheduler: {e}"),
                     }
                     // The nightly per-team dream (once per 20 h per team).
-                    match hald::improve::dream_due(&sched_pool).await {
+                    match hald::improve::dream_due(&sched_pool, dreamer.as_ref()).await {
                         Ok(n) if n > 0 => tracing::info!(proposals = n, "dream proposals opened"),
                         Ok(_) => {}
                         Err(e) => tracing::warn!("dream: {e}"),

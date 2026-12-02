@@ -831,3 +831,23 @@ The tools confirm file dependencies against the working copy (`git hash-object`)
 - red-team the sealed Safety team before onboarding it;
 - set budget numbers from two weeks of dogfood spend (§13).
 
+## 26. v1: Commons judge and reranker, the model-written dream (2026-12-02)
+
+**Commons (findings/06 §5.3 steps 5–6, §5.4 rule 1).**
+- **Reranker** (`HALD_RERANK_URL`, TEI `/rerank`, e.g. bge-reranker-v2-m3): reorders the top 20 fused candidates; exact context matches stay first.
+- **Equivalence judge:** on whenever the gateway has an upstream key, unless `HALD_JUDGE=off`. The model is `HALD_JUDGE_MODEL`, default `claude-haiku-5-5`.
+  - It is asked only about the top three near matches that nothing but rule 1 holds back, and only when the request's context covers every field the finding was saved with.
+  - The stored finding goes in a `<stored>` data block.
+  - A confident yes (same question, no context differences, confidence ≥ 0.9) counts as rule 1's judged path, so the candidate is REUSE with `match: "judged"`. All the other eight rules still apply.
+  - Unparsable, uncertain or failed verdicts count as no.
+- **Tests:** a scripted judge and a reranker against Postgres. A paraphrase becomes REUSE only when confirmed. A reported context difference stays VERIFY. With an uncovered or missing context, no judge call is made.
+
+**The model-written dream (findings/00 §8, findings/06 §5.7).**
+- **Input:** each team's untainted sessions from the last 7 days, compacted to requests, outcomes with their check, and denials, plus the team's own finding titles. Sessions that saw MCP results or tainted Commons content are excluded.
+- **Call:** the Batch API (50% off), polling for up to 30 minutes, with `HALD_DREAM_MODEL` (default `claude-sonnet-5-5`). The prompt marks all input as data.
+- **Proposals:** playbook lines, skill candidates, and Commons merge, contradiction or stale proposals. A proposal is filed only if it cites sessions that were really in its input, passes the injection and secret scan, and (for Commons) names only the team's own findings. Lines and skills need 3+ sessions.
+- **Runs** nightly in the background alongside the rule-based pass (sealed teams excluded), or from "Dream now". Accepting `commons_stale` marks the finding stale.
+- **Test:** a mock Batch API covers create, poll and the results JSONL. Tainted sessions and other teams' findings never reach the model. A made-up citation, an injection-style line and a cross-team merge are dropped.
+
+**Still deferred:** rubric-based t2 verification, skill authoring from candidates, retrieval-tuning reports.
+
