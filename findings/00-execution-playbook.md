@@ -716,3 +716,43 @@ The design is `UI/hal-cli-ui`: 38 mockups at 112×40, the Python reference rende
 
 **Deferred:** WIF per-team workspaces (§9) and time-boxed Cedar grants for access requests.
 
+## 22. Commons v0 (2026-12-02)
+
+**Identity contract.** The user asked that "every id and finding is stored so it can be retrieved perfectly". This is what holds it:
+- **`findings.id`** is a UUIDv7 minted by `hald`: unique, time-sortable, never reused. Get by id returns that row or 404, and "hidden" and "missing" look the same, so the API is no existence oracle.
+- **`content_sha256`** is the sha256 of the body exactly as stored. Bodies are never trimmed or normalized: CRLF, trailing spaces and tabs, emoji and Devanagari all round-trip byte for byte, checked through the API and straight from the table. A partial unique index on (team, content) over live findings makes saves idempotent: the same body returns the same id. One changed character is a new finding.
+- **`context_hash`** is `sha256("hal.commons.v1" 0 nfc_lower_ws(question) 0 canonical_json(context_key))`, with keys sorted and no whitespace. It's pinned by vectors computed independently with Python. Questions match across case, spacing and Unicode normal forms.
+- **Embeddings** live in `finding_embeddings`, keyed by (finding, field, model) with a dimension check. Re-embedding with a new model never touches a finding or its id.
+- **Constraints** are everywhere: foreign keys, NOT NULL, CHECKs on enums, lengths and hash sizes; tainted findings can't go org-wide; an active t0 finding stays team-scoped; NUL is refused rather than altered.
+
+**Retrieval (06 §5.3):**
+1. The exact context tier first.
+2. Then English and Nepali full text (Postgres ships a `nepali` config), a `simple` configuration, trigram on the question, and vectors (TEI `HALD_EMBED_URL`, exact KNN with a cosine floor, `HALD_EMBED_MAX_DISTANCE`, default 0.4), fused with RRF (k = 60).
+3. Then the nine REUSE rules as a pure, unit-tested function. Without a judge (v0), near matches are at most VERIFY.
+
+The tools confirm file dependencies against the working copy (`git hash-object`) before REUSE is decided. The vector floor matters: nearest-neighbour search always returns something, and without it an unrelated query came back as VERIFY instead of MISS.
+
+**Isolation:**
+- Every request-scoped query runs as `hal_app` (no BYPASSRLS) with `SET LOCAL app.user_id`, so forced RLS applies even on a superuser connection. Tested with raw SQL as another team: 0 findings, versions and embeddings; event details unreadable (column grant); no deletes.
+- Guests get an empty team scope: the org-wide t2+ shelf only, read-only.
+- Sealed teams can't share (trigger).
+- A policy cycle (findings ↔ grants) is broken with a `SECURITY DEFINER` team lookup.
+- The owner keeps explicit policies for system writes made after an RLS read authorized them: feedback effects, hit counts, verification.
+
+**Write gate (06 §5.6):**
+- The agent saves drafts. You approve each save in a card that shows the full text, with no "don't ask again".
+- Secrets are refused. Instruction-like text, markdown images and invisible or bidi characters are quarantined with a review item.
+- 50 saves per user per day.
+- A "wrong" or "unsafe" verdict quarantines the finding; two "stale" verdicts mark it stale.
+- Leads or admins verify to t3 (authors can't).
+- The audit log is append-only (trigger) and hash-chained under an advisory lock. `verify_chain` recomputes it. It stores the query's hash, never its text.
+
+**Deferred:**
+- the equivalence judge (Haiku) and the reranker (bge-reranker-v2-m3);
+- per-team partitions and an HNSW index per model past about 50k rows;
+- the grant and curator API;
+- romanized-Nepali transliteration;
+- the separate sealed database;
+- session taint tracking feeding `tainted`;
+- the 100-query retrieval eval (06 §5.8), which is needed before trusting any embedding choice.
+

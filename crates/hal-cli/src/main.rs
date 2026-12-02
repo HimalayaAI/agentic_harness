@@ -567,7 +567,19 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
     if sandbox.active() && !sandbox.allow_network && !domains.is_empty() {
         sandbox.egress = Some(start_egress(&domains)?);
     }
-    let ctx = ToolCtx::new(&ws, ws.join(".hal").join("out"), sandbox.clone());
+    let mut ctx = ToolCtx::new(&ws, ws.join(".hal").join("out"), sandbox.clone());
+    // The Commons, when logged in to a gateway: search and read for everyone
+    // the policy allows (guests: the org-wide shelf), saving for members.
+    let commons = gateway::CommonsClient::from_login(&model).map(std::sync::Arc::new);
+    let mut extra: Vec<std::sync::Arc<dyn hal_tools::Tool>> = vec![];
+    if let Some(c) = &commons {
+        ctx.commons = Some(c.clone());
+        extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSearch::new()));
+        extra.push(std::sync::Arc::new(hal_tools::commons::CommonsGet::new()));
+        if !gateway::is_guest() {
+            extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSave::new()));
+        }
+    }
     let mut policy = Policy::new(sandbox.masked.clone());
     policy.headless = headless && !args.yes;
 
@@ -613,7 +625,7 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
 
     let mut agent = Agent::new(
         provider,
-        Registry::builtin(),
+        Registry::builtin().with(extra),
         ctx,
         policy,
         acfg,
@@ -633,6 +645,9 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
         && let Some(r) = route_cfg(&cfg)
     {
         agent.set_route(r);
+    }
+    if let (Some(c), Some(id)) = (&commons, agent.session_id()) {
+        *c.session.lock().unwrap() = Some(id.to_string());
     }
     Ok(agent)
 }

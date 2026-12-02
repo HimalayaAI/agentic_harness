@@ -8,6 +8,7 @@
 //! - errors that tell the model what to do next.
 
 pub mod bash;
+pub mod commons;
 pub mod fs;
 pub mod todo;
 
@@ -84,6 +85,8 @@ pub struct ToolCtx {
     /// fresh read so the model never overwrites changes it hasn't seen.
     pub read_state: Arc<Mutex<HashMap<PathBuf, SystemTime>>>,
     pub todos: Arc<Mutex<Vec<TodoItem>>>,
+    /// The gateway's Commons, when this session is connected to one.
+    pub commons: Option<Arc<dyn commons::CommonsApi>>,
 }
 
 impl ToolCtx {
@@ -98,6 +101,7 @@ impl ToolCtx {
             sandbox,
             read_state: Default::default(),
             todos: Default::default(),
+            commons: None,
         }
     }
 
@@ -209,6 +213,15 @@ impl Registry {
             Arc::new(fs::Glob::new()),
             Arc::new(todo::TodoWrite::new()),
         ])
+    }
+
+    /// Add tools (e.g. the Commons tools when a gateway is connected). Call
+    /// before the session starts: the tool set is frozen for the cache.
+    pub fn with(mut self, extra: Vec<Arc<dyn Tool>>) -> Self {
+        self.tools.extend(extra);
+        self.tools
+            .sort_by(|a, b| a.spec().def.name.cmp(&b.spec().def.name));
+        self
     }
 
     /// Only read-only tools (plan mode, read-only sherpas).

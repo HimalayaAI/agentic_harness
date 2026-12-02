@@ -14,6 +14,14 @@ when { principal.role == "admin" };
 permit (principal, action == Hal::Action::"sync_session", resource)
 when { principal.role == "member" || principal.role == "admin" };
 
-// Guests never administer, and their sessions stay on their machine.
-forbid (principal, action in [Hal::Action::"admin", Hal::Action::"sync_session"], resource)
+// The Commons: everyone known reads (row-level security decides which
+// findings; guests see only the org-wide shelf); members and admins write.
+permit (principal, action == Hal::Action::"commons_read", resource)
+when { principal.role == "member" || principal.role == "admin" || principal.role == "guest" };
+permit (principal, action == Hal::Action::"commons_write", resource)
+when { principal.role == "member" || principal.role == "admin" };
+
+// Guests never administer, never write to the Commons, and their sessions
+// stay on their machine.
+forbid (principal, action in [Hal::Action::"admin", Hal::Action::"sync_session", Hal::Action::"commons_write"], resource)
 when { principal.role == "guest" };

@@ -35,6 +35,8 @@ pub enum Action {
 struct Pending {
     grant: Grant,
     reply: Option<oneshot::Sender<ApprovalAnswer>>,
+    /// No "don't ask again" option (Commons saves): choice 1 declines.
+    once_only: bool,
 }
 
 /// The gateway budget for this user and team, from `hald`.
@@ -624,6 +626,18 @@ impl Live {
                 reply,
             } => {
                 self.end_thinking();
+                // A Commons save shows the full text the team will see.
+                let commons_save = summary.starts_with("save to Commons");
+                if commons_save {
+                    let mut lines = vec![];
+                    for l in detail.lines() {
+                        lines.extend(wrap(l, 104));
+                        if l.is_empty() {
+                            lines.push(String::new());
+                        }
+                    }
+                    self.s.blocks.push(Block::Text(lines));
+                }
                 let is_edit = summary.starts_with("edit ")
                     || summary.starts_with("write ")
                     || summary.starts_with("create ");
@@ -700,9 +714,20 @@ impl Live {
                         "sandbox: off · runs on your machine as you".into()
                     },
                 }));
+                if commons_save && let Dock::Permission(p) = &mut self.s.dock {
+                    p.title = "HAL wants to save this to your team's Commons".into();
+                    p.options = vec![
+                        "Yes, save it for my team".into(),
+                        "No — tell HAL what to change".into(),
+                    ];
+                    p.footer =
+                        "teammates will see the text above · trust t0 until someone verifies it"
+                            .into();
+                }
                 self.approval = Some(Pending {
                     grant,
                     reply: Some(reply),
+                    once_only: commons_save,
                 });
             }
             AgentEvent::Usage {
@@ -1013,7 +1038,7 @@ impl Live {
         };
         let (ans, label) = match choice {
             0 => (ApprovalAnswer::Once, "approved once".to_string()),
-            1 => (
+            1 if !p.once_only => (
                 ApprovalAnswer::Session,
                 format!("approved for this session: {}", p.grant.describe()),
             ),

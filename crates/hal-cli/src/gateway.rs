@@ -206,6 +206,128 @@ fn tracing_note(msg: &str) {
     }
 }
 
+/// The gateway's Commons for the agent's tools (findings/00 §7).
+pub struct CommonsClient {
+    http: reqwest::Client,
+    base: String,
+    token: String,
+    model: String,
+    /// Filled in once the session log exists.
+    pub session: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl CommonsClient {
+    /// When logged in to a gateway (HAL_TOKEN overrides the stored token).
+    pub fn from_login(model: &str) -> Option<Self> {
+        let creds = load_credentials()?;
+        Some(Self {
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .ok()?,
+            base: std::env::var("HAL_GATEWAY_URL")
+                .unwrap_or(creds.gateway_url)
+                .trim_end_matches('/')
+                .to_string(),
+            token: std::env::var("HAL_TOKEN").unwrap_or(creds.token),
+            model: model.to_string(),
+            session: Default::default(),
+        })
+    }
+
+    async fn call(
+        &self,
+        m: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        let mut r = self
+            .http
+            .request(m, format!("{}{path}", self.base))
+            .header("x-api-key", &self.token);
+        if let Some(b) = body {
+            r = r.json(&b);
+        }
+        let resp = r
+            .send()
+            .await
+            .map_err(|e| format!("gateway unreachable: {e}"))?;
+        let ok = resp.status().is_success();
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        if ok {
+            Ok(v)
+        } else {
+            Err(v["error"]["message"]
+                .as_str()
+                .unwrap_or("the gateway refused the request")
+                .to_string())
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl hal_tools::commons::CommonsApi for CommonsClient {
+    async fn search(&self, body: Value) -> Result<Value, String> {
+        let mut body = body;
+        if let Some(s) = self.session.lock().unwrap().clone() {
+            body["session_id"] = json!(s);
+        }
+        self.call(reqwest::Method::POST, "/v1/hal/commons/search", Some(body))
+            .await
+    }
+    async fn get(&self, id: &str) -> Result<Value, String> {
+        if uuid_like(id) {
+            self.call(
+                reqwest::Method::GET,
+                &format!("/v1/hal/commons/findings/{id}"),
+                None,
+            )
+            .await
+        } else {
+            Err("not a finding id".into())
+        }
+    }
+    async fn save(&self, body: Value) -> Result<Value, String> {
+        self.call(
+            reqwest::Method::POST,
+            "/v1/hal/commons/findings",
+            Some(body),
+        )
+        .await
+    }
+    async fn confirm(&self, id: &str) -> Result<Value, String> {
+        if !uuid_like(id) {
+            return Err("not a finding id".into());
+        }
+        let s = self.session.lock().unwrap().clone();
+        self.call(
+            reqwest::Method::POST,
+            &format!("/v1/hal/commons/findings/{id}/confirm"),
+            Some(json!({"visibility": "team", "session_id": s})),
+        )
+        .await
+    }
+    fn provenance(&self) -> Value {
+        json!({
+            "session_id": self.session.lock().unwrap().clone(),
+            "model": self.model,
+            "harness": format!("hal {}", env!("CARGO_PKG_VERSION")),
+        })
+    }
+}
+
+/// 8-4-4-4-12 hex: ids go into URL paths, so nothing else may.
+fn uuid_like(s: &str) -> bool {
+    s.len() == 36
+        && s.chars().enumerate().all(|(i, c)| {
+            if [8, 13, 18, 23].contains(&i) {
+                c == '-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+
 /// For the TUI: fetch this user's gateway budget (None when not logged in to
 /// a gateway, or when it can't be reached within 3 s).
 pub fn budget_source() -> Option<hal_tui::BudgetSource> {

@@ -241,6 +241,9 @@ impl Policy {
                     Decision::Ask {
                         reason: if call.sandboxed {
                             "destructive action".into()
+                        } else if call.command.is_none() && call.paths.is_empty() {
+                            // e.g. a Commons save: data leaves this machine.
+                            "sends data outside this machine".into()
                         } else {
                             "runs outside the sandbox".into()
                         },

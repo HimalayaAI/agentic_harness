@@ -10,6 +10,7 @@
 
 pub mod admin;
 pub mod authz;
+pub mod commons;
 pub mod console;
 pub mod db;
 pub mod gateway;
@@ -37,6 +38,8 @@ pub struct AppState {
     pub cfg: Arc<Config>,
     /// Cedar policy decisions (HALD_POLICY or the built-in policy).
     pub authz: Arc<authz::Authz>,
+    /// Embedding endpoint for the Commons (HALD_EMBED_URL), if any.
+    pub embedder: Option<commons::Embedder>,
 }
 
 impl AppState {
@@ -52,6 +55,7 @@ impl AppState {
             http,
             cfg: Arc::new(cfg),
             authz: Arc::new(authz),
+            embedder: commons::Embedder::from_env(),
         }
     }
 }
@@ -63,6 +67,21 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/messages/count_tokens", post(gateway::count_tokens))
         .route("/v1/hal/me", get(gateway::me))
         .route("/v1/hal/sessions", get(gateway::list_sessions))
+        .route("/v1/hal/commons/search", post(commons::search))
+        .route("/v1/hal/commons/findings", post(commons::save))
+        .route("/v1/hal/commons/findings/{id}", get(commons::get))
+        .route(
+            "/v1/hal/commons/findings/{id}/confirm",
+            post(commons::confirm),
+        )
+        .route(
+            "/v1/hal/commons/findings/{id}/feedback",
+            post(commons::feedback),
+        )
+        .route(
+            "/v1/hal/commons/findings/{id}/verify",
+            post(commons::verify),
+        )
         .route("/v1/hal/sessions/{id}/events", post(gateway::sync_session))
         .route("/admin/whoami", get(admin::whoami))
         .route(

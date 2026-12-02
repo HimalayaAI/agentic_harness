@@ -1334,6 +1334,26 @@ fn approval_detail(input: &serde_json::Value, command: &Option<String>) -> Strin
         return cmd.clone();
     }
     let s = |k: &str| input.get(k).and_then(|v| v.as_str());
+    // A Commons save: the full text the team will see, nothing elided
+    // (findings/06 §5.6: confirm against the full body, not a yes/no).
+    if let (Some(q), Some(a)) = (s("question"), s("answer")) {
+        let mut out = format!("Q: {q}\n\n{a}");
+        if let Some(f) = input
+            .get("files")
+            .and_then(|v| v.as_array())
+            .filter(|f| !f.is_empty())
+        {
+            let names: Vec<&str> = f.iter().filter_map(|x| x.as_str()).collect();
+            out.push_str(&format!("\n\ndepends on: {}", names.join(", ")));
+        }
+        if let Some(c) = input
+            .get("context")
+            .filter(|c| c.as_object().is_some_and(|o| !o.is_empty()))
+        {
+            out.push_str(&format!("\ncontext: {c}"));
+        }
+        return out;
+    }
     if let (Some(old), Some(new)) = (s("old_string"), s("new_string")) {
         return edit_diff(old, new, 40);
     }

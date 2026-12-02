@@ -24,6 +24,10 @@ pub enum Action {
     Admin,
     /// Upload session logs to the session store.
     SyncSession,
+    /// Search and read the Commons (RLS decides which findings).
+    CommonsRead,
+    /// Save to the Commons.
+    CommonsWrite,
 }
 
 impl Action {
@@ -32,6 +36,8 @@ impl Action {
             Action::UseClaude => "use_claude",
             Action::Admin => "admin",
             Action::SyncSession => "sync_session",
+            Action::CommonsRead => "commons_read",
+            Action::CommonsWrite => "commons_write",
         };
         EntityUid::from_str(&format!(r#"Hal::Action::"{name}""#)).expect("action uid")
     }
@@ -133,6 +139,13 @@ mod tests {
             ("guest", true, Admin, false),
             ("guest", false, SyncSession, false),
             ("guest", true, SyncSession, false),
+            ("member", false, CommonsRead, true),
+            ("member", false, CommonsWrite, true),
+            ("admin", false, CommonsWrite, true),
+            // Guests read the org-wide shelf (RLS), never write.
+            ("guest", false, CommonsRead, true),
+            ("guest", true, CommonsWrite, false),
+            ("intern?", true, CommonsRead, false),
             // A role the policy doesn't know gets nothing.
             ("intern?", true, Admin, false),
             ("intern?", false, SyncSession, false),
