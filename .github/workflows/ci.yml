@@ -64,4 +64,18 @@ jobs:
         run: cargo nextest run --workspace --profile ci --no-run
       - name: Run the tests
         timeout-minutes: 20
-        run: cargo nextest run --workspace --profile ci
+        run: |
+          set -o pipefail
+          # A hard limit inside the shell, and every test's start and end in
+          # a file that's uploaded even if this step is killed.
+          timeout --kill-after=30 900 cargo nextest run --workspace --profile ci \
+            --status-level all --final-status-level slow 2>&1 | tee nextest.log
+      - name: Upload the test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextest-log
+          path: nextest.log
+      - name: Resources at the end
+        if: always()
+        run: free -m; uptime; ps aux --sort=-%cpu | head -15
