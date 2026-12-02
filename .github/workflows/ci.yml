@@ -18,7 +18,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -32,6 +32,11 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 20
     env:
       CARGO_TERM_COLOR: always
+      # Test binaries without debug info link far faster and in far less
+      # memory on a 2-CPU runner; incremental builds don't help in CI.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
       # 127.0.0.1, not localhost: the service port is published on IPv4.
       HALD_TEST_DATABASE_URL: postgres://hald:hald@127.0.0.1:5432/hald
     steps:
@@ -54,4 +59,9 @@ jobs:
       - name: Check the sandbox works here
         run: bwrap --ro-bind / / --unshare-all --die-with-parent true && echo "bubblewrap OK"
       # nextest names and kills a test that hangs (see .config/nextest.toml).
-      - run: cargo nextest run --workspace --profile ci
+      - name: Build the tests
+        timeout-minutes: 45
+        run: cargo nextest run --workspace --profile ci --no-run
+      - name: Run the tests
+        timeout-minutes: 20
+        run: cargo nextest run --workspace --profile ci
