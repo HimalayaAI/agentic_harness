@@ -1,0 +1,85 @@
+# Tag vX.Y.Z → build hal for each platform (and hald for Linux), sign every
+# binary with the lab's minisign key, and publish them with latest.json,
+# the manifest `hal update` and install.sh read (findings/00 §14).
+#
+# Secrets: MINISIGN_KEY (an unencrypted minisign secret key, `minisign -G -W`).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-linux, hald: true }
+          - { os: ubuntu-24.04-arm, target: aarch64-linux, hald: true }
+          - { os: macos-14, target: aarch64-macos, hald: false }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p hal
+      - if: matrix.hald
+        run: cargo build --release -p hald
+      - name: Stage
+        run: |
+          mkdir -p dist
+          cp target/release/hal "dist/hal-${{ matrix.target }}"
+          if [ "${{ matrix.hald }}" = "true" ]; then cp target/release/hald "dist/hald-${{ matrix.target }}"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.target }}
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Sign and write the manifest
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y minisign
+          test -n "$MINISIGN_KEY" || { echo "MINISIGN_KEY secret is not set: releases must be signed"; exit 1; }
+          umask 077; printf '%s\n' "$MINISIGN_KEY" > "$RUNNER_TEMP/hal.key"
+          cd dist
+          for f in hal-* hald-*; do
+            [ -f "$f" ] || continue
+            sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"
+            minisign -S -s "$RUNNER_TEMP/hal.key" -m "$f" -x "$f.minisig" -t "$f $TAG"
+          done
+          rm -f "$RUNNER_TEMP/hal.key"
+          python3 - <<'PY'
+          import glob, json, os
+          tag, repo = os.environ["TAG"], os.environ["REPO"]
+          targets = {}
+          for f in sorted(glob.glob("hal-*")):
+              if f.endswith((".sha256", ".minisig")):
+                  continue
+              t = f[len("hal-"):]
+              targets[t] = {
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{f}",
+                  "sha256": open(f + ".sha256").read().strip(),
+                  "minisig": open(f + ".minisig").read(),
+              }
+          json.dump({"version": tag.lstrip("v"), "targets": targets}, open("latest.json", "w"), indent=2)
+          PY
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/* install.sh --title "${{ github.ref_name }}" --generate-notes

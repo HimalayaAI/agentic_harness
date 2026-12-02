@@ -6,6 +6,7 @@ mod gateway;
 mod headless;
 mod jobs;
 mod mcp_cmd;
+mod update;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -150,6 +151,12 @@ enum Cmd {
     Attach { run: String },
     /// Print the gateway token (Claude Code's apiKeyHelper for the bridge).
     Token,
+    /// Update hal from the signed release (verified against your pinned key).
+    Update {
+        /// Only say whether a newer release exists.
+        #[arg(long)]
+        check: bool,
+    },
     /// MCP servers: list their tools, and pin (trust) their definitions.
     #[command(subcommand)]
     Mcp(mcp_cmd::McpCmd),
@@ -236,6 +243,17 @@ async fn run(cli: Cli) -> Result<i32> {
         Some(Cmd::Jobs(cmd)) => jobs::jobs(cmd).await,
         Some(Cmd::Attach { run }) => jobs::attach(&run).await,
         Some(Cmd::Mcp(cmd)) => mcp_cmd::run(cmd).await,
+        Some(Cmd::Update { check }) => {
+            let cfg = config::load(&workspace(&None)?)?;
+            update::run(
+                check,
+                std::env::var("HAL_UPDATE_URL")
+                    .ok()
+                    .or(cfg.update.url.clone()),
+                cfg.update.pubkey.clone(),
+            )
+            .await
+        }
         Some(Cmd::Token) => {
             let t = std::env::var("HAL_TOKEN")
                 .ok()

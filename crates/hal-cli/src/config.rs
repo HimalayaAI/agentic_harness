@@ -23,6 +23,17 @@ pub struct FileConfig {
     pub routing: RoutingCfg,
     pub sync: SyncCfg,
     pub mcp: McpCfg,
+    pub update: UpdateCfg,
+}
+
+/// Self-update (user config only: a repo must not pick your release key).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct UpdateCfg {
+    /// Release manifest URL (default: the GitHub release's latest.json).
+    pub url: Option<String>,
+    /// The lab's minisign public key; updates are refused without it.
+    pub pubkey: Option<String>,
 }
 
 /// MCP servers (user config only: a repository can't make HAL launch programs).
@@ -114,6 +125,12 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         // A repository must not grant itself network access: a cloned repo
         // controls this file, and an allowlisted domain is an exfiltration
         // channel. Network grants come only from the user (findings/00 §1.6).
+        if w.update.url.take().is_some() | w.update.pubkey.take().is_some() {
+            eprintln!(
+                "hal: ignoring [update] in {} (only your user config sets the release source and key)",
+                ws_path.display()
+            );
+        }
         if w.mcp.servers.take().is_some() {
             eprintln!(
                 "hal: ignoring [mcp.servers] in {} (only your user config can add MCP servers)",
@@ -148,6 +165,8 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(routing.effort);
         take!(sync.sessions);
         take!(mcp.servers);
+        take!(update.url);
+        take!(update.pubkey);
         take!(anthropic.base_url);
         take!(anthropic.model);
         take!(anthropic.effort);

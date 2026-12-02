@@ -813,3 +813,21 @@ The tools confirm file dependencies against the working copy (`git hash-object`)
   - retrieval-tuning reports;
   - the eval gate on playbook changes (pass^k ≥ baseline).
 
+## 25. Hardening (2026-12-02)
+
+- **CI (`.github/workflows/ci.yml`)** runs on every push and PR: `cargo fmt --check`, `clippy -D warnings`, and the whole suite on Ubuntu 24.04. It uses a pgvector Postgres service (gateway, Commons, jobs, runner, device login and sync tests), bubblewrap (sandbox, egress, runner tests; user namespaces enabled) and python3 (MCP and bridge fixtures).
+- **Evals (`eval.yml`)** run nightly and on demand when an `ANTHROPIC_API_KEY` or gateway token secret exists, with a $20 cap. Results are kept as artifacts for run-to-run comparison (§9).
+- **Releases (`release.yml`).** Tagging `v*` builds `hal` for Linux x86_64 and aarch64 and macOS arm64, and `hald` for Linux. Every binary is signed with the lab's minisign key; the job fails if the key is missing, so there are no unsigned releases. The release publishes `latest.json` (version, then per target: URL, sha256, signature) and `install.sh`.
+- **`hal update`** installs a newer release only if the sha256 matches **and** the minisign signature verifies against the key pinned in the user's config. It refuses without a pinned key, and only the user config can set the key or source. The binary is replaced atomically. `install.sh` checks the sha256, and the signature too when `HAL_PUBKEY` is set.
+- **Dashboards.** The console overview gains a prompt-cache hit tile: cache reads over all prompt tokens this month, the main cost lever in findings/05. Spend per day and per team, top users and the review queue already exist.
+- **Deploy.** `compose.yaml` passes the optional settings through (embeddings, Cedar policy, OTLP) and adds a TEI 1.10 + bge-m3 service under the `embeddings` profile (tag checked against the registry).
+- **Docs.** [`docs/operations.md`](../docs/operations.md) covers deploying, people, guests, runners and jobs, the Commons, the review loop, the bridge, MCP, releases and updates, and recovery.
+
+**Still to do before champions use it daily (§12 week 8):**
+- create the lab's minisign key and push the first tag;
+- run the eval suite with a real key for a baseline;
+- add a gVisor runtime on the runner VM;
+- run a 100-query Nepali retrieval eval before choosing embeddings;
+- red-team the sealed Safety team before onboarding it;
+- set budget numbers from two weeks of dogfood spend (§13).
+

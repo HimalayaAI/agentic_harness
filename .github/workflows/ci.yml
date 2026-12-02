@@ -1,0 +1,50 @@
+# Every push and pull request: formatting, lints as errors, and the whole
+# test suite, including the Postgres-backed gateway, Commons, jobs and
+# runner tests and the sandboxed tool tests (findings/00 §12 week 8).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: hald
+          POSTGRES_PASSWORD: hald
+          POSTGRES_DB: hald
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U hald"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      CARGO_TERM_COLOR: always
+      HALD_TEST_DATABASE_URL: postgres://hald:hald@localhost:5432/hald
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sandbox and fixtures (bubblewrap, python3)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap python3 git
+          # Ubuntu 24.04 restricts unprivileged user namespaces, which bwrap needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace

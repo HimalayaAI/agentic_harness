@@ -1,0 +1,55 @@
+# The capability evals against Claude: nightly and on demand. Needs an
+# ANTHROPIC_API_KEY (or a HAL gateway token in HAL_TOKEN + HAL_GATEWAY_URL)
+# secret; skips itself when neither is set. Results are kept as an artifact
+# so pass rates can be compared run to run (findings/00 §9 evals).
+name: eval
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      trials:
+        description: "Trials per task (pass^k needs k ≥ 2)"
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      HAL_TOKEN: ${{ secrets.HAL_TOKEN }}
+      HAL_GATEWAY_URL: ${{ secrets.HAL_GATEWAY_URL }}
+    steps:
+      - name: Skip without credentials
+        id: creds
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$HAL_TOKEN" ]; then
+            echo "No ANTHROPIC_API_KEY or HAL_TOKEN secret; skipping evals."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.creds.outputs.skip != 'true'
+      - name: Sandbox
+        if: steps.creds.outputs.skip != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap python3
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.creds.outputs.skip != 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.creds.outputs.skip != 'true'
+      - name: Run the suite
+        if: steps.creds.outputs.skip != 'true'
+        run: |
+          cargo build --release -p hal
+          ./target/release/hal eval --backend anthropic --trials "${{ github.event.inputs.trials || '3' }}" --budget 20
+      - uses: actions/upload-artifact@v4
+        if: steps.creds.outputs.skip != 'true'
+        with:
+          name: eval-results-${{ github.run_id }}
+          path: evals/results/

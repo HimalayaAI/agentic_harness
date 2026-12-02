@@ -293,6 +293,8 @@ struct Overview {
     requests: String,
     active_users: String,
     failed: String,
+    /// Share of prompt tokens read from cache this month.
+    cache_hit: String,
     days: usize,
     bars: Vec<Bar>,
     ticks: Vec<Tick>,
@@ -572,6 +574,14 @@ async fn overview(State(s): State<AppState>, h: HeaderMap) -> Response {
         requests: group(totals.requests),
         active_users: group(totals.active_users),
         failed: group(totals.failed),
+        cache_hit: if totals.prompt_tokens > 0 {
+            format!(
+                "{:.0}%",
+                100.0 * totals.cache_read_tokens as f64 / totals.prompt_tokens as f64
+            )
+        } else {
+            "-".into()
+        },
         days: daily.len(),
         bars,
         ticks,

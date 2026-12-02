@@ -2,7 +2,9 @@
 
 A terminal agent harness in Rust. HAL owns a small agent loop on the Claude Messages API, and the same loop drives local models (Ollama, llama-swap, vLLM) through an OpenAI-compatible adapter. The design and the research behind every decision are in [`findings/`](findings/README.md); start with [`findings/00-execution-playbook.md`](findings/00-execution-playbook.md).
 
-## Status: weeks 1–2 done, week 3 (`hald`) in progress
+## Status: the MVP slice of every week in the build plan (findings/00 §12) is built
+
+The table lists what exists; what each part deferred is in the playbook's status sections (§15–§25). Running it for a lab: [`docs/operations.md`](docs/operations.md).
 
 | Area | State |
 |---|---|
@@ -25,7 +27,7 @@ A terminal agent harness in Rust. HAL owns a small agent loop on the Claude Mess
 | MCP | `[mcp.servers.<name>]` in your user config (a repo can't add servers). `hal mcp trust <name>` pins each tool's name, description and schema; a tool whose definition later changes is blocked. Calls ask, and results are fenced as data |
 | Claude Code bridge | `hal --engine claude-code` runs turns on the `claude` CLI: `--bare`, an empty strict MCP config, a per-session config dir, routed through the gateway (key from `apiKeyHelper` = `hal token`), with HAL's policy answering Claude Code's permission requests and the stream mirrored into HAL's UI and log. See playbook §24 |
 | Self-improving loop | Sessions record structured outcomes; each team's nightly dream proposes playbook lines (checks that confirmed work in 3+ sessions), routing changes (routine tasks local at ≥80% over ≥30 tasks, automatic rollback under 70%) and Commons re-verifications. Admins accept them on the console's Review page; accepted lines go into the team's next sessions' cached system prompt |
-| Not yet | CI pipeline, installers, self-update. See the playbook §12 |
+| Releases | CI on every push (fmt, clippy as errors, the full suite on Postgres + bubblewrap); nightly capability evals when an API key secret is set; tagged releases build and minisign-sign `hal`/`hald` with a `latest.json`; `install.sh`; `hal update` installs only binaries whose sha256 and signature match the key pinned in your config |
 
 ## Build and run
 

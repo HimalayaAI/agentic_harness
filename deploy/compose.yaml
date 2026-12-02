@@ -28,6 +28,14 @@ services:
       # The org's Anthropic key: lives only here, injected per request.
       HALD_UPSTREAM_KEY: ${HALD_UPSTREAM_KEY:-}
       HALD_LOG: hald=info
+      # Optional. Commons embeddings: start the `embeddings` profile below and
+      # set HALD_EMBED_URL=http://tei:80 in deploy/.env.
+      HALD_EMBED_URL: ${HALD_EMBED_URL:-}
+      HALD_EMBED_MODEL: ${HALD_EMBED_MODEL:-bge-m3}
+      # Optional. A stricter Cedar policy (mount it and point here).
+      HALD_POLICY: ${HALD_POLICY:-}
+      # Optional. OTLP/HTTP traces (metadata only), e.g. http://otel:4318.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -47,6 +55,17 @@ services:
       - hald
     restart: unless-stopped
 
+  # Commons embeddings (findings/06 §3.4): bge-m3 on text-embeddings-inference.
+  #   docker compose -f deploy/compose.yaml --profile embeddings up -d
+  tei:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.10
+    command: ["--model-id", "BAAI/bge-m3"]
+    volumes:
+      - tei_models:/data
+    profiles: ["embeddings"]
+    restart: unless-stopped
+
 volumes:
+  tei_models:
   pgdata:
   caddy_data:

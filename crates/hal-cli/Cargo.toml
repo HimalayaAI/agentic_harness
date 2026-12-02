@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+minisign-verify = "0.3.0"
+sha2 = "0.11.3"
 async-trait = "0.1.92"
 anyhow = "1.0.105"
 chrono = "0.4.45"
@@ -29,6 +31,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
+minisign = "0.10.0"
 axum = "0.8"
 hald = { version = "0.1.0", path = "../hald" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "migrate"] }

@@ -625,6 +625,10 @@ pub struct MonthTotals {
     pub requests: i64,
     pub active_users: i64,
     pub failed: i64,
+    /// Prompt tokens read from cache, and all prompt tokens (uncached +
+    /// cache reads + cache writes), this month.
+    pub cache_read_tokens: i64,
+    pub prompt_tokens: i64,
 }
 
 pub async fn month_totals(db: &PgPool) -> sqlx::Result<MonthTotals> {
@@ -632,7 +636,10 @@ pub async fn month_totals(db: &PgPool) -> sqlx::Result<MonthTotals> {
         "SELECT COALESCE(SUM(cost_micros) FILTER (WHERE status = 'settled'), 0)::BIGINT AS cost,
                 COUNT(*) FILTER (WHERE status = 'settled') AS requests,
                 COUNT(DISTINCT user_id) FILTER (WHERE status = 'settled') AS users,
-                COUNT(*) FILTER (WHERE status = 'failed') AS failed
+                COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+                COALESCE(SUM(cache_read_tokens) FILTER (WHERE status = 'settled'), 0)::BIGINT AS cache_read,
+                COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens)
+                         FILTER (WHERE status = 'settled'), 0)::BIGINT AS prompt
            FROM ledger WHERE at >= date_trunc('month', now())",
     )
     .fetch_one(db)
@@ -642,6 +649,8 @@ pub async fn month_totals(db: &PgPool) -> sqlx::Result<MonthTotals> {
         requests: r.get("requests"),
         active_users: r.get("users"),
         failed: r.get("failed"),
+        cache_read_tokens: r.get("cache_read"),
+        prompt_tokens: r.get("prompt"),
     })
 }
 
