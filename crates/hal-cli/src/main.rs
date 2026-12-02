@@ -313,10 +313,15 @@ pub async fn build_provider(
     verbose: bool,
 ) -> Result<(Arc<dyn Provider>, String)> {
     let creds = gateway::load_credentials();
-    let has_claude_creds = creds.is_some()
-        || ["HAL_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
-            .iter()
-            .any(|k| std::env::var_os(k).is_some());
+    let own_key = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some());
+    // Guests default to local models; their own key is the other option.
+    let has_claude_creds = if gateway::is_guest() {
+        own_key
+    } else {
+        creds.is_some() || std::env::var_os("HAL_TOKEN").is_some() || own_key
+    };
     let backend = args
         .backend
         .clone()
@@ -405,6 +410,27 @@ pub fn claude_provider(
     base_url: Option<String>,
     cfg: &config::FileConfig,
 ) -> Result<(Arc<dyn Provider>, String)> {
+    // A guest's own key goes straight to Anthropic and never to the lab
+    // (§9: "own key stays local"); the lab's Claude needs a host's grant.
+    if gateway::is_guest() {
+        let base = cfg
+            .anthropic
+            .base_url
+            .clone()
+            .unwrap_or_else(|| DEFAULT_BASE_URL.into());
+        if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
+            return Ok((
+                Arc::new(Anthropic::new(base, Auth::ApiKey(k))),
+                "claude-opus-5-5".into(),
+            ));
+        }
+        if let Ok(t) = std::env::var("ANTHROPIC_AUTH_TOKEN") {
+            return Ok((
+                Arc::new(Anthropic::new(base, Auth::Bearer(t))),
+                "claude-opus-5-5".into(),
+            ));
+        }
+    }
     let creds = gateway::load_credentials();
     // A gateway token only ever goes to its own gateway.
     let from_login = std::env::var_os("HAL_TOKEN").is_none() && creds.is_some();
@@ -441,6 +467,13 @@ pub fn claude_provider(
 /// and Claude credentials exist.
 fn route_cfg(cfg: &config::FileConfig) -> Option<hal_core::routing::RouteCfg> {
     if cfg.routing.enabled == Some(false) {
+        return None;
+    }
+    // Guests escalate only with their own key (§6.4).
+    if gateway::is_guest()
+        && std::env::var_os("ANTHROPIC_API_KEY").is_none()
+        && std::env::var_os("ANTHROPIC_AUTH_TOKEN").is_none()
+    {
         return None;
     }
     let (provider, default_model) = claude_provider(None, cfg).ok()?;
@@ -482,6 +515,23 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
     let mut sandbox = SandboxConfig::new(&ws);
     sandbox.enabled = !args.no_sandbox && cfg.sandbox.unwrap_or(true);
     sandbox.allow_network = args.allow_network || cfg.allow_network.unwrap_or(false);
+    // The guest floor (findings/00 §9) is deterministic: always sandboxed,
+    // no network, and a denial limit. Nothing a guest passes turns it off.
+    let guest = gateway::is_guest();
+    if guest {
+        if !sandbox.enabled || sandbox.allow_network {
+            eprintln!(
+                "hal: guest sessions always run sandboxed without network; ignoring --no-sandbox/--allow-network"
+            );
+        }
+        sandbox.enabled = true;
+        sandbox.allow_network = false;
+        if !hal_sandbox::available() {
+            bail!(
+                "guest sessions need the sandbox, and bubblewrap isn't available here (install the `bubblewrap` package)"
+            );
+        }
+    }
     if sandbox.enabled && !hal_sandbox::available() {
         eprintln!(
             "hal: warning: bubblewrap is unavailable; shell commands will run unsandboxed and require approval"
@@ -489,6 +539,9 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
     }
     let mut domains = cfg.network.allow.clone().unwrap_or_default();
     domains.extend(args.allow_domains.iter().cloned());
+    if guest {
+        domains.clear();
+    }
     if sandbox.active() && !sandbox.allow_network && !domains.is_empty() {
         sandbox.egress = Some(start_egress(&domains)?);
     }
@@ -506,6 +559,9 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
     // Headless runs (-p, evals, jobs) have nobody to answer questions.
     acfg.interactive = !headless;
     acfg.test_cmd = args.test_cmd.clone().or(cfg.test_cmd.clone());
+    if guest {
+        acfg.denial_limit = Some((3, 20));
+    }
 
     let (log, messages) = if !with_log {
         (None, vec![])

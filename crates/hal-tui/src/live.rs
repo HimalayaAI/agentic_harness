@@ -911,6 +911,11 @@ impl Live {
             EndReason::NeedsInput => {
                 self.notice(Tone::Warn, "HAL needs input", detail.unwrap_or_default())
             }
+            EndReason::DenialLimit => self.notice(
+                Tone::Bad,
+                "This guest session has ended",
+                detail.unwrap_or_default(),
+            ),
         }
         self.s.apply(UiEvent::TurnEnd);
         self.animate_stage(14, STAGE_IDLE);

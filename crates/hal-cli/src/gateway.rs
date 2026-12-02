@@ -13,6 +13,14 @@ use std::path::PathBuf;
 pub struct Credentials {
     pub gateway_url: String,
     pub token: String,
+    /// The account's role at login (guests get the guest floor, §9).
+    #[serde(default)]
+    pub role: String,
+}
+
+/// Logged in as a guest (and not overriding the token with HAL_TOKEN).
+pub fn is_guest() -> bool {
+    std::env::var_os("HAL_TOKEN").is_none() && load_credentials().is_some_and(|c| c.role == "guest")
 }
 
 pub fn credentials_path() -> Option<PathBuf> {
@@ -142,6 +150,7 @@ pub async fn login(url: &str, token: &str) -> Result<i32> {
     let p = save_credentials(&Credentials {
         gateway_url: c.base.clone(),
         token: token.to_string(),
+        role: me["role"].as_str().unwrap_or("").to_string(),
     })?;
     println!(
         "logged in as {} ({}) in team {} · saved to {}",
@@ -178,10 +187,17 @@ pub async fn login_invite(url: &str, code: &str) -> Result<i32> {
         );
     }
     let token = v["token"].as_str().context("no token in the reply")?;
+    let role = v["role"].as_str().unwrap_or("").to_string();
     let p = save_credentials(&Credentials {
         gateway_url: base,
         token: token.to_string(),
+        role: role.clone(),
     })?;
+    if role == "guest" {
+        println!(
+            "guest account: sessions run sandboxed, local models by default (or your own key, which stays on this machine); this login lasts 8 hours"
+        );
+    }
     println!(
         "logged in as {} in team {} · token {}… expires {} · saved to {}",
         v["email"].as_str().unwrap_or("?"),
@@ -234,8 +250,17 @@ pub enum UserCmd {
         role: String,
         #[arg(long, default_value = "")]
         name: String,
+        /// Account lifetime in days (guests: default 14; guests always end).
+        #[arg(long)]
+        days: Option<i64>,
     },
     List,
+    /// Allow or stop a user's use of the lab's Claude (guests start without it).
+    Claude {
+        email: String,
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -320,14 +345,39 @@ pub async fn admin(cmd: AdminCmd) -> Result<i32> {
                 v["code"].as_str().unwrap_or("")
             );
         }
-        AdminCmd::User(UserCmd::Add { email, role, name }) => {
+        AdminCmd::User(UserCmd::Claude { email, state }) => {
+            let allow = state == "on";
+            c.call(
+                M::PUT,
+                "/admin/users/claude",
+                Some(json!({"email": email, "allow": allow})),
+            )
+            .await?;
+            println!(
+                "{email}: lab Claude {}",
+                if allow { "allowed" } else { "off" }
+            );
+        }
+        AdminCmd::User(UserCmd::Add {
+            email,
+            role,
+            name,
+            days,
+        }) => {
             c.call(
                 M::POST,
                 "/admin/users",
-                Some(json!({"email": email, "role": role, "name": name})),
+                Some(json!({"email": email, "role": role, "name": name, "days": days})),
             )
             .await?;
-            println!("added {email} as {role}");
+            if role == "guest" {
+                println!(
+                    "added {email} as a guest for {} days (8-hour logins, sandboxed, no lab Claude unless `hal admin user claude {email} on`)",
+                    days.unwrap_or(14)
+                );
+            } else {
+                println!("added {email} as {role}");
+            }
         }
         AdminCmd::User(UserCmd::List) => {
             let v = c.call(M::GET, "/admin/users", None).await?;

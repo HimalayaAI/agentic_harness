@@ -49,6 +49,9 @@ pub struct AgentConfig {
     /// The project's test command. HAL runs it itself when a turn that
     /// changed files ends, and sends failures back (Aider's auto-test).
     pub test_cmd: Option<String>,
+    /// (in a row, in total): denials that end the session. Guests get
+    /// (3, 20) (findings/00 §9); None = no limit.
+    pub denial_limit: Option<(u32, u32)>,
 }
 
 impl AgentConfig {
@@ -65,6 +68,7 @@ impl AgentConfig {
             retry: RetryPolicy::default(),
             interactive: true,
             test_cmd: None,
+            denial_limit: None,
         }
     }
 }
@@ -102,6 +106,10 @@ pub struct Agent {
     turn_goal: String,
     /// "Context fitted to the local window" was already said this session.
     fit_noticed: bool,
+    /// Denials (policy denies and user declines): (in a row, in total).
+    denials: (u32, u32),
+    /// Set when the denial limit ended the session.
+    ended: Option<String>,
 }
 
 const LOOP_LIMIT: u32 = 3;
@@ -149,6 +157,8 @@ impl Agent {
             force_claude: false,
             turn_goal: String::new(),
             fit_noticed: false,
+            denials: (0, 0),
+            ended: None,
         }
     }
 
@@ -589,6 +599,9 @@ impl Agent {
         tx: &UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
     ) -> EndReason {
+        if let Some(why) = self.ended.clone() {
+            return self.end(tx, EndReason::DenialLimit, Some(why));
+        }
         let mut blocks = Vec::new();
         if self.messages.is_empty() {
             blocks.push(Block::text(prompt::env_snapshot(
@@ -964,6 +977,21 @@ impl Agent {
                 )));
             }
             self.push_user(results);
+            // Guest floor (§9): too many denials end the session.
+            if let Some((row, total)) = self.cfg.denial_limit
+                && (self.denials.0 >= row || self.denials.1 >= total)
+            {
+                let why = format!(
+                    "this session ended after {} denied actions ({} in a row); the limit for this account is {row} in a row or {total} in total. Start a new session to continue.",
+                    self.denials.1, self.denials.0
+                );
+                self.ended = Some(why.clone());
+                self.journal(Record::Note {
+                    level: "denial_limit".into(),
+                    text: why.clone(),
+                });
+                return self.end(tx, EndReason::DenialLimit, Some(why));
+            }
 
             if invalid_streak >= INVALID_STREAK_ESCALATE && pending.is_none() {
                 pending = Some(Trigger::MalformedCalls(invalid_streak));
@@ -1159,6 +1187,18 @@ impl Agent {
                         }
                     }
                 }
+            }
+        }
+
+        // Count denials in call order: an allowed call resets the streak.
+        for d in &decisions {
+            match *d {
+                "deny" | "declined" => {
+                    self.denials.0 += 1;
+                    self.denials.1 += 1;
+                }
+                "allow" | "approved_once" | "approved_session" => self.denials.0 = 0,
+                _ => {}
             }
         }
 

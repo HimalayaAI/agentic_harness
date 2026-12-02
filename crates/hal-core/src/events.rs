@@ -28,6 +28,9 @@ pub enum EndReason {
     /// Unattended and blocked on information only a person can give; the
     /// detail carries the question (the case study's "clarify" outcome).
     NeedsInput,
+    /// Guest sessions end after 3 denials in a row or 20 in total
+    /// (findings/00 §9); the session takes no more turns.
+    DenialLimit,
 }
 
 #[derive(Debug)]

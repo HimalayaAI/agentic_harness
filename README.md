@@ -19,7 +19,8 @@ A terminal agent harness in Rust. HAL owns a small agent loop on the Claude Mess
 | Sessions | Append-only JSONL per session. `--resume` rebuilds the transcript and answers dangling tool calls |
 | TUI | Matches the design in `UI/hal-cli-ui` character for character: `hal-ui` ports the reference renderer (character grid, widgets, the yeti's 19 poses, the 3D logo boot) and all 38 screens, each tested cell by cell against grids exported from the reference code. The live app maps the agent loop's events onto a typed UI event bus: transcript blocks, a stage panel with the pose for the current tool, the permission card, the end-of-task card. Reflows below 112 columns, truecolor → 256 colours → `NO_COLOR`, `/yeti off`, `HAL_REDUCE_MOTION=1` |
 | Evals | `hal eval` runs a fresh workspace per trial, deterministic checks, pass@1 and pass^k, run facts per trial, JSON results. 10 tasks, each validated to fail untouched and pass a reference fix |
-| Not yet | Guests, Commons, jobs, MCP, Claude Code bridge. See the playbook §12 |
+| Guests | `hal admin user add x@uni.edu --role guest --days 14`, then `hal admin invite`. Guest accounts always end, logins last 8 hours with no refresh, and the lab's Claude is off unless `hal admin user claude <email> on`. On the guest's machine: always sandboxed, no network, local models by default, their own Anthropic key goes straight to Anthropic (never the lab), and 3 denials in a row or 20 in total end the session. See playbook §20 |
+| Not yet | Commons, jobs, MCP, Claude Code bridge. See the playbook §12 |
 
 ## Build and run
 

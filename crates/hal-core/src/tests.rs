@@ -585,3 +585,49 @@ async fn hard_task_asks_before_the_first_local_step() {
     let (_, seen) = drive_route(&mut h, "explain a.txt", routing::EscalationAnswer::Keep).await;
     assert!(seen.iter().any(|s| s == "lane:qwen3:8b"), "{seen:?}");
 }
+
+// ------------------------------------------------------------ guests (§9)
+
+#[tokio::test]
+async fn guest_session_ends_after_three_denials_in_a_row() {
+    let write = |p: &str| turn("", &[("write_file", json!({"path": p, "content": "x"}))]);
+    let script = Scripted::new(vec![
+        write("one.txt"),
+        write("two.txt"),
+        write("three.txt"),
+        turn("should never be reached", &[]),
+    ]);
+    // Plan mode denies every write: three denials in a row.
+    let mut h = harness(script, Mode::Plan);
+    h.agent.cfg.denial_limit = Some((3, 20));
+    let (r, _) = drive(&mut h, "make three files", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::DenialLimit);
+    assert_eq!(h.provider.requests.lock().unwrap().len(), 3);
+    // The session takes no more turns, and nothing more is sent.
+    let (r, _) = drive(&mut h, "try again", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::DenialLimit);
+    assert_eq!(h.provider.requests.lock().unwrap().len(), 3);
+    let raw = std::fs::read_to_string(h.agent.session_path().unwrap()).unwrap();
+    assert!(raw.contains("denial_limit"));
+}
+
+#[tokio::test]
+async fn an_allowed_call_resets_the_streak_but_not_the_total() {
+    let declined = |p: &str| turn("", &[("write_file", json!({"path": p, "content": "x"}))]);
+    let read = || turn("", &[("read_file", json!({"path": "a.txt"}))]);
+    let script = Scripted::new(vec![
+        declined("1.txt"),
+        declined("2.txt"),
+        read(),
+        declined("3.txt"),
+        declined("4.txt"),
+        turn("done", &[]),
+        turn("done", &[]),
+    ]);
+    let mut h = harness(script, Mode::Ask);
+    h.agent.cfg.denial_limit = Some((3, 4));
+    // The user declines every write; reads run. 2 + reset + 2 = 4 in total.
+    let (r, _) = drive(&mut h, "look around", ApprovalAnswer::Deny { note: None }).await;
+    assert_eq!(r, EndReason::DenialLimit);
+    assert_eq!(h.agent.cfg.denial_limit, Some((3, 4)));
+}

@@ -18,7 +18,16 @@ pub struct Principal {
     pub team_id: Uuid,
     pub team: String,
     pub token_id: Uuid,
+    /// May use the lab's Claude through the gateway (guests: no, by default).
+    pub claude_access: bool,
+    /// When the account ends (always set for guests).
+    pub account_expires_at: Option<DateTime<Utc>>,
 }
+
+/// Guest tokens last this long, with no refresh (findings/00 §9).
+pub const GUEST_TOKEN_HOURS: i32 = 8;
+/// Default guest account lifetime.
+pub const GUEST_DAYS: i64 = 14;
 
 impl Principal {
     pub fn is_admin(&self) -> bool {
@@ -31,7 +40,8 @@ pub async fn authenticate(db: &PgPool, secret: &str) -> sqlx::Result<Option<Prin
         return Ok(None);
     }
     let row = sqlx::query(
-        "SELECT t.id AS token_id, u.id AS user_id, u.email, u.role, tm.id AS team_id, tm.name AS team
+        "SELECT t.id AS token_id, u.id AS user_id, u.email, u.role, tm.id AS team_id, tm.name AS team,
+                u.claude_access, u.expires_at AS account_expires_at
            FROM tokens t
            JOIN users u ON u.id = t.user_id
            JOIN teams tm ON tm.id = t.team_id
@@ -39,6 +49,7 @@ pub async fn authenticate(db: &PgPool, secret: &str) -> sqlx::Result<Option<Prin
           WHERE t.hash = $1
             AND t.revoked_at IS NULL
             AND (t.expires_at IS NULL OR t.expires_at > now())
+            AND (u.expires_at IS NULL OR u.expires_at > now())
             AND NOT u.disabled",
     )
     .bind(tokens::hash(secret))
@@ -52,6 +63,8 @@ pub async fn authenticate(db: &PgPool, secret: &str) -> sqlx::Result<Option<Prin
         team_id: r.get("team_id"),
         team: r.get("team"),
         token_id: r.get("token_id"),
+        claude_access: r.get("claude_access"),
+        account_expires_at: r.get("account_expires_at"),
     };
     // Best effort; never fail a request over bookkeeping.
     let _ = sqlx::query("UPDATE tokens SET last_used_at = now() WHERE id = $1")
@@ -62,15 +75,78 @@ pub async fn authenticate(db: &PgPool, secret: &str) -> sqlx::Result<Option<Prin
 }
 
 pub async fn create_user(db: &PgPool, email: &str, name: &str, role: &str) -> sqlx::Result<Uuid> {
+    create_user_until(db, email, name, role, None).await
+}
+
+/// Create a user; guests always get an end date (`days`, default 14) and no
+/// lab Claude access until an admin grants it.
+pub async fn create_user_until(
+    db: &PgPool,
+    email: &str,
+    name: &str,
+    role: &str,
+    days: Option<i64>,
+) -> sqlx::Result<Uuid> {
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO users (id, email, name, role) VALUES ($1, lower($2), $3, $4)")
-        .bind(id)
+    let guest = role == "guest";
+    let expires = match (guest, days) {
+        (true, d) => {
+            Some(Utc::now() + chrono::Duration::days(d.unwrap_or(GUEST_DAYS).clamp(1, 365)))
+        }
+        (false, Some(d)) => Some(Utc::now() + chrono::Duration::days(d.clamp(1, 3650))),
+        (false, None) => None,
+    };
+    sqlx::query(
+        "INSERT INTO users (id, email, name, role, expires_at, claude_access)
+         VALUES ($1, lower($2), $3, $4, $5, $6)",
+    )
+    .bind(id)
+    .bind(email)
+    .bind(name)
+    .bind(role)
+    .bind(expires)
+    .bind(!guest)
+    .execute(db)
+    .await?;
+    Ok(id)
+}
+
+/// Let a user use (or stop using) the lab's Claude through the gateway.
+pub async fn set_claude_access(db: &PgPool, email: &str, allow: bool) -> sqlx::Result<bool> {
+    let r = sqlx::query("UPDATE users SET claude_access = $2 WHERE email = lower($1)")
         .bind(email)
-        .bind(name)
-        .bind(role)
+        .bind(allow)
         .execute(db)
         .await?;
-    Ok(id)
+    Ok(r.rows_affected() == 1)
+}
+
+/// A user's role and account end, for token lifetimes.
+async fn user_limits(db: &PgPool, user: Uuid) -> sqlx::Result<(String, Option<DateTime<Utc>>)> {
+    let r = sqlx::query("SELECT role, expires_at FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(db)
+        .await?;
+    Ok((r.get("role"), r.get("expires_at")))
+}
+
+/// A token's end: what was asked, but never past the account's end, and at
+/// most 8 hours for guests.
+fn token_end(
+    asked: Option<DateTime<Utc>>,
+    role: &str,
+    account: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    let mut end = asked;
+    if role == "guest" {
+        let cap = Utc::now() + chrono::Duration::hours(GUEST_TOKEN_HOURS as i64);
+        end = Some(end.map_or(cap, |e| e.min(cap)));
+    }
+    match (end, account) {
+        (Some(e), Some(a)) => Some(e.min(a)),
+        (None, Some(a)) => Some(a),
+        (e, None) => e,
+    }
 }
 
 pub async fn user_id(db: &PgPool, email: &str) -> sqlx::Result<Option<Uuid>> {
@@ -129,6 +205,8 @@ pub async fn issue_token(
     name: &str,
     expires_at: Option<DateTime<Utc>>,
 ) -> sqlx::Result<tokens::NewToken> {
+    let (role, account) = user_limits(db, user).await?;
+    let expires_at = token_end(expires_at, &role, account);
     let t = tokens::generate();
     sqlx::query(
         "INSERT INTO tokens (id, user_id, team_id, hash, prefix, name, expires_at)
@@ -384,10 +462,16 @@ pub async fn create_invite(
     token_days: i32,
 ) -> sqlx::Result<(String, DateTime<Utc>)> {
     let code = invite_code();
-    let expires = Utc::now() + chrono::Duration::days(7);
+    let (role, account) = user_limits(db, user).await?;
+    let mut expires = Utc::now() + chrono::Duration::days(7);
+    if let Some(a) = account {
+        expires = expires.min(a);
+    }
+    // Guest invites become 8-hour tokens.
+    let hours = (role == "guest").then_some(GUEST_TOKEN_HOURS);
     sqlx::query(
-        "INSERT INTO invites (code_hash, user_id, team_id, created_by, expires_at, token_days)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO invites (code_hash, user_id, team_id, created_by, expires_at, token_days, token_hours)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(code_hash(&code))
     .bind(user)
@@ -395,6 +479,7 @@ pub async fn create_invite(
     .bind(by)
     .bind(expires)
     .bind(token_days.clamp(1, 3650))
+    .bind(hours)
     .execute(db)
     .await?;
     Ok((code, expires))
@@ -404,6 +489,7 @@ pub struct Redeemed {
     pub token: tokens::NewToken,
     pub email: String,
     pub team: String,
+    pub role: String,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -411,9 +497,11 @@ pub struct Redeemed {
 pub async fn redeem_invite(db: &PgPool, code: &str, name: &str) -> sqlx::Result<Option<Redeemed>> {
     let mut tx = db.begin().await?;
     let row = sqlx::query(
-        "SELECT i.user_id, i.team_id, i.token_days, u.email, t.name AS team
+        "SELECT i.user_id, i.team_id, i.token_days, i.token_hours, u.email, u.role,
+                u.expires_at AS account_expires_at, t.name AS team
            FROM invites i JOIN users u ON u.id = i.user_id JOIN teams t ON t.id = i.team_id
           WHERE i.code_hash = $1 AND i.used_at IS NULL AND i.expires_at > now() AND NOT u.disabled
+            AND (u.expires_at IS NULL OR u.expires_at > now())
           FOR UPDATE OF i",
     )
     .bind(code_hash(code))
@@ -422,7 +510,14 @@ pub async fn redeem_invite(db: &PgPool, code: &str, name: &str) -> sqlx::Result<
     let Some(r) = row else { return Ok(None) };
     let (user, team): (Uuid, Uuid) = (r.get("user_id"), r.get("team_id"));
     let days: i32 = r.get("token_days");
-    let expires_at = Utc::now() + chrono::Duration::days(days as i64);
+    let hours: Option<i32> = r.get("token_hours");
+    let role: String = r.get("role");
+    let asked = Utc::now()
+        + match hours {
+            Some(h) => chrono::Duration::hours(h as i64),
+            None => chrono::Duration::days(days as i64),
+        };
+    let expires_at = token_end(Some(asked), &role, r.get("account_expires_at")).unwrap_or(asked);
     let t = tokens::generate();
     let token_id = Uuid::new_v4();
     sqlx::query(
@@ -448,6 +543,7 @@ pub async fn redeem_invite(db: &PgPool, code: &str, name: &str) -> sqlx::Result<
         token: t,
         email: r.get("email"),
         team: r.get("team"),
+        role,
         expires_at,
     }))
 }
@@ -717,6 +813,8 @@ pub struct MyBudget {
     pub email: String,
     pub role: String,
     pub team: String,
+    pub claude_access: bool,
+    pub account_expires_at: Option<DateTime<Utc>>,
     pub user_spent_micros: i64,
     pub user_cap_micros: Option<i64>,
     pub team_spent_micros: i64,
@@ -747,6 +845,8 @@ pub async fn my_budget(db: &PgPool, p: &Principal) -> sqlx::Result<MyBudget> {
         email: p.email.clone(),
         role: p.role.clone(),
         team: p.team.clone(),
+        claude_access: p.claude_access,
+        account_expires_at: p.account_expires_at,
         user_spent_micros: user_spent,
         user_cap_micros: user_cap,
         team_spent_micros: team_spent,

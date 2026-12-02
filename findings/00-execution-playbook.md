@@ -666,3 +666,26 @@ The design is `UI/hal-cli-ui`: 38 mockups at 112×40, the Python reference rende
 
 **Next:** guests (§9), then `hald`'s week-3 leftovers, Commons v0, jobs and MCP, the bridge and the self-improving loop, and hardening.
 
+## 20. Guests (2026-12-02)
+
+**Built (§9, week 4):**
+- **Accounts (`hald`, migration 0003).**
+  - Guest accounts always end: the schema refuses a guest without `expires_at`, and the default is 14 days.
+  - Authentication refuses tokens of an account that has ended.
+  - `claude_access` is false for guests. The gateway answers `/v1/messages` and `count_tokens` with 403 `permission_error` before any upstream call or ledger row, until an admin runs `hal admin user claude <email> on`.
+- **Logins.**
+  - A guest's invite becomes an **8-hour token with no refresh**. Admin-issued guest tokens are capped the same way, and no token outlives its account.
+  - `/auth/invite` and `/v1/hal/me` report the role, `claude_access` and the account's end.
+  - `hal login` stores the role with the credentials.
+- **The floor on the guest's machine** is deterministic, in `hal-cli`, and nothing the guest passes turns it off:
+  - always sandboxed (refuses to start without bubblewrap);
+  - no network and no domain allowlist;
+  - local models by default;
+  - a Claude lane only with the guest's own key, which goes straight to Anthropic and never through the lab (§6.4).
+- **Denial limit.** `AgentConfig::denial_limit = (3, 20)` for guests. Policy denials and user declines both count; an allowed call resets the streak but not the total. Reaching it ends the turn with `EndReason::DenialLimit`, logs it, and the session takes no more turns.
+- `hal admin user add --role guest --days N` and `hal admin user claude <email> on|off`.
+
+**Tests:** a `hald` end-to-end test against Postgres covers the expiry default and the schema check, 8-hour tokens from a 90-day invite, the 403 with nothing forwarded or billed, the admin grant, and an ended account's tokens being refused. Agent tests cover 3 in a row ending the session (no further model calls), and the streak resetting while the total holds.
+
+**Deferred:** an egress allowlist bound to the session token (§9) needs the device-code login (§21). Guests on lab compute (T2 microVM) belong with the runners (week 6).
+

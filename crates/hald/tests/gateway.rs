@@ -341,3 +341,146 @@ async fn hal_client_works_through_the_gateway() {
     let err = client.send(&req, &sink).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::SpendLimit, "{}", err.message);
 }
+
+#[tokio::test]
+async fn guests_expire_get_short_tokens_and_no_lab_claude() {
+    let Some(pool) = fresh_db().await else {
+        eprintln!("HALD_TEST_DATABASE_URL not set; skipping");
+        return;
+    };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let upstream = mock_upstream(seen.clone()).await;
+    let state = AppState::new(
+        pool.clone(),
+        Config {
+            upstream,
+            upstream_key: Some("sk-org-secret".into()),
+        },
+    );
+    let base = serve(state).await;
+    let http = reqwest::Client::new();
+    let admin = db::create_user(&pool, "root@lab", "", "admin")
+        .await
+        .unwrap();
+    let ops = db::create_team(&pool, "ops", None).await.unwrap();
+    db::add_member(&pool, admin, ops, "lead").await.unwrap();
+    let admin_tok = db::issue_token(&pool, admin, ops, "t", None)
+        .await
+        .unwrap()
+        .secret;
+
+    // A guest account always ends, even when created without a date.
+    let guest = db::create_user(&pool, "visitor@uni.edu", "", "guest")
+        .await
+        .unwrap();
+    db::add_member(&pool, guest, ops, "member").await.unwrap();
+    let end: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT expires_at FROM users WHERE id = $1")
+            .bind(guest)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let days = (end.unwrap() - chrono::Utc::now()).num_days();
+    assert!((13..=14).contains(&days), "{days}");
+    // The schema refuses a guest without an end date.
+    assert!(
+        sqlx::query("UPDATE users SET expires_at = NULL WHERE id = $1")
+            .bind(guest)
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+
+    // Invites become 8-hour tokens; asking for 90 days doesn't help.
+    let (code, _) = db::create_invite(&pool, guest, ops, admin, 90)
+        .await
+        .unwrap();
+    let r: Value = http
+        .post(format!("{base}/auth/invite"))
+        .json(&json!({"code": code}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r["role"], "guest");
+    let tok = r["token"].as_str().unwrap().to_string();
+    let exp: chrono::DateTime<chrono::Utc> = r["expires_at"].as_str().unwrap().parse().unwrap();
+    let hours = (exp - chrono::Utc::now()).num_minutes() as f64 / 60.0;
+    assert!(hours > 7.9 && hours <= 8.0, "{hours}");
+    // Admin-issued guest tokens are capped the same way.
+    let t = db::issue_token(&pool, guest, ops, "x", None).await.unwrap();
+    let e: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT expires_at FROM tokens WHERE prefix = $1")
+            .bind(&t.handle)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!((e.unwrap() - chrono::Utc::now()).num_hours() < 8);
+
+    // /v1/hal/me tells the client it's a guest without lab Claude.
+    let me: Value = http
+        .get(format!("{base}/v1/hal/me"))
+        .header("x-api-key", &tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(me["role"], "guest");
+    assert_eq!(me["claude_access"], false);
+    assert!(me["account_expires_at"].is_string());
+
+    // No lab Claude for guests: refused before any upstream call or ledger row.
+    let resp = http
+        .post(format!("{base}/v1/messages"))
+        .header("x-api-key", &tok)
+        .json(&req())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 403);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "permission_error");
+    assert!(seen.lock().unwrap().is_empty());
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM ledger")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    // An admin can allow it.
+    let ok = http
+        .put(format!("{base}/admin/users/claude"))
+        .header("x-api-key", &admin_tok)
+        .json(&json!({"email":"visitor@uni.edu","allow":true}))
+        .send()
+        .await
+        .unwrap();
+    assert!(ok.status().is_success());
+    let resp = http
+        .post(format!("{base}/v1/messages"))
+        .header("x-api-key", &tok)
+        .json(&req())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let _ = resp.text().await;
+
+    // When the account ends, its tokens stop working.
+    sqlx::query("UPDATE users SET expires_at = now() - interval '1 minute' WHERE id = $1")
+        .bind(guest)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let resp = http
+        .get(format!("{base}/v1/hal/me"))
+        .header("x-api-key", &tok)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+}

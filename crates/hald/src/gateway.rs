@@ -56,6 +56,18 @@ pub async fn principal(state: &AppState, headers: &HeaderMap) -> Result<Principa
     }
 }
 
+/// Guests don't use the lab's Claude unless an admin allowed it (§9):
+/// they run local models, or their own key, which never reaches the lab.
+fn no_claude(p: &Principal) -> Option<Response> {
+    (!p.claude_access).then(|| {
+        api_error(
+            403,
+            "permission_error",
+            "this account can't use the lab's Claude (guest accounts run local models, or their own Anthropic key, which stays on your machine). Ask your host to allow it: hal admin user claude <email> on",
+        )
+    })
+}
+
 /// Worst-case cost in micro-dollars: every input token at the full input
 /// price (no cache discount) plus `max_tokens` of output. Input tokens are
 /// estimated as body bytes / 3, which over-counts for JSON-heavy prompts.
@@ -75,6 +87,9 @@ pub async fn messages(State(state): State<AppState>, headers: HeaderMap, body: B
         Ok(p) => p,
         Err(r) => return r,
     };
+    if let Some(r) = no_claude(&p) {
+        return r;
+    }
     let Ok(req) = serde_json::from_slice::<Value>(&body) else {
         return api_error(400, "invalid_request_error", "request body is not JSON");
     };
@@ -205,8 +220,13 @@ pub async fn count_tokens(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(r) = principal(&state, &headers).await {
-        return r;
+    match principal(&state, &headers).await {
+        Err(r) => return r,
+        Ok(p) => {
+            if let Some(r) = no_claude(&p) {
+                return r;
+            }
+        }
     }
     let Some(key) = state.cfg.upstream_key.clone() else {
         return api_error(503, "api_error", "hald has no upstream API key configured");

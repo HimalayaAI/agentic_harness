@@ -69,6 +69,8 @@ pub struct NewUser {
     name: String,
     #[serde(default = "member")]
     role: String,
+    /// Account lifetime in days (guests: default 14, always set).
+    days: Option<i64>,
 }
 fn member() -> String {
     "member".into()
@@ -87,10 +89,32 @@ pub async fn create_user(
             "role must be admin, member or guest",
         );
     }
-    match db::create_user(&s.db, &b.email, &b.name, &b.role).await {
+    match db::create_user_until(&s.db, &b.email, &b.name, &b.role, b.days).await {
         Ok(id) => {
             Json(json!({"id": id, "email": b.email.to_lowercase(), "role": b.role})).into_response()
         }
+        Err(e) => db_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ClaudeAccess {
+    email: String,
+    allow: bool,
+}
+
+/// Allow or stop a user's use of the lab's Claude (guests start without it).
+pub async fn set_claude_access(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(b): Json<ClaudeAccess>,
+) -> Response {
+    guard!(admin(&s, &h).await);
+    match db::set_claude_access(&s.db, &b.email, b.allow).await {
+        Ok(true) => {
+            Json(json!({"email": b.email.to_lowercase(), "claude_access": b.allow})).into_response()
+        }
+        Ok(false) => api_error(404, "not_found_error", "no such user"),
         Err(e) => db_err(e),
     }
 }
@@ -351,6 +375,7 @@ pub async fn redeem_invite(State(s): State<AppState>, Json(b): Json<Redeem>) -> 
             "handle": r.token.handle,
             "email": r.email,
             "team": r.team,
+            "role": r.role,
             "expires_at": r.expires_at,
         }))
         .into_response(),

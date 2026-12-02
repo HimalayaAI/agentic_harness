@@ -71,6 +71,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/budgets", put(admin::set_budget))
         .route("/admin/usage", get(admin::usage))
         .route("/admin/invites", post(admin::create_invite))
+        .route("/admin/users/claude", put(admin::set_claude_access))
         .route("/auth/invite", post(admin::redeem_invite))
         .merge(console::routes())
         .with_state(state)
