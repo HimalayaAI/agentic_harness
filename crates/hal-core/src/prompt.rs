@@ -56,6 +56,17 @@ pub fn load_project_context(workspace: &Path) -> Option<(String, String)> {
 }
 
 pub fn system_blocks(workspace: &Path, for_anthropic: bool, interactive: bool) -> Vec<SystemBlock> {
+    system_blocks_with(workspace, for_anthropic, interactive, &[])
+}
+
+/// The system prompt, plus the team's playbook (findings/00 §8: accepted
+/// deltas, ≤200 lines, changed only between sessions so the cache holds).
+pub fn system_blocks_with(
+    workspace: &Path,
+    for_anthropic: bool,
+    interactive: bool,
+    playbook: &[String],
+) -> Vec<SystemBlock> {
     let mut blocks = vec![SystemBlock {
         text: CORE_PROMPT.into(),
         cache: None,
@@ -69,6 +80,20 @@ pub fn system_blocks(workspace: &Path, for_anthropic: bool, interactive: bool) -
     if let Some((name, text)) = load_project_context(workspace) {
         blocks.push(SystemBlock {
             text: format!("# Project instructions ({name})\nThese come from the project and apply to all work here.\n\n{text}"),
+            cache: None,
+        });
+    }
+    if !playbook.is_empty() {
+        let lines: Vec<String> = playbook
+            .iter()
+            .take(200)
+            .map(|l| format!("- {l}"))
+            .collect();
+        blocks.push(SystemBlock {
+            text: format!(
+                "# Team playbook\nLessons your team accepted from past sessions. Follow them unless the user says otherwise.\n\n{}",
+                lines.join("\n")
+            ),
             cache: None,
         });
     }

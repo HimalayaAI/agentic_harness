@@ -17,6 +17,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use sqlx::Row;
 
 const COOKIE: &str = "hal_session";
 const HTMX: &str = include_str!("../static/htmx.min.js");
@@ -38,6 +39,9 @@ pub fn routes() -> Router<AppState> {
         .route("/console/tokens/{handle}/revoke", post(revoke))
         .route("/console/requests", get(requests_page))
         .route("/console/static/htmx.js", get(htmx))
+        .route("/console/review", get(review_page))
+        .route("/console/review/dream", post(review_dream))
+        .route("/console/review/{id}/{verdict}", post(review_decide))
         .route("/console/device", get(device_page))
         .route("/console/device/approve", post(device_approve))
         .route("/console/device/deny", post(device_deny))
@@ -1077,6 +1081,155 @@ async fn device_deny(
     match db::deny_device(&s.db, &f.code).await {
         Ok(true) => flash(true, "Denied. That terminal won't be signed in."),
         Ok(false) => flash(false, "The code expired or was already answered."),
+        Err(e) => flash(false, e.to_string()),
+    }
+}
+
+// ------------------------------------------------------------ review queue
+
+pub struct ProposalRow {
+    pub id: i64,
+    pub team: String,
+    pub title: String,
+    pub line: String,
+    pub evidence: String,
+    pub opened: String,
+}
+
+pub struct DecidedRow {
+    pub team: String,
+    pub title: String,
+    pub status: String,
+    pub note: String,
+    pub by: String,
+    pub when: String,
+}
+
+pub struct PlaybookView {
+    pub team: String,
+    pub version: i32,
+    pub lines: Vec<String>,
+}
+
+#[derive(Template)]
+#[template(path = "review.html")]
+struct ReviewPage {
+    nav: Nav,
+    open: Vec<ProposalRow>,
+    decided: Vec<DecidedRow>,
+    playbooks: Vec<PlaybookView>,
+}
+
+async fn review_page(State(s): State<AppState>, h: HeaderMap) -> Response {
+    let u = signed_in!(s, h, false);
+    let open = sqlx::query(
+        "SELECT q.id, t.name AS team, q.proposal, q.created_at FROM review_queue q JOIN teams t ON t.id = q.team_id
+          WHERE q.status = 'open' ORDER BY q.created_at",
+    )
+    .fetch_all(&s.db)
+    .await
+    .unwrap_or_default()
+    .iter()
+    .map(|r| {
+        let p: serde_json::Value = r.get("proposal");
+        let n = p["evidence"]["sessions"].as_array().map_or(0, |a| a.len());
+        ProposalRow {
+            id: r.get("id"),
+            team: r.get("team"),
+            title: p["title"].as_str().or(p["reason"].as_str()).unwrap_or("(proposal)").to_string(),
+            line: p["line"].as_str().unwrap_or("").to_string(),
+            evidence: if n > 0 { format!("{n} sessions") } else { "-".into() },
+            opened: ago(Some(r.get("created_at"))),
+        }
+    })
+    .collect();
+    let decided = sqlx::query(
+        "SELECT t.name AS team, q.proposal, q.status, coalesce(q.note, '') AS note, coalesce(u.email, 'HAL') AS by, q.decided_at
+           FROM review_queue q JOIN teams t ON t.id = q.team_id LEFT JOIN users u ON u.id = q.decided_by
+          WHERE q.status <> 'open' ORDER BY q.decided_at DESC NULLS LAST LIMIT 20",
+    )
+    .fetch_all(&s.db)
+    .await
+    .unwrap_or_default()
+    .iter()
+    .map(|r| {
+        let p: serde_json::Value = r.get("proposal");
+        DecidedRow {
+            team: r.get("team"),
+            title: p["title"].as_str().unwrap_or("(proposal)").to_string(),
+            status: r.get("status"),
+            note: r.get("note"),
+            by: r.get("by"),
+            when: ago(r.get("decided_at")),
+        }
+    })
+    .collect();
+    let playbooks = sqlx::query(
+        "SELECT t.name AS team, p.version, p.lines FROM team_playbooks p JOIN teams t ON t.id = p.team_id ORDER BY t.name",
+    )
+    .fetch_all(&s.db)
+    .await
+    .unwrap_or_default()
+    .iter()
+    .map(|r| PlaybookView {
+        team: r.get("team"),
+        version: r.get("version"),
+        lines: serde_json::from_value(r.get("lines")).unwrap_or_default(),
+    })
+    .collect();
+    render(ReviewPage {
+        nav: Nav::new(&u, "review"),
+        open,
+        decided,
+        playbooks,
+    })
+}
+
+async fn review_dream(State(s): State<AppState>, h: HeaderMap) -> Response {
+    let _u = signed_in!(s, h, true);
+    let teams: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM teams WHERE NOT sealed")
+        .fetch_all(&s.db)
+        .await
+        .unwrap_or_default();
+    let mut n = 0;
+    for t in teams {
+        match crate::improve::dream(&s.db, t).await {
+            Ok(k) => n += k,
+            Err(e) => return flash(false, e.to_string()),
+        }
+    }
+    let mut r = flash(true, format!("Dream finished: {n} new proposal(s)."));
+    r.headers_mut()
+        .insert("hx-refresh", "true".parse().unwrap());
+    r
+}
+
+async fn review_decide(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path((id, verdict)): Path<(i64, String)>,
+) -> Response {
+    let u = signed_in!(s, h, true);
+    let accept = match verdict.as_str() {
+        "accept" => true,
+        "reject" => false,
+        _ => return flash(false, "unknown decision"),
+    };
+    match crate::improve::decide(&s.db, id, accept, u.user_id).await {
+        Ok(Some(d)) => {
+            let mut r = flash(
+                true,
+                format!(
+                    "{}: {}",
+                    if accept { "Accepted" } else { "Rejected" },
+                    d.applied
+                ),
+            );
+            r.headers_mut()
+                .insert("hx-refresh", "true".parse().unwrap());
+            r
+        }
+        Ok(None) => flash(false, "That proposal was already decided."),
         Err(e) => flash(false, e.to_string()),
     }
 }

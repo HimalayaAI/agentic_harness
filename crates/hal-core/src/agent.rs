@@ -113,6 +113,12 @@ pub struct Agent {
     /// Things the user should see when the session starts (MCP servers
     /// that failed or have blocked tools, …).
     pub notes: Vec<String>,
+    /// Run turns on Claude Code instead of HAL's loop (findings/00 §10).
+    pub bridge: Option<crate::bridge::ClaudeBridge>,
+    /// The team playbook in the system prompt (findings/00 §8).
+    playbook: Vec<String>,
+    /// The current task's class, for the outcome record.
+    turn_class: Option<TaskClass>,
 }
 
 const LOOP_LIMIT: u32 = 3;
@@ -163,7 +169,21 @@ impl Agent {
             denials: (0, 0),
             ended: None,
             notes: vec![],
+            bridge: None,
+            playbook: vec![],
+            turn_class: None,
         }
+    }
+
+    /// Use the team's playbook (set before the first turn).
+    pub fn set_playbook(&mut self, lines: Vec<String>) {
+        self.playbook = lines;
+        self.system = prompt::system_blocks_with(
+            &self.ctx.workspace,
+            self.provider.kind() == ProviderKind::Anthropic,
+            self.cfg.interactive,
+            &self.playbook,
+        );
     }
 
     /// Turn on hybrid routing from this (local) agent to a Claude lane.
@@ -218,10 +238,11 @@ impl Agent {
             }
         }
         self.lane = lane;
-        self.system = prompt::system_blocks(
+        self.system = prompt::system_blocks_with(
             &self.ctx.workspace,
             self.provider.kind() == ProviderKind::Anthropic,
             self.cfg.interactive,
+            &self.playbook,
         );
         self.journal(Record::Route {
             class: class.label().into(),
@@ -606,6 +627,58 @@ impl Agent {
         if let Some(why) = self.ended.clone() {
             return self.end(tx, EndReason::DenialLimit, Some(why));
         }
+        if let Some(mut b) = self.bridge.take() {
+            // The request goes in the log (trek titles, resume), then the
+            // whole Claude Code stream as a mirrored child session.
+            self.journal(Record::Message {
+                message: Message {
+                    role: Role::User,
+                    content: vec![Block::text(input)],
+                },
+            });
+            let mode = self.mode.get();
+            let budget = self
+                .cfg
+                .budget_usd
+                .map(|b| (b - self.session_cost).max(0.01));
+            let mut lines: Vec<serde_json::Value> = vec![];
+            let (reason, detail, cost) = b
+                .run_turn(
+                    input,
+                    &self.ctx,
+                    &mut self.policy,
+                    mode,
+                    budget,
+                    tx,
+                    cancel,
+                    &mut |v| lines.push(v.clone()),
+                )
+                .await;
+            for l in lines {
+                self.journal(Record::Note {
+                    level: "bridge".into(),
+                    text: l.to_string(),
+                });
+            }
+            self.session_cost += cost;
+            self.bridge = Some(b);
+            self.journal(Record::Note {
+                level: "end".into(),
+                text: format!(
+                    "{reason:?} {} | via Claude Code",
+                    detail.clone().unwrap_or_default()
+                ),
+            });
+            self.journal(Record::Outcome {
+                reason: format!("{reason:?}"),
+                detail,
+                facts: TurnFacts::default(),
+                lane: "claude".into(),
+                class: Some(routing::classify(input).0.label().into()),
+                engine: "claude-code".into(),
+            });
+            return reason;
+        }
         let mut blocks = Vec::new();
         if self.messages.is_empty() {
             blocks.push(Block::text(prompt::env_snapshot(
@@ -618,6 +691,7 @@ impl Agent {
         self.push_user(blocks);
         self.turn_goal = input.to_string();
         let class = self.route_task(input, tx, cancel).await;
+        self.turn_class = Some(class);
         let mut pending: Option<Trigger> = None;
         let mut check_fails: HashMap<String, u32> = HashMap::new();
 
@@ -1058,6 +1132,16 @@ impl Agent {
         self.journal(Record::Note {
             level: "end".into(),
             text,
+        });
+        let class = self.turn_class.take().map(|c| c.label().to_string());
+        let lane = format!("{:?}", self.lane).to_lowercase();
+        self.journal(Record::Outcome {
+            reason: format!("{reason:?}"),
+            detail: detail.clone(),
+            facts: facts.clone(),
+            lane,
+            class,
+            engine: "hal".into(),
         });
         let _ = tx.send(AgentEvent::TurnEnded {
             reason,

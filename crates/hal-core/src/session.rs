@@ -46,6 +46,18 @@ pub enum Record {
     /// A routing decision (findings/00 §6.7): the training signal for the
     /// self-improving loop. `reset` marks a handoff: the conversation
     /// restarts from the brief that follows.
+    /// How a turn ended, with HAL's own record of what happened: the
+    /// self-improving loop's outcome signal (findings/00 §8).
+    Outcome {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        facts: crate::events::TurnFacts,
+        lane: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        class: Option<String>,
+        engine: String,
+    },
     Route {
         class: String,
         lane: String,

@@ -112,6 +112,7 @@ details summary { cursor: pointer; color: var(--text-2); }
     <a href="/console/teams" class="{% if nav.active == "teams" %}on{% endif %}">Teams</a>
     <a href="/console/tokens" class="{% if nav.active == "tokens" %}on{% endif %}">Tokens</a>
     <a href="/console/requests" class="{% if nav.active == "requests" %}on{% endif %}">Requests</a>
+    <a href="/console/review" class="{% if nav.active == "review" %}on{% endif %}">Review</a>
     <div class="me">{{ nav.email }}<br><button class="link" hx-post="/console/logout">Sign out</button></div>
   </nav>
   <main>

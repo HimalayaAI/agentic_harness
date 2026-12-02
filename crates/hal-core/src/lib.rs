@@ -3,6 +3,7 @@
 //! all clients of `Agent` via `AgentEvent`s.
 
 pub mod agent;
+pub mod bridge;
 pub mod events;
 pub mod fit;
 pub mod prompt;

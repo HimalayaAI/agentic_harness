@@ -225,10 +225,22 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
-    match db::my_budget(&state.db, &p).await {
-        Ok(b) => axum::Json(b).into_response(),
-        Err(e) => api_error(500, "api_error", format!("hald database: {e}")),
-    }
+    let b = match db::my_budget(&state.db, &p).await {
+        Ok(b) => b,
+        Err(e) => return api_error(500, "api_error", format!("hald database: {e}")),
+    };
+    // The team's accepted playbook and routing switch (findings/00 §8).
+    let (version, lines) = crate::improve::playbook(&state.db, p.team_id)
+        .await
+        .unwrap_or((0, vec![]));
+    let routine_local = crate::improve::routine_local(&state.db, p.team_id)
+        .await
+        .unwrap_or(false);
+    let mut v = serde_json::to_value(b).unwrap_or_default();
+    v["playbook"] = serde_json::json!(lines);
+    v["playbook_version"] = serde_json::json!(version);
+    v["routine_local"] = serde_json::json!(routine_local);
+    axum::Json(v).into_response()
 }
 
 /// Token counting is free: authenticate and forward, no ledger row.

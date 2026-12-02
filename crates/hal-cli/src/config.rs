@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct FileConfig {
     pub backend: Option<String>,
+    /// "hal" (default) or "claude-code".
+    pub engine: Option<String>,
     pub anthropic: AnthropicCfg,
     pub local: LocalCfg,
     pub mode: Option<String>,
@@ -132,6 +134,7 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
             ($($f:ident).+) => { if l.$($f).+.is_some() { out.$($f).+ = l.$($f).+.clone(); } };
         }
         take!(backend);
+        take!(engine);
         take!(mode);
         take!(sandbox);
         take!(allow_network);

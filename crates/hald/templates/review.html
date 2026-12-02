@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Review · HAL{% endblock %}
+{% block content %}
+<h1>Review</h1>
+<p class="sub">Proposals from each team's nightly dream, built from synced sessions and the Commons. Nothing changes until you accept it; every playbook change is versioned.</p>
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <h2 style="margin:0">Open proposals</h2>
+    <button hx-post="/console/review/dream" hx-target="#flash">Dream now</button>
+  </div>
+  {% if open.is_empty() %}<p class="muted">Nothing to review.</p>{% else %}
+  <div class="scroll"><table>
+    <thead><tr><th>Team</th><th>Proposal</th><th>Evidence</th><th>Opened</th><th></th></tr></thead>
+    <tbody>
+    {% for p in open %}
+    <tr>
+      <td>{{ p.team }}</td>
+      <td><strong>{{ p.title }}</strong>{% if !p.line.is_empty() %}<br><span class="mono muted">{{ p.line }}</span>{% endif %}</td>
+      <td>{{ p.evidence }}</td>
+      <td>{{ p.opened }}</td>
+      <td style="white-space:nowrap">
+        <button hx-post="/console/review/{{ p.id }}/accept" hx-target="#flash">Accept</button>
+        <button class="danger" hx-post="/console/review/{{ p.id }}/reject" hx-target="#flash">Reject</button>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</div>
+<div class="card">
+  <h2>Team playbooks</h2>
+  {% if playbooks.is_empty() %}<p class="muted">No playbook lines accepted yet.</p>{% endif %}
+  {% for pb in playbooks %}
+  <h3 style="margin:12px 0 4px">{{ pb.team }} <span class="muted">v{{ pb.version }} · {{ pb.lines.len() }}/200 lines</span></h3>
+  <ul>{% for l in pb.lines %}<li>{{ l }}</li>{% endfor %}</ul>
+  {% endfor %}
+</div>
+<div class="card">
+  <h2>Recent decisions</h2>
+  {% if decided.is_empty() %}<p class="muted">None yet.</p>{% else %}
+  <div class="scroll"><table>
+    <thead><tr><th>Team</th><th>Proposal</th><th>Decision</th><th>By</th><th>When</th></tr></thead>
+    <tbody>
+    {% for d in decided %}
+    <tr><td>{{ d.team }}</td><td>{{ d.title }}</td><td>{{ d.status }} · <span class="muted">{{ d.note }}</span></td><td>{{ d.by }}</td><td>{{ d.when }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</div>
+{% endblock %}

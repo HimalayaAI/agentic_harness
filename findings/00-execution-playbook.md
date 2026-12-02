@@ -784,3 +784,32 @@ The tools confirm file dependencies against the working copy (`git hash-object`)
 - **Tests:** a real stdio MCP server (Python fixture) covers the handshake, a call (Devanagari round-trips), and a rewritten description blocked. The week-6 exit check "a changed MCP tool description is blocked" is met.
 - **Deferred:** the org catalog served by `hald`, `defer_loading` with tool search, sandboxing MCP servers, and HTTP transports.
 
+## 24. Claude Code bridge and the self-improving loop (2026-12-02)
+
+**Bridge (§10).** `hal --engine claude-code` (or `engine = "claude-code"`) runs each turn on the `claude` CLI, inside HAL's agent, so the TUI, headless runs and job runners all support it.
+- **Isolation:** `-p --bare`, which skips hooks, CLAUDE.md discovery, plugins and keychain reads, so no repo-provided hook or MCP server runs silently. Also an empty `--strict-mcp-config`, explicit `--settings`, and a per-session `CLAUDE_CONFIG_DIR`.
+- **Routing:** `ANTHROPIC_BASE_URL` points at the gateway, and the key comes only from `apiKeyHelper` = `hal token`; any `ANTHROPIC_API_KEY` is removed. `--max-budget-usd` and `--max-turns` follow HAL's limits. `--resume` continues Claude Code's own session.
+- **Approvals:** over the stream-json control protocol. Each `can_use_tool` request becomes a HAL policy decision on a mapped call (Read/Glob/Grep → read; Write/Edit → write with path; Bash → external with the command; anything else → external). "Ask" goes to the person through the usual card, and HAL answers allow or deny with its reason.
+- **Mirroring:** text deltas, tools, usage and the end become HAL events, badged "mirrored: Claude Code". Every stream line is journaled as a child session.
+- **Checked against the real CLI.** Claude Code 2.1.334 ran with exactly these flags against a local mock Messages API: the key came from the helper (`x-api-key: hal_vt_…`), the gateway URL was honoured, and `control_request`/`control_response` round-tripped. HAL denying `rm -rf build` reached the model as "HAL policy: …" and appeared in `permission_denials`. The real `hal --engine claude-code -p` run printed the mirrored tools and the denial.
+- **Known limit:** calls Claude Code itself treats as read-only (plain reads, `echo`) don't reach the host even in `manual` mode. This matches HAL's own policy (workspace reads and read-only commands are allowed), and `--bare` confines file tools to the workspace.
+- **Deferred:** a HAL-managed worktree per bridge session, and a nightly smoke run through the real gateway.
+
+**Self-improving loop v0 (§8).**
+- **Outcome records:** sessions journal a structured `Record::Outcome` (end reason, run facts, lane, class, engine) that session sync carries to `hald`.
+- **The nightly dream** (per team, every 20 hours, not for sealed teams; or "Dream now" in the console) writes **proposals with evidence** to the review queue, one open proposal per subject:
+  - a playbook line for a check command that confirmed the work (Done, check passed) in 3+ sessions;
+  - "keep routine tasks local" at ≥80% local passes over ≥30 routine tasks;
+  - re-verification of reused Commons findings expiring within 7 days.
+- **The one automatic change** is the documented safety valve: routine-local rolls back when the pass rate falls under 70%, and the rollback is recorded.
+- **Console Review page:** open proposals with session counts, accept or reject, recent decisions, and each team's playbook.
+  - Accepting a playbook line appends it (≤200 lines). Every change is a version in `team_playbook_versions`.
+  - Accepting routing sets `team_settings.routine_local`, which clients apply to their route config.
+- **Delivery:** `/v1/hal/me` serves the playbook. The client fetches it once at session start into a "Team playbook" system block inside the cached prefix, so the cache holds all session. Job runs use the job team's playbook, fetched with the run's token.
+- **Exit check (week 7):** "a dream proposal is accepted in the console and appears in the next session's playbook", met by an integration test (synced outcomes → dream → console accept with CSRF → `/v1/hal/me`) plus a core test that the line is in the cached system prompt.
+- **Deferred:**
+  - the model-written dream on the Batch API (merges, contradictions, skill candidates over untainted transcripts);
+  - Commons verify → t2 by re-running a finding's script in a job;
+  - retrieval-tuning reports;
+  - the eval gate on playbook changes (pass^k ≥ baseline).
+

@@ -79,6 +79,11 @@ pub struct RunArgs {
     /// Workspace directory (default: current directory).
     #[arg(long, short = 'C', global = true)]
     pub cwd: Option<PathBuf>,
+    /// Run turns on HAL's own loop (default) or on Claude Code
+    /// (`claude-code`: the `claude` CLI, isolated, routed through the
+    /// gateway, with HAL deciding permissions).
+    #[arg(long, global = true)]
+    pub engine: Option<String>,
     /// Resume a session: a path to its .jsonl, or no value for the latest in this workspace.
     #[arg(long, num_args = 0..=1, default_missing_value = "latest")]
     pub resume: Option<String>,
@@ -143,6 +148,8 @@ enum Cmd {
     Jobs(jobs::JobsCmd),
     /// Follow a job run's output as it happens.
     Attach { run: String },
+    /// Print the gateway token (Claude Code's apiKeyHelper for the bridge).
+    Token,
     /// MCP servers: list their tools, and pin (trust) their definitions.
     #[command(subcommand)]
     Mcp(mcp_cmd::McpCmd),
@@ -229,6 +236,14 @@ async fn run(cli: Cli) -> Result<i32> {
         Some(Cmd::Jobs(cmd)) => jobs::jobs(cmd).await,
         Some(Cmd::Attach { run }) => jobs::attach(&run).await,
         Some(Cmd::Mcp(cmd)) => mcp_cmd::run(cmd).await,
+        Some(Cmd::Token) => {
+            let t = std::env::var("HAL_TOKEN")
+                .ok()
+                .or_else(|| gateway::load_credentials().map(|c| c.token))
+                .context("not logged in to a gateway")?;
+            println!("{t}");
+            Ok(0)
+        }
         Some(Cmd::Runner { once, poll }) => jobs::runner(once, poll).await,
         Some(Cmd::Yeti) => {
             hal_tui::showcase::yeti_sheet().await?;
@@ -566,6 +581,9 @@ pub async fn build_agent_with(
 ) -> Result<Agent> {
     let ws = workspace(&args.cwd)?;
     let cfg = config::load(&ws)?;
+    // A given provider means someone else's identity (a job run): the
+    // caller sets the team state for that identity.
+    let own_identity = provider.is_none();
     let (provider, model) = match provider {
         Some(p) => p,
         None => build_provider(args, &cfg, !args.json).await?,
@@ -691,6 +709,62 @@ pub async fn build_agent_with(
         agent.set_route(r);
     }
     agent.notes = notes;
+    // The team's playbook and routing switch, accepted in the console
+    // (findings/00 §8). Fetched once, so the prompt cache holds all session.
+    if own_identity && let Some(team) = gateway::team_state().await {
+        if !team.playbook.is_empty() {
+            agent.set_playbook(team.playbook);
+        }
+        if let Some(r) = agent.route.as_mut() {
+            r.routine_local |= team.routine_local;
+        }
+    }
+    // The Claude Code engine (findings/00 §10).
+    let engine = args
+        .engine
+        .clone()
+        .or(cfg.engine.clone())
+        .unwrap_or_else(|| "hal".into());
+    match engine.as_str() {
+        "hal" => {}
+        "claude-code" | "claude_code" | "cc" => {
+            let claude = which("claude").context(
+                "--engine claude-code needs the `claude` CLI on PATH (https://claude.com/claude-code)",
+            )?;
+            let creds = gateway::load_credentials();
+            let gw = std::env::var("HAL_GATEWAY_URL")
+                .ok()
+                .or_else(|| creds.as_ref().map(|c| c.gateway_url.clone()));
+            let key_helper = gw.as_ref().map(|_| {
+                format!(
+                    "{} token",
+                    std::env::current_exe()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|_| "hal".into())
+                )
+            });
+            let id = agent.session_id().unwrap_or("default").to_string();
+            agent.bridge = Some(hal_core::bridge::ClaudeBridge::new(
+                hal_core::bridge::BridgeCfg {
+                    claude,
+                    base_url: gw,
+                    key_helper,
+                    model: args
+                        .model
+                        .clone()
+                        .or(cfg.anthropic.model.clone())
+                        .unwrap_or_else(|| "claude-opus-5-5".into()),
+                    max_turns: agent.cfg.max_iterations,
+                    config_dir: dirs::data_dir()
+                        .unwrap_or_else(|| PathBuf::from("."))
+                        .join("hal")
+                        .join("bridge")
+                        .join(id),
+                },
+            ));
+        }
+        o => bail!("unknown engine '{o}' (hal | claude-code)"),
+    }
     if let (Some(c), Some(id)) = (&commons, agent.session_id()) {
         *c.session.lock().unwrap() = Some(id.to_string());
     }
@@ -760,4 +834,18 @@ async fn doctor(args: &RunArgs) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// A program on PATH, like `command -v`.
+fn which(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH")?
+        .to_str()?
+        .split(':')
+        .map(|d| std::path::Path::new(d).join(name))
+        .find(|p| {
+            use std::os::unix::fs::PermissionsExt;
+            p.metadata()
+                .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        })
 }

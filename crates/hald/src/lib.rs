@@ -14,6 +14,7 @@ pub mod commons;
 pub mod console;
 pub mod db;
 pub mod gateway;
+pub mod improve;
 pub mod jobs;
 pub mod tokens;
 

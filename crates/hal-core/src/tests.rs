@@ -631,3 +631,34 @@ async fn an_allowed_call_resets_the_streak_but_not_the_total() {
     assert_eq!(r, EndReason::DenialLimit);
     assert_eq!(h.agent.cfg.denial_limit, Some((3, 4)));
 }
+
+#[tokio::test]
+async fn team_playbook_reaches_the_cached_system_prompt() {
+    let script = Scripted::new(vec![turn("ok", &[])]);
+    let mut h = harness(script, Mode::Ask);
+    h.agent.set_playbook(vec![
+        "To verify a change here, run `cargo test` (it confirmed the work in 3 sessions).".into(),
+    ]);
+    let (r, _) = drive(&mut h, "hi", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::Done);
+    let reqs = h.provider.requests.lock().unwrap();
+    let sys: Vec<&str> = reqs[0].system.iter().map(|b| b.text.as_str()).collect();
+    let pb = sys
+        .iter()
+        .position(|t| t.starts_with("# Team playbook"))
+        .expect("playbook block");
+    assert!(sys[pb].contains("- To verify a change here, run `cargo test`"));
+    // It sits inside the cached prefix: the breakpoint is on the last block.
+    assert_eq!(pb, sys.len() - 1);
+    assert!(reqs[0].system.last().unwrap().cache.is_some());
+    // And the session log records the outcome for the next dream.
+    let raw = std::fs::read_to_string(h.agent.session_path().unwrap()).unwrap();
+    let outcome: serde_json::Value = raw
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["type"] == "outcome")
+        .unwrap();
+    assert_eq!(outcome["reason"], "Done");
+    assert_eq!(outcome["engine"], "hal");
+    assert_eq!(outcome["class"], "routine");
+}

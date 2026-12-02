@@ -328,6 +328,55 @@ fn uuid_like(s: &str) -> bool {
         })
 }
 
+/// What the team has accepted: its playbook and routing switch.
+pub struct TeamState {
+    pub playbook: Vec<String>,
+    pub routine_local: bool,
+}
+
+/// `/v1/hal/me` for the team state (None when not logged in or unreachable
+/// within 3 s: work never waits on the gateway).
+pub async fn team_state() -> Option<TeamState> {
+    let creds = load_credentials();
+    let base = std::env::var("HAL_GATEWAY_URL")
+        .ok()
+        .or_else(|| creds.as_ref().map(|c| c.gateway_url.clone()))?;
+    let token = std::env::var("HAL_TOKEN")
+        .ok()
+        .or_else(|| creds.map(|c| c.token))?;
+    team_state_with(&base, &token).await
+}
+
+/// The team state for a given token (a job run's token: the job's team).
+pub async fn team_state_with(base: &str, token: &str) -> Option<TeamState> {
+    let v: Value = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .ok()?
+        .get(format!("{}/v1/hal/me", base.trim_end_matches('/')))
+        .header("x-api-key", token)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    Some(TeamState {
+        playbook: v["playbook"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|l| l.as_str().map(str::to_string))
+                    .take(200)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        routine_local: v["routine_local"] == true,
+    })
+}
+
 /// For the TUI: fetch this user's gateway budget (None when not logged in to
 /// a gateway, or when it can't be reached within 3 s).
 pub fn budget_source() -> Option<hal_tui::BudgetSource> {

@@ -121,6 +121,12 @@ async fn main() -> Result<()> {
                         Ok(_) => {}
                         Err(e) => tracing::warn!("scheduler: {e}"),
                     }
+                    // The nightly per-team dream (once per 20 h per team).
+                    match hald::improve::dream_due(&sched_pool).await {
+                        Ok(n) if n > 0 => tracing::info!(proposals = n, "dream proposals opened"),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!("dream: {e}"),
+                    }
                     match hald::jobs::reap_stale(&sched_pool).await {
                         Ok(n) if n > 0 => {
                             tracing::warn!(runs = n, "reaped runs whose runner stopped responding")
