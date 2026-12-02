@@ -322,6 +322,9 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
         app.s.yeti = false;
     }
     replay(&mut app, &agent.messages);
+    for n in &agent.notes {
+        app.startup_note(n);
+    }
 
     let (budget_tx, mut budget_rx) = mpsc::unbounded_channel::<Budget>();
     let refresh_budget = {

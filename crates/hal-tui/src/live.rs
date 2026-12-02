@@ -1495,6 +1495,22 @@ impl Live {
         Action::None
     }
 
+    /// A notice from session setup (e.g. a blocked MCP tool), shown on the
+    /// home screen's flash line and kept in the transcript.
+    pub fn startup_note(&mut self, text: &str) {
+        let tone = if text.contains("BLOCKED") {
+            Tone::Bad
+        } else {
+            Tone::Warn
+        };
+        self.s.blocks.push(Block::Notice {
+            tone,
+            title: text.to_string(),
+            body: String::new(),
+        });
+        self.say(text.to_string());
+    }
+
     /// The input as one line (newlines shown as ⏎) and the cursor's char
     /// index in that line.
     fn shown_input(&self) -> (String, Option<usize>) {

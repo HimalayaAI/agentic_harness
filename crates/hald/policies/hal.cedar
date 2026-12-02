@@ -25,3 +25,17 @@ when { principal.role == "member" || principal.role == "admin" };
 // stay on their machine.
 forbid (principal, action in [Hal::Action::"admin", Hal::Action::"sync_session", Hal::Action::"commons_write"], resource)
 when { principal.role == "guest" };
+
+// Jobs: members and admins define and trigger them; runner machines (and
+// only they) claim and execute runs.
+permit (principal, action == Hal::Action::"use_jobs", resource)
+when { principal.role == "member" || principal.role == "admin" };
+permit (principal, action == Hal::Action::"run_jobs", resource)
+when { principal.role == "runner" };
+
+// A runner's own token only claims and reports runs; each run spends through
+// a short-lived token minted for the job's owner and team.
+forbid (principal, action in [Hal::Action::"use_claude", Hal::Action::"admin",
+                              Hal::Action::"commons_read", Hal::Action::"commons_write",
+                              Hal::Action::"sync_session", Hal::Action::"use_jobs"], resource)
+when { principal.role == "runner" };

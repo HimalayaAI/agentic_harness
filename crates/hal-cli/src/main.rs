@@ -4,6 +4,8 @@ mod config;
 mod eval;
 mod gateway;
 mod headless;
+mod jobs;
+mod mcp_cmd;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -136,6 +138,23 @@ enum Cmd {
     /// Administer users, teams, tokens and budgets on the gateway.
     #[command(subcommand)]
     Admin(gateway::AdminCmd),
+    /// Unattended jobs: define, schedule, run, and read results.
+    #[command(subcommand)]
+    Jobs(jobs::JobsCmd),
+    /// Follow a job run's output as it happens.
+    Attach { run: String },
+    /// MCP servers: list their tools, and pin (trust) their definitions.
+    #[command(subcommand)]
+    Mcp(mcp_cmd::McpCmd),
+    /// Execute queued job runs on this machine (needs a runner token).
+    Runner {
+        /// Take at most one run, then exit.
+        #[arg(long)]
+        once: bool,
+        /// Seconds between polls when idle.
+        #[arg(long, default_value_t = 10)]
+        poll: u64,
+    },
 }
 
 fn main() {
@@ -207,6 +226,10 @@ async fn run(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Some(Cmd::Admin(cmd)) => gateway::admin(cmd).await,
+        Some(Cmd::Jobs(cmd)) => jobs::jobs(cmd).await,
+        Some(Cmd::Attach { run }) => jobs::attach(&run).await,
+        Some(Cmd::Mcp(cmd)) => mcp_cmd::run(cmd).await,
+        Some(Cmd::Runner { once, poll }) => jobs::runner(once, poll).await,
         Some(Cmd::Yeti) => {
             hal_tui::showcase::yeti_sheet().await?;
             Ok(0)
@@ -530,9 +553,23 @@ async fn first_local_model(base: &str) -> Result<String> {
 }
 
 pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Result<Agent> {
+    build_agent_with(args, headless, with_log, None).await
+}
+
+/// `build_agent`, optionally with a given provider (job runs use a token
+/// minted for the job's owner instead of this machine's credentials).
+pub async fn build_agent_with(
+    args: &RunArgs,
+    headless: bool,
+    with_log: bool,
+    provider: Option<(Arc<dyn Provider>, String)>,
+) -> Result<Agent> {
     let ws = workspace(&args.cwd)?;
     let cfg = config::load(&ws)?;
-    let (provider, model) = build_provider(args, &cfg, !args.json).await?;
+    let (provider, model) = match provider {
+        Some(p) => p,
+        None => build_provider(args, &cfg, !args.json).await?,
+    };
 
     let mut sandbox = SandboxConfig::new(&ws);
     sandbox.enabled = !args.no_sandbox && cfg.sandbox.unwrap_or(true);
@@ -572,6 +609,13 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
     // the policy allows (guests: the org-wide shelf), saving for members.
     let commons = gateway::CommonsClient::from_login(&model).map(std::sync::Arc::new);
     let mut extra: Vec<std::sync::Arc<dyn hal_tools::Tool>> = vec![];
+    // MCP servers from the user's config; only tools whose pins hold.
+    let mut notes = vec![];
+    if let Some(servers) = cfg.mcp.servers.as_ref().filter(|s| !s.is_empty()) {
+        let (tools, n) = hal_tools::mcp::load(servers, &hal_tools::mcp::Pins::load()).await;
+        extra.extend(tools);
+        notes = n;
+    }
     if let Some(c) = &commons {
         ctx.commons = Some(c.clone());
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSearch::new()));
@@ -646,6 +690,7 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
     {
         agent.set_route(r);
     }
+    agent.notes = notes;
     if let (Some(c), Some(id)) = (&commons, agent.session_id()) {
         *c.session.lock().unwrap() = Some(id.to_string());
     }

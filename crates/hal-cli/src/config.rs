@@ -20,6 +20,14 @@ pub struct FileConfig {
     pub network: NetworkCfg,
     pub routing: RoutingCfg,
     pub sync: SyncCfg,
+    pub mcp: McpCfg,
+}
+
+/// MCP servers (user config only: a repository can't make HAL launch programs).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct McpCfg {
+    pub servers: Option<std::collections::BTreeMap<String, hal_tools::mcp::ServerCfg>>,
 }
 
 /// Session sync to the gateway's session store (findings/00 §9).
@@ -104,6 +112,12 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         // A repository must not grant itself network access: a cloned repo
         // controls this file, and an allowlisted domain is an exfiltration
         // channel. Network grants come only from the user (findings/00 §1.6).
+        if w.mcp.servers.take().is_some() {
+            eprintln!(
+                "hal: ignoring [mcp.servers] in {} (only your user config can add MCP servers)",
+                ws_path.display()
+            );
+        }
         if w.network.allow.take().is_some() {
             eprintln!(
                 "hal: ignoring network.allow in {} (only your user config or --allow-domain can grant network access)",
@@ -130,6 +144,7 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(routing.claude_model);
         take!(routing.effort);
         take!(sync.sessions);
+        take!(mcp.servers);
         take!(anthropic.base_url);
         take!(anthropic.model);
         take!(anthropic.effort);

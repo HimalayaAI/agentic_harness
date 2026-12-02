@@ -10,6 +10,7 @@
 pub mod bash;
 pub mod commons;
 pub mod fs;
+pub mod mcp;
 pub mod todo;
 
 use async_trait::async_trait;

@@ -14,6 +14,7 @@ pub mod commons;
 pub mod console;
 pub mod db;
 pub mod gateway;
+pub mod jobs;
 pub mod tokens;
 
 use axum::Router;
@@ -67,6 +68,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/messages/count_tokens", post(gateway::count_tokens))
         .route("/v1/hal/me", get(gateway::me))
         .route("/v1/hal/sessions", get(gateway::list_sessions))
+        .route("/v1/hal/jobs", get(jobs::list).post(jobs::create))
+        .route("/v1/hal/jobs/{key}/run", post(jobs::run_now))
+        .route("/v1/hal/jobs/{key}/disable", post(jobs::disable))
+        .route("/v1/hal/runs/{id}", get(jobs::run_events))
+        .route("/v1/hal/notifications", get(jobs::notifications))
+        .route("/v1/hal/runner/claim", post(jobs::runner_claim))
+        .route("/v1/hal/runner/runs/{id}/events", post(jobs::runner_events))
+        .route("/v1/hal/runner/runs/{id}/finish", post(jobs::runner_finish))
         .route("/v1/hal/commons/search", post(commons::search))
         .route("/v1/hal/commons/findings", post(commons::save))
         .route("/v1/hal/commons/findings/{id}", get(commons::get))

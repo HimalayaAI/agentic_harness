@@ -756,3 +756,31 @@ The tools confirm file dependencies against the working copy (`git hash-object`)
 - session taint tracking feeding `tainted`;
 - the 100-query retrieval eval (06 §5.8), which is needed before trusting any embedding choice.
 
+## 23. Jobs, schedules and MCP (2026-12-02)
+
+**Jobs.** The week-6 exit check, "a nightly eval job runs unattended and reports", is met by an integration test that drives the real binaries.
+- **hald:**
+  - **Jobs** carry a prompt, a git repo and ref, a model, a budget (1 cent to $100) and an optional 5-field UTC cron, and have UUIDv7 ids. Names are unique per team.
+  - **Runs** go through a queue claimed with `FOR UPDATE SKIP LOCKED`, so concurrent runners never share a run (tested). A partial unique index allows one queued or running run per job, so schedules never pile up and a manual run while one is queued returns that run. Missed slots aren't replayed.
+  - **Heartbeats:** a run is reaped after 5 minutes without one and retried up to 3 attempts in total.
+  - **Events** are line-keyed and idempotent, with gaps refused, like session sync. The outbox notifies the owner.
+- **Unattended work is billed and capped like the owner's own:** each claim mints a 3-hour token for the job's owner and team, revoked when the run ends or is reaped.
+- **Cedar:** `use_jobs` (members, admins); `run_jobs` (the new `runner` role only). A runner's own token can do nothing else, not even spend.
+- **`hal runner`:**
+  - clones on the host; the agent never gets network;
+  - refuses to run without bubblewrap;
+  - runs the agent headless in auto mode with the job's budget;
+  - denies any question (unattended), keeps escalations local;
+  - streams events every second (which doubles as the heartbeat);
+  - reports the reason, run facts, cost and summary.
+- **CLI:** `hal jobs add|list|run|disable|inbox`, and `hal attach <run>`, which replays and follows a run.
+- **Test:** a real `hald` on Postgres, a scripted upstream, a real git repo, and `hal runner --once`. The cron fires; the run writes `REPORT.md` sandboxed; the ledger bills the owner's team; the run token ends; `hal attach` replays the output; `hal jobs inbox` shows "8/10 passed".
+- **Deferred:** a gVisor container per job on a runner VM (bubblewrap meanwhile), Git credentials for private repos (deploy keys on the runner), and the console's jobs page.
+
+**MCP client** (rmcp `=3.12.0`).
+- **Configuration:** servers come from `[mcp.servers.<name>]` in the user's config only. A workspace config can't add servers (it's ignored with a warning), because a cloned repo mustn't make HAL launch programs.
+- **Pins:** `hal mcp trust <name>` pins sha256(canonical {name, description, inputSchema}) per tool, stored in the user's data dir. At startup only tools whose pins hold are loaded, as `mcp__<server>__<tool>`. A new tool waits for trust; a changed one is **BLOCKED** and the user is told (TUI notice, or a headless warning). `hal mcp list` shows the state per tool.
+- **Calls** are external effects: they ask, with a session grant available. Results are fenced in `<mcp_result>` as data.
+- **Tests:** a real stdio MCP server (Python fixture) covers the handshake, a call (Devanagari round-trips), and a rewritten description blocked. The week-6 exit check "a changed MCP tool description is blocked" is met.
+- **Deferred:** the org catalog served by `hald`, `defer_loading` with tool search, sandboxing MCP servers, and HTTP transports.
+

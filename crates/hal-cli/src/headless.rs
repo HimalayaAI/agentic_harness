@@ -201,6 +201,11 @@ pub async fn drive(
 }
 
 pub async fn run(mut agent: Agent, prompt: &str, args: &RunArgs) -> Result<i32> {
+    if !args.json {
+        for n in &agent.notes {
+            eprintln!("warning: {n}");
+        }
+    }
     let o = drive(&mut agent, prompt, args.json, false, args.yes).await;
     if let (Some(id), false) = (agent.session_id(), args.json) {
         eprintln!("session {id} · resume with: hal --resume");
@@ -220,7 +225,7 @@ pub async fn run(mut agent: Agent, prompt: &str, args: &RunArgs) -> Result<i32> 
     })
 }
 
-fn event_json(ev: &AgentEvent) -> Option<serde_json::Value> {
+pub fn event_json(ev: &AgentEvent) -> Option<serde_json::Value> {
     Some(match ev {
         AgentEvent::Delta(d) => json!({"type": "delta", "delta": d}),
         AgentEvent::AssistantDone { text } => json!({"type": "assistant", "text": text}),

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+dirs = "7.0.0"
+rmcp = { version = "=3.12.0", features = ["client", "transport-child-process"] }
+sha2 = "0.11.3"
 anyhow = "1.0.105"
 async-trait = "0.1.92"
 globset = "0.4.22"

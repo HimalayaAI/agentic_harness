@@ -110,6 +110,26 @@ async fn main() -> Result<()> {
             if upstream_key.is_none() {
                 tracing::warn!("no HALD_UPSTREAM_KEY: /v1/messages will return 503");
             }
+            // Schedules and stuck runs, every 20 seconds.
+            let sched_pool = pool.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(20));
+                loop {
+                    tick.tick().await;
+                    match hald::jobs::schedule_due(&sched_pool, chrono::Utc::now()).await {
+                        Ok(n) if n > 0 => tracing::info!(runs = n, "queued scheduled runs"),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!("scheduler: {e}"),
+                    }
+                    match hald::jobs::reap_stale(&sched_pool).await {
+                        Ok(n) if n > 0 => {
+                            tracing::warn!(runs = n, "reaped runs whose runner stopped responding")
+                        }
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!("reaper: {e}"),
+                    }
+                }
+            });
             // Retention: drop transcripts past 30 days, hourly.
             let purge_pool = pool.clone();
             tokio::spawn(async move {

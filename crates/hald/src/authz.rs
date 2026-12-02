@@ -28,6 +28,10 @@ pub enum Action {
     CommonsRead,
     /// Save to the Commons.
     CommonsWrite,
+    /// Create, list and trigger jobs; follow runs.
+    UseJobs,
+    /// Claim and execute job runs (runner machines).
+    RunJobs,
 }
 
 impl Action {
@@ -38,6 +42,8 @@ impl Action {
             Action::SyncSession => "sync_session",
             Action::CommonsRead => "commons_read",
             Action::CommonsWrite => "commons_write",
+            Action::UseJobs => "use_jobs",
+            Action::RunJobs => "run_jobs",
         };
         EntityUid::from_str(&format!(r#"Hal::Action::"{name}""#)).expect("action uid")
     }
@@ -146,6 +152,17 @@ mod tests {
             ("guest", false, CommonsRead, true),
             ("guest", true, CommonsWrite, false),
             ("intern?", true, CommonsRead, false),
+            ("member", false, UseJobs, true),
+            ("member", true, RunJobs, false),
+            ("guest", true, UseJobs, false),
+            ("runner", false, RunJobs, true),
+            // A runner token can't do anything else, not even spend: runs
+            // use the token minted for the job's owner.
+            ("runner", true, UseClaude, false),
+            ("runner", false, Admin, false),
+            ("runner", false, UseJobs, false),
+            ("runner", false, CommonsRead, false),
+            ("runner", false, SyncSession, false),
             // A role the policy doesn't know gets nothing.
             ("intern?", true, Admin, false),
             ("intern?", false, SyncSession, false),

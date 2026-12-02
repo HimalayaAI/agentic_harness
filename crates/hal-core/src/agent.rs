@@ -110,6 +110,9 @@ pub struct Agent {
     denials: (u32, u32),
     /// Set when the denial limit ended the session.
     ended: Option<String>,
+    /// Things the user should see when the session starts (MCP servers
+    /// that failed or have blocked tools, …).
+    pub notes: Vec<String>,
 }
 
 const LOOP_LIMIT: u32 = 3;
@@ -159,6 +162,7 @@ impl Agent {
             fit_noticed: false,
             denials: (0, 0),
             ended: None,
+            notes: vec![],
         }
     }
 

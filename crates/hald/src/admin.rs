@@ -82,11 +82,11 @@ pub async fn create_user(
     Json(b): Json<NewUser>,
 ) -> Response {
     guard!(admin(&s, &h).await);
-    if !["admin", "member", "guest"].contains(&b.role.as_str()) {
+    if !["admin", "member", "guest", "runner"].contains(&b.role.as_str()) {
         return api_error(
             400,
             "invalid_request_error",
-            "role must be admin, member or guest",
+            "role must be admin, member, guest or runner",
         );
     }
     match db::create_user_until(&s.db, &b.email, &b.name, &b.role, b.days).await {
