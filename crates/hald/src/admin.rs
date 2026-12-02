@@ -15,7 +15,7 @@ use sqlx::Row;
 
 async fn admin(state: &AppState, headers: &HeaderMap) -> Result<Principal, Response> {
     let p = principal(state, headers).await?;
-    if !p.is_admin() {
+    if !state.authz.allows(&p, crate::authz::Action::Admin) {
         return Err(api_error(
             403,
             "permission_error",
@@ -384,6 +384,87 @@ pub async fn redeem_invite(State(s): State<AppState>, Json(b): Json<Redeem>) -> 
             "authentication_error",
             "invite code is invalid, already used or expired; ask your admin for a new one",
         ),
+        Err(e) => db_err(e),
+    }
+}
+
+// ------------------------------------------------- device codes (RFC 8628)
+
+#[derive(Deserialize)]
+pub struct DeviceStartReq {
+    #[serde(default)]
+    client_name: String,
+}
+
+/// Public: start a device login. The verification URL is built from the
+/// request's own host, so it matches what the CLI was pointed at.
+pub async fn device_start(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Json(b): Json<DeviceStartReq>,
+) -> Response {
+    let host = h
+        .get("x-forwarded-host")
+        .or_else(|| h.get("host"))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    let scheme = h
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("http");
+    match db::create_device_code(&s.db, &b.client_name).await {
+        Ok(d) => {
+            let uri = format!("{scheme}://{host}/console/device");
+            Json(json!({
+                "device_code": d.device_code,
+                "user_code": d.user_code,
+                "verification_uri": uri,
+                "verification_uri_complete": format!("{uri}?code={}", d.user_code),
+                "expires_in": d.expires_in,
+                "interval": d.interval,
+            }))
+            .into_response()
+        }
+        Err(e) => db_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DevicePollReq {
+    device_code: String,
+    #[serde(default)]
+    client_name: String,
+}
+
+/// Public: the CLI's poll. Errors follow RFC 8628 §3.5 (400 with an OAuth
+/// `error` code) so standard clients understand them.
+pub async fn device_token(State(s): State<AppState>, Json(b): Json<DevicePollReq>) -> Response {
+    let oauth = |code: &str, desc: &str| {
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"error": code, "error_description": desc})),
+        )
+            .into_response()
+    };
+    let name = if b.client_name.is_empty() {
+        "device login"
+    } else {
+        b.client_name.as_str()
+    };
+    match db::poll_device_code(&s.db, &b.device_code, name).await {
+        Ok(db::DevicePoll::Pending) => oauth("authorization_pending", "waiting for approval"),
+        Ok(db::DevicePoll::SlowDown) => oauth("slow_down", "polling too fast"),
+        Ok(db::DevicePoll::Denied) => oauth("access_denied", "the request was denied"),
+        Ok(db::DevicePoll::Expired) => oauth("expired_token", "the code expired or was used"),
+        Ok(db::DevicePoll::Issued(r)) => Json(json!({
+            "token": r.token.secret,
+            "handle": r.token.handle,
+            "email": r.email,
+            "team": r.team,
+            "role": r.role,
+            "expires_at": r.expires_at,
+        }))
+        .into_response(),
         Err(e) => db_err(e),
     }
 }

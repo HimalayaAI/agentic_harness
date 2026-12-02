@@ -120,10 +120,12 @@ enum Cmd {
     ///
     ///   hal login https://hal.lab --invite ABCD-EFGH-JKLM   (from your admin)
     ///   hal login https://hal.lab hal_vt_…                 (a token you were given)
+    /// Sign in to a HAL gateway. With no token or invite, shows a code to
+    /// approve in the gateway's console (device login, RFC 8628).
     Login {
         gateway_url: String,
         /// A token issued to you (`hal_vt_…`).
-        #[arg(required_unless_present = "invite", conflicts_with = "invite")]
+        #[arg(conflicts_with = "invite")]
         token: Option<String>,
         /// A one-time invite code; this machine turns it into its own token.
         #[arg(long)]
@@ -193,7 +195,7 @@ async fn run(cli: Cli) -> Result<i32> {
         }) => match (token, invite) {
             (_, Some(code)) => gateway::login_invite(&gateway_url, &code).await,
             (Some(t), None) => gateway::login(&gateway_url, &t).await,
-            (None, None) => unreachable!("clap requires one"),
+            (None, None) => gateway::login_device(&gateway_url).await,
         },
         Some(Cmd::Logout) => {
             if let Some(p) = gateway::credentials_path().filter(|p| p.exists()) {
@@ -260,7 +262,21 @@ async fn run(cli: Cli) -> Result<i32> {
             let headless = cli.print.is_some();
             let agent = build_agent(&cli.run, headless, true).await?;
             match cli.print {
-                Some(prompt) => headless::run(agent, &prompt, &cli.run).await,
+                Some(prompt) => {
+                    let log = agent.session_path().map(|p| p.to_path_buf());
+                    let code = headless::run(agent, &prompt, &cli.run).await?;
+                    let sync_on = config::load(&workspace(&cli.run.cwd)?)?
+                        .sync
+                        .sessions
+                        .unwrap_or(true);
+                    if let (Some(log), true, Some(_)) =
+                        (log, sync_on, gateway::sync_source(sync_on))
+                        && let Err(e) = gateway::sync_session(&log).await
+                    {
+                        eprintln!("hal: session sync skipped: {e}");
+                    }
+                    Ok(code)
+                }
                 None => {
                     use std::io::IsTerminal;
                     let creds = gateway::load_credentials();
@@ -275,6 +291,12 @@ async fn run(cli: Cli) -> Result<i32> {
                             "local".into()
                         },
                         budget: gateway::budget_source(),
+                        sync: gateway::sync_source(
+                            config::load(&workspace(&cli.run.cwd)?)?
+                                .sync
+                                .sessions
+                                .unwrap_or(true),
+                        ),
                         intro: !cli.run.no_intro
                             && std::io::stdout().is_terminal()
                             && std::io::stdin().is_terminal(),

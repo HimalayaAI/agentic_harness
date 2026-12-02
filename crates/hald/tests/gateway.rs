@@ -484,3 +484,134 @@ async fn guests_expire_get_short_tokens_and_no_lab_claude() {
         .unwrap();
     assert_eq!(resp.status(), 401);
 }
+
+#[tokio::test]
+async fn session_sync_is_idempotent_gapless_and_team_scoped() {
+    let Some(pool) = fresh_db().await else {
+        eprintln!("HALD_TEST_DATABASE_URL not set; skipping");
+        return;
+    };
+    let state = AppState::new(
+        pool.clone(),
+        Config {
+            upstream: "http://127.0.0.1:9".into(),
+            upstream_key: None,
+        },
+    );
+    let base = serve(state).await;
+    let http = reqwest::Client::new();
+    let nlp = db::create_team(&pool, "nlp", None).await.unwrap();
+    let ops = db::create_team(&pool, "ops", None).await.unwrap();
+    let mk = |email: &'static str, role: &'static str| {
+        let pool = pool.clone();
+        async move { db::create_user(&pool, email, "", role).await.unwrap() }
+    };
+    let sita = mk("sita@lab", "member").await;
+    let lead = mk("lead@lab", "member").await;
+    let ram = mk("ram@lab", "member").await;
+    let guest = mk("visitor@uni", "guest").await;
+    db::add_member(&pool, sita, nlp, "member").await.unwrap();
+    db::add_member(&pool, lead, nlp, "lead").await.unwrap();
+    db::add_member(&pool, ram, ops, "member").await.unwrap();
+    db::add_member(&pool, guest, nlp, "member").await.unwrap();
+    let tok = |u, t| {
+        let pool = pool.clone();
+        async move { db::issue_token(&pool, u, t, "", None).await.unwrap().secret }
+    };
+    let (sita_t, lead_t, ram_t, guest_t) = (
+        tok(sita, nlp).await,
+        tok(lead, nlp).await,
+        tok(ram, ops).await,
+        tok(guest, nlp).await,
+    );
+    let line = |i: i64| {
+        json!({"ts": "2026-12-02T10:00:00Z", "type": if i == 0 { "meta" } else { "message" }, "n": i,
+               "message": {"role": "user", "content": [{"type": "text", "text": format!("line {i} नमस्ते")}]}})
+    };
+    let send = |t: String, id: &'static str, from: i64, n: i64| {
+        let http = http.clone();
+        let url = format!("{base}/v1/hal/sessions/{id}/events");
+        async move {
+            let records: Vec<Value> = (from..from + n).map(line).collect();
+            http.post(url)
+                .header("x-api-key", t)
+                .json(&json!({"from": from, "records": records, "workspace": "agentic_harness", "model": "qwen3:8b"}))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let stored = |r: reqwest::Response| async move {
+        let s = r.status().as_u16();
+        let v: Value = r.json().await.unwrap();
+        (s, v["stored"].as_i64().unwrap_or(-1))
+    };
+    let id = "20261202-101500-a1b2c3";
+    assert_eq!(stored(send(sita_t.clone(), id, 0, 3).await).await, (200, 3));
+    // A retry of the same batch, and an overlapping one, store nothing twice.
+    assert_eq!(stored(send(sita_t.clone(), id, 0, 3).await).await, (200, 3));
+    assert_eq!(stored(send(sita_t.clone(), id, 2, 3).await).await, (200, 5));
+    // A batch past the end is refused with where to resend from.
+    assert_eq!(stored(send(sita_t.clone(), id, 9, 1).await).await, (409, 5));
+    let rows: Vec<(i64, String, Value)> = sqlx::query_as(
+        "SELECT e.seq, e.kind, e.body FROM session_events e JOIN sessions s ON s.id = e.session_id
+          WHERE s.client_id = $1 ORDER BY e.seq",
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 5);
+    for (i, (seq, kind, body)) in rows.iter().enumerate() {
+        assert_eq!(*seq, i as i64, "lines are stored at their own numbers");
+        assert_eq!(body, &line(i as i64), "bodies round-trip exactly");
+        assert_eq!(kind, if i == 0 { "meta" } else { "message" });
+    }
+    // The same client id from another user is a different session.
+    assert_eq!(stored(send(ram_t.clone(), id, 0, 1).await).await, (200, 1));
+    // Guests don't sync; bad ids are refused.
+    assert_eq!(send(guest_t.clone(), "g1", 0, 1).await.status(), 403);
+    assert_eq!(
+        send(sita_t.clone(), "../etc", 0, 1).await.status().as_u16() / 100,
+        4
+    );
+
+    let list = |t: String| {
+        let http = http.clone();
+        let url = format!("{base}/v1/hal/sessions");
+        async move {
+            let v: Vec<Value> = http
+                .get(url)
+                .header("x-api-key", t)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let mut e: Vec<String> = v
+                .iter()
+                .map(|r| r["email"].as_str().unwrap().to_string())
+                .collect();
+            e.sort();
+            e
+        }
+    };
+    assert_eq!(list(sita_t).await, vec!["sita@lab"], "own sessions");
+    assert_eq!(
+        list(lead_t).await,
+        vec!["sita@lab"],
+        "a lead sees their team's"
+    );
+    assert_eq!(list(ram_t).await, vec!["ram@lab"], "not another team's");
+
+    // Retention drops sessions idle for more than 30 days.
+    sqlx::query(
+        "UPDATE sessions SET last_event_at = now() - interval '31 days' WHERE user_id = $1",
+    )
+    .bind(ram)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(db::purge_old_sessions(&pool).await.unwrap(), 1);
+}

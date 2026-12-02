@@ -58,8 +58,8 @@ pub async fn principal(state: &AppState, headers: &HeaderMap) -> Result<Principa
 
 /// Guests don't use the lab's Claude unless an admin allowed it (§9):
 /// they run local models, or their own key, which never reaches the lab.
-fn no_claude(p: &Principal) -> Option<Response> {
-    (!p.claude_access).then(|| {
+fn no_claude(state: &AppState, p: &Principal) -> Option<Response> {
+    (!state.authz.allows(p, crate::authz::Action::UseClaude)).then(|| {
         api_error(
             403,
             "permission_error",
@@ -87,7 +87,21 @@ pub async fn messages(State(state): State<AppState>, headers: HeaderMap, body: B
         Ok(p) => p,
         Err(r) => return r,
     };
-    if let Some(r) = no_claude(&p) {
+    // One span per request; metadata only (§9). Settlement records into it.
+    let span = tracing::info_span!(
+        "gateway.request",
+        hal.user = %p.user_id,
+        hal.team = %p.team_id,
+        hal.role = %p.role,
+        gen_ai.request.model = tracing::field::Empty,
+        hal.reserved_micros = tracing::field::Empty,
+        hal.cost_micros = tracing::field::Empty,
+        gen_ai.usage.input_tokens = tracing::field::Empty,
+        gen_ai.usage.output_tokens = tracing::field::Empty,
+        http.upstream_status = tracing::field::Empty,
+        hal.outcome = tracing::field::Empty,
+    );
+    if let Some(r) = no_claude(&state, &p) {
         return r;
     }
     let Ok(req) = serde_json::from_slice::<Value>(&body) else {
@@ -126,7 +140,9 @@ pub async fn messages(State(state): State<AppState>, headers: HeaderMap, body: B
             return api_error(500, "api_error", format!("hald database: {e}"));
         }
     };
-    tracing::debug!(user = %p.email, team = %p.team, model, reserved = res.reserved_micros, "reserved");
+    span.record("gen_ai.request.model", model.as_str());
+    span.record("hal.reserved_micros", res.reserved_micros);
+    tracing::debug!(parent: &span, model, reserved = res.reserved_micros, "reserved");
 
     let mut up = state
         .http
@@ -150,6 +166,7 @@ pub async fn messages(State(state): State<AppState>, headers: HeaderMap, body: B
         db: state.db.clone(),
         ledger_id: res.ledger_id,
         model: model.clone(),
+        span: span.clone(),
     };
     let resp = match up.send().await {
         Ok(r) => r,
@@ -223,7 +240,7 @@ pub async fn count_tokens(
     match principal(&state, &headers).await {
         Err(r) => return r,
         Ok(p) => {
-            if let Some(r) = no_claude(&p) {
+            if let Some(r) = no_claude(&state, &p) {
                 return r;
             }
         }
@@ -262,6 +279,7 @@ struct SettleCtx {
     db: PgPool,
     ledger_id: i64,
     model: String,
+    span: tracing::Span,
 }
 
 impl SettleCtx {
@@ -273,6 +291,17 @@ impl SettleCtx {
             upstream_status: status,
             request_id,
         };
+        self.span.record("hal.cost_micros", s.cost_micros);
+        self.span
+            .record("gen_ai.usage.input_tokens", s.usage.input_tokens);
+        self.span
+            .record("gen_ai.usage.output_tokens", s.usage.output_tokens);
+        if let Some(st) = status {
+            self.span.record("http.upstream_status", st);
+        }
+        self.span
+            .record("hal.outcome", if ok { "settled" } else { "failed" });
+        tracing::info!(parent: &self.span, cost_micros = s.cost_micros, ok, "settled");
         if let Err(e) = db::settle(&self.db, self.ledger_id, &s).await {
             tracing::error!(ledger_id = self.ledger_id, "settle failed: {e}");
         }
@@ -390,5 +419,72 @@ mod tests {
             (a.input_tokens, a.output_tokens, a.cache_read_input_tokens),
             (100, 42, 50)
         );
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct SyncBody {
+    /// Line number of the first record in `records`.
+    from: i64,
+    records: Vec<Value>,
+    #[serde(default)]
+    workspace: String,
+    #[serde(default)]
+    model: String,
+}
+
+/// Upload lines of a session log (findings/00 §9: transcripts in the
+/// session-viewer store, team ACL, 30-day retention). Guests don't sync.
+pub async fn sync_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(client_id): axum::extract::Path<String>,
+    axum::Json(b): axum::Json<SyncBody>,
+) -> Response {
+    use axum::response::IntoResponse;
+    let p = match principal(&state, &headers).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if !state.authz.allows(&p, crate::authz::Action::SyncSession) {
+        return api_error(
+            403,
+            "permission_error",
+            "this account's sessions stay on its machine (guests don't sync)",
+        );
+    }
+    let ok_id = !client_id.is_empty()
+        && client_id.len() <= 128
+        && client_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    if !ok_id || b.from < 0 || b.records.len() > 2000 {
+        return api_error(
+            400,
+            "invalid_request_error",
+            "bad session id, offset or batch size",
+        );
+    }
+    match db::sync_session(&state.db, &p, &client_id, &b.workspace, &b.model, b.from, &b.records).await {
+        Ok(db::SyncResult::Stored(n)) => axum::Json(serde_json::json!({"stored": n})).into_response(),
+        Ok(db::SyncResult::Gap(n)) => (
+            axum::http::StatusCode::CONFLICT,
+            axum::Json(serde_json::json!({"stored": n, "error": {"type": "gap", "message": format!("resend from line {n}")}})),
+        )
+            .into_response(),
+        Err(e) => api_error(500, "api_error", format!("hald database: {e}")),
+    }
+}
+
+/// Sessions the caller may see (own; team's for leads; all for admins).
+pub async fn list_sessions(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    use axum::response::IntoResponse;
+    let p = match principal(&state, &headers).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    match db::visible_sessions(&state.db, &p, 100).await {
+        Ok(rows) => axum::Json(rows).into_response(),
+        Err(e) => api_error(500, "api_error", format!("hald database: {e}")),
     }
 }

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Approve a device · HAL</title>
+<style>
+:root { color-scheme: light; --bg:#f6f6f4; --surface:#fff; --border:#e2e2de; --text:#191919; --text-2:#666; --accent:#257de0; --bad:#c62f2f; --bad-bg:#fdecec; --good:#0f7b3a; --good-bg:#e8f5ec; }
+@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) { color-scheme: dark; --bg:#121212; --surface:#191919; --border:#2e2e2e; --text:#efefef; --text-2:#9c9c9c; --accent:#338ced; --bad:#ef6b6b; --bad-bg:#3a1d1d; --good:#5cc98a; --good-bg:#16301f; } }
+:root[data-theme="dark"] { color-scheme: dark; --bg:#121212; --surface:#191919; --border:#2e2e2e; --text:#efefef; --text-2:#9c9c9c; --accent:#338ced; --bad:#ef6b6b; --bad-bg:#3a1d1d; --good:#5cc98a; --good-bg:#16301f; }
+body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--text);
+  font:14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding:16px; }
+.box { width:100%; max-width:420px; background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:28px; }
+h1 { font-size:18px; margin:0 0 4px; } p { color:var(--text-2); margin:0 0 16px; }
+label { display:block; font-size:12px; color:var(--text-2); margin:12px 0 6px; }
+input, select { width:100%; box-sizing:border-box; font:inherit; padding:9px 10px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); }
+input.code { font:600 20px ui-monospace, Menlo, monospace; letter-spacing:.12em; text-align:center; text-transform:uppercase; }
+input:focus, select:focus, button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.row { display:flex; gap:8px; margin-top:16px; }
+button { flex:1; padding:9px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--text); font:inherit; font-weight:600; cursor:pointer; }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+.who { background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:10px 12px; }
+.who b { font-family:ui-monospace, Menlo, monospace; }
+.err { background:var(--bad-bg); color:var(--bad); padding:9px 12px; border-radius:6px; margin-top:14px; }
+.ok { background:var(--good-bg); color:var(--good); padding:9px 12px; border-radius:6px; margin-top:14px; }
+.foot { margin:16px 0 0; font-size:12px; }
+</style>
+</head>
+<body hx-headers='{"x-csrf-token": "{{ csrf }}"}'>
+<div class="box">
+  <h1>Approve a device</h1>
+  {% if let Some(c) = pending %}
+  <p>A HAL client asked to sign in. Approve it only if you started this login yourself.</p>
+  <div class="who">Code <b>{{ code }}</b><br>from <b>{{ c.0 }}</b> · {{ c.1 }}</div>
+  <form hx-post="/console/device/approve" hx-target="#result" hx-swap="innerHTML">
+    <input type="hidden" name="code" value="{{ code }}">
+    {% if admin %}
+    <label for="email">Sign in as</label>
+    <input id="email" name="email" type="email" value="{{ email }}" required>
+    <label for="team">Team (pays for its use)</label>
+    <input id="team" name="team" list="teams" value="{% if let Some(t) = teams.first() %}{{ t }}{% endif %}" required>
+    <datalist id="teams">{% for t in teams %}<option value="{{ t }}">{% endfor %}</datalist>
+    {% else %}
+    <input type="hidden" name="email" value="{{ email }}">
+    <label for="team">Team (pays for its use)</label>
+    <select id="team" name="team">{% for t in teams %}<option>{{ t }}</option>{% endfor %}</select>
+    {% endif %}
+    <div class="row">
+      <button type="button" hx-post="/console/device/deny" hx-include="closest form" hx-target="#result">Deny</button>
+      <button type="submit" class="primary">Approve</button>
+    </div>
+  </form>
+  {% else %}
+  <p>Enter the code your terminal shows after <code>hal login</code>.</p>
+  {% if let Some(e) = error %}<div class="err" role="alert">{{ e }}</div>{% endif %}
+  <form method="get" action="/console/device">
+    <input class="code" name="code" placeholder="XXXX-XXXX" autocomplete="off" required autofocus>
+    <div class="row"><button type="submit" class="primary">Continue</button></div>
+  </form>
+  {% endif %}
+  <div id="result" aria-live="polite"></div>
+  <p class="foot">Signed in as {{ email }}.</p>
+</div>
+<script src="/console/static/htmx.js"></script>
+</body>
+</html>

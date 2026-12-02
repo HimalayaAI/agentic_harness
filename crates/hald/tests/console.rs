@@ -72,20 +72,38 @@ async fn console_login_csrf_pages_and_invites() {
     assert_eq!(r.status(), 303);
     assert_eq!(r.headers()["location"], "/console/login");
 
-    // A member's token can't open the console.
+    // A member's token signs in only to the device page: every admin page
+    // sends them there.
     let r = http
         .post(format!("{base}/console/login"))
         .form(&[("token", member_tok.as_str())])
         .send()
         .await
         .unwrap();
-    assert!(r.headers().get("set-cookie").is_none());
-    assert!(
-        r.text()
+    assert_eq!(r.status(), 303);
+    assert_eq!(r.headers()["location"], "/console/device");
+    let member_cookie = r.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    for page in [
+        "/console/",
+        "/console/users",
+        "/console/tokens",
+        "/console/requests",
+    ] {
+        let r = http
+            .get(format!("{base}{page}"))
+            .header("cookie", &member_cookie)
+            .send()
             .await
-            .unwrap()
-            .contains("The console is for admins")
-    );
+            .unwrap();
+        assert_eq!(r.status(), 303, "{page}");
+        assert_eq!(r.headers()["location"], "/console/device", "{page}");
+    }
 
     // The admin signs in: HttpOnly, SameSite=Strict cookie scoped to /console.
     let r = http
@@ -218,4 +236,214 @@ async fn console_login_csrf_pages_and_invites() {
         .await
         .unwrap();
     assert_eq!(r.status(), 303);
+}
+
+/// Sign in to the console with a token; returns (cookie, csrf).
+async fn console_session(http: &reqwest::Client, base: &str, token: &str) -> (String, String) {
+    let r = http
+        .post(format!("{base}/console/login"))
+        .form(&[("token", token)])
+        .send()
+        .await
+        .unwrap();
+    let cookie = r.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let html = http
+        .get(format!("{base}/console/device"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let i = html.find("x-csrf-token\": \"").unwrap() + "x-csrf-token\": \"".len();
+    (cookie, html[i..i + 64].to_string())
+}
+
+#[tokio::test]
+async fn device_login_rfc8628() {
+    let Some(pool) = fresh_db().await else {
+        eprintln!("HALD_TEST_DATABASE_URL not set; skipping");
+        return;
+    };
+    let base = serve(pool.clone()).await;
+    let http = no_redirect();
+    let ops = db::create_team(&pool, "ops", None).await.unwrap();
+    let nlp = db::create_team(&pool, "nlp", None).await.unwrap();
+    let sita = db::create_user(&pool, "sita@lab", "", "member")
+        .await
+        .unwrap();
+    db::add_member(&pool, sita, nlp, "member").await.unwrap();
+    let sita_tok = db::issue_token(&pool, sita, nlp, "laptop", None)
+        .await
+        .unwrap()
+        .secret;
+    let ram = db::create_user(&pool, "ram@lab", "", "member")
+        .await
+        .unwrap();
+    db::add_member(&pool, ram, ops, "member").await.unwrap();
+
+    // The CLI starts a login.
+    let start: Value = http
+        .post(format!("{base}/auth/device"))
+        .json(&json!({"client_name": "hal on gpu-01"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let device = start["device_code"].as_str().unwrap().to_string();
+    let code = start["user_code"].as_str().unwrap().to_string();
+    assert!(
+        code.len() == 9 && code.chars().nth(4) == Some('-'),
+        "{code}"
+    );
+    assert!(
+        code.chars()
+            .filter(|c| *c != '-')
+            .all(|c| "BCDFGHJKLMNPQRSTVWXZ".contains(c)),
+        "no vowels or look-alikes: {code}"
+    );
+    assert!(
+        start["verification_uri"]
+            .as_str()
+            .unwrap()
+            .ends_with("/console/device")
+    );
+    assert_eq!(start["interval"], 5);
+    // Only the hash of the device code is stored.
+    let clear: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM device_codes WHERE encode(device_hash, 'escape') LIKE '%' || $1 || '%'",
+    )
+    .bind(&device)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(clear, 0);
+
+    let poll = || {
+        http.post(format!("{base}/auth/device/token"))
+            .json(&json!({"device_code": device, "client_name": "hal on gpu-01"}))
+            .send()
+    };
+    let err = |v: Value| v["error"].as_str().unwrap_or("").to_string();
+    // Not approved yet, then too fast.
+    let r = poll().await.unwrap();
+    assert_eq!(r.status(), 400);
+    assert_eq!(err(r.json().await.unwrap()), "authorization_pending");
+    assert_eq!(
+        err(poll().await.unwrap().json().await.unwrap()),
+        "slow_down"
+    );
+
+    // Sita signs in to the console with her laptop token and sees the request.
+    let (cookie, csrf) = console_session(&http, &base, &sita_tok).await;
+    let page = http
+        .get(format!(
+            "{base}/console/device?code={}",
+            code.to_lowercase().replace('-', "")
+        ))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("hal on gpu-01"), "typed codes are normalized");
+    // She can't approve it for someone else, or for a team she isn't in.
+    let approve = |email: &str, team: &str| {
+        http.post(format!("{base}/console/device/approve"))
+            .header("cookie", &cookie)
+            .header("x-csrf-token", &csrf)
+            .form(&[("code", code.as_str()), ("email", email), ("team", team)])
+            .send()
+    };
+    let t = approve("ram@lab", "ops")
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        t.contains("only approve logins for your own account"),
+        "{t}"
+    );
+    let t = approve("sita@lab", "ops")
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(t.contains("Not approved"), "{t}");
+    // Without the CSRF header nothing happens.
+    let r = http
+        .post(format!("{base}/console/device/approve"))
+        .header("cookie", &cookie)
+        .form(&[
+            ("code", code.as_str()),
+            ("email", "sita@lab"),
+            ("team", "nlp"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+    let t = approve("sita@lab", "nlp")
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(t.contains("Approved"), "{t}");
+
+    // The next poll (after the interval) mints the token, once.
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    let r = poll().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["email"], "sita@lab");
+    assert_eq!(v["team"], "nlp");
+    let tok = v["token"].as_str().unwrap().to_string();
+    let p = db::authenticate(&pool, &tok).await.unwrap().unwrap();
+    assert_eq!(p.email, "sita@lab");
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(
+        err(poll().await.unwrap().json().await.unwrap()),
+        "expired_token"
+    );
+
+    // A denied code says so.
+    let start: Value = http
+        .post(format!("{base}/auth/device"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let r = http
+        .post(format!("{base}/console/device/deny"))
+        .header("cookie", &cookie)
+        .header("x-csrf-token", &csrf)
+        .form(&[("code", start["user_code"].as_str().unwrap())])
+        .send()
+        .await
+        .unwrap();
+    assert!(r.text().await.unwrap().contains("Denied"));
+    let r = http
+        .post(format!("{base}/auth/device/token"))
+        .json(&json!({"device_code": start["device_code"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(err(r.json().await.unwrap()), "access_denied");
 }

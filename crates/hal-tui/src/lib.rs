@@ -49,9 +49,17 @@ pub type BudgetSource = Arc<
         + Sync,
 >;
 
+/// Uploads a session log's new lines after each turn (session sync).
+pub type SyncSource = Arc<
+    dyn Fn(std::path::PathBuf) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
 #[derive(Default, Clone)]
 pub struct TuiOpts {
     pub budget: Option<BudgetSource>,
+    pub sync: Option<SyncSource>,
     /// Play the boot intro first (interactive terminals, not --no-intro).
     pub intro: bool,
     /// Home screen: what this machine is connected to (gateway, servers…).
@@ -428,6 +436,11 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                     }
                     if ended {
                         refresh_budget();
+                        // Session sync runs in the background; failures
+                        // never interrupt work.
+                        if let (Some(sync), Some(log)) = (opts.sync.clone(), app.current_log.clone()) {
+                            tokio::spawn(sync(log));
+                        }
                     }
                     if let Some(text) = next {
                         app.begin_turn(&text);

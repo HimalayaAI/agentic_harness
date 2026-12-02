@@ -19,6 +19,16 @@ pub struct FileConfig {
     pub test_cmd: Option<String>,
     pub network: NetworkCfg,
     pub routing: RoutingCfg,
+    pub sync: SyncCfg,
+}
+
+/// Session sync to the gateway's session store (findings/00 §9).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct SyncCfg {
+    /// Upload session logs when logged in to a gateway (default true;
+    /// guests never sync).
+    pub sessions: Option<bool>,
 }
 
 /// Hybrid routing local ↔ Claude (findings/00 §6). Used when the primary
@@ -119,6 +129,7 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(routing.routine_local);
         take!(routing.claude_model);
         take!(routing.effort);
+        take!(sync.sessions);
         take!(anthropic.base_url);
         take!(anthropic.model);
         take!(anthropic.effort);

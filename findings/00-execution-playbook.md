@@ -689,3 +689,30 @@ The design is `UI/hal-cli-ui`: 38 mockups at 112×40, the Python reference rende
 
 **Deferred:** an egress allowlist bound to the session token (§9) needs the device-code login (§21). Guests on lab compute (T2 microVM) belong with the runners (week 6).
 
+## 21. `hald` week-3 leftovers (2026-12-02)
+
+**Device login (RFC 8628).**
+- `hal login <url>` with no token starts a device login. `POST /auth/device` returns a `device_code` (only its hash is stored), a `user_code` like `WDJB-MJHT` (20 consonants, unbiased, normalized when typed), the URL and a 5-second interval. The CLI polls `/auth/device/token`, which answers with RFC error codes: `authorization_pending`, `slow_down`, `access_denied`, `expired_token`.
+- **Who approves:** a person approves at `/console/device`. Members may now sign in to the console with an existing token, but every admin page sends them to the device page, and they can approve only for themselves, in a team they belong to. Admins can approve for anyone, which covers onboarding by reading the code aloud.
+- The token is minted at the poll that collects it, exactly once (`consumed_at`). It inherits the guest caps (§20).
+- This replaces Rauthy for now (§9). Passkeys remain deferred.
+
+**Session sync.**
+- `sessions` has a UUIDv7 id and `UNIQUE (user, client_id)`. `session_events` has `PRIMARY KEY (session, seq)`, where seq is the line number in the local log, and keeps the JSONB body exactly.
+- Uploads are idempotent (re-sent lines are skipped). A batch that would leave a gap is refused with 409 and the line to resend from, so the server's count is authoritative and no line is stored twice or skipped. Torn local lines are sent as markers, keeping numbers aligned.
+- The workspace is stored as its directory name only.
+- **Visibility:** your own sessions, your team's if you lead it, and everyone's for admins. Retention is 30 days, purged hourly.
+- The client syncs after every TUI turn and every headless run. Members only; guests never sync. `[sync] sessions = false` opts out.
+
+**Cedar.**
+- `hald::authz` puts the gateway's questions to a Cedar policy set: `use_claude`, `admin`, `sync_session`. Handlers no longer check roles.
+- The built-in `policies/hal.cedar` can be replaced with `HALD_POLICY`. A broken policy stops startup.
+- **Tests:** the policy matrix covers 14 cells, including unknown roles, which get nothing. A test shows a tightened policy taking effect without code changes.
+- The console's own role gate stays a direct check: its sessions aren't token principals.
+
+**OTel.**
+- With `OTEL_EXPORTER_OTLP_ENDPOINT` set, each gateway request is a `gateway.request` span. It carries the user and team ids, role, model, reserved and settled micro-dollars, tokens, upstream status and outcome. No prompt or output text; this was checked against a live OTLP receiver.
+- The SDK's batch thread needs the blocking HTTP client: the async one panicked with "no reactor running".
+
+**Deferred:** WIF per-team workspaces (§9) and time-boxed Cedar grants for access requests.
+

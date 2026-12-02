@@ -102,6 +102,110 @@ impl Client {
     }
 }
 
+/// Upload a session log's new lines to the gateway's session store
+/// (findings/00 §9). The count already sent is kept next to the log in
+/// `<log>.synced`; the server's reply is authoritative, so a lost sidecar or
+/// a retry costs a resend, never a gap or a duplicate.
+pub async fn sync_session(log: &std::path::Path) -> Result<i64> {
+    let creds = load_credentials().context("not logged in")?;
+    if creds.role == "guest" {
+        bail!("guest sessions stay on this machine");
+    }
+    let base = std::env::var("HAL_GATEWAY_URL").unwrap_or(creds.gateway_url);
+    let token = std::env::var("HAL_TOKEN").unwrap_or(creds.token);
+    let id = log
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("session file name")?
+        .to_string();
+    let side = log.with_extension("synced");
+    let mut from: i64 = std::fs::read_to_string(&side)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let raw = std::fs::read_to_string(log)?;
+    // Only whole lines: a line still being written ends without '\n'.
+    let complete = raw.rfind('\n').map_or("", |i| &raw[..=i]);
+    let lines: Vec<&str> = complete.lines().collect();
+    let first: Value = lines
+        .first()
+        .and_then(|l| serde_json::from_str(l).ok())
+        .unwrap_or(Value::Null);
+    let workspace = first["workspace"]
+        .as_str()
+        .and_then(|w| std::path::Path::new(w).file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let model = first["model"].as_str().unwrap_or("").to_string();
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    let url = format!("{}/v1/hal/sessions/{id}/events", base.trim_end_matches('/'));
+    for _ in 0..100 {
+        if from as usize >= lines.len() {
+            break;
+        }
+        let end = (from as usize + 500).min(lines.len());
+        // Unparsable lines (a torn write) are sent as a marker so line
+        // numbers stay aligned with the local log.
+        let records: Vec<Value> = lines[from as usize..end]
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|_| json!({"type": "unparsable"})))
+            .collect();
+        let resp = http
+            .post(&url)
+            .header("x-api-key", &token)
+            .json(
+                &json!({"from": from, "records": records, "workspace": workspace, "model": model}),
+            )
+            .send()
+            .await?;
+        let status = resp.status();
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        match (status.as_u16(), v["stored"].as_i64()) {
+            (200 | 409, Some(n)) => from = n,
+            _ => bail!(
+                "session sync: {}",
+                v["error"]["message"].as_str().unwrap_or(status.as_str())
+            ),
+        }
+        let _ = std::fs::write(&side, from.to_string());
+    }
+    Ok(from)
+}
+
+/// For the TUI: sync a session log after each turn (members logged in to a
+/// gateway, unless `[sync] sessions = false`).
+pub fn sync_source(enabled: bool) -> Option<hal_tui::SyncSource> {
+    let creds = load_credentials()?;
+    if !enabled || creds.role == "guest" {
+        return None;
+    }
+    Some(std::sync::Arc::new(|path: std::path::PathBuf| {
+        Box::pin(async move {
+            if let Err(e) = sync_session(&path).await {
+                tracing_note(&format!("session sync: {e}"));
+            }
+        })
+    }))
+}
+
+/// Sync failures never interrupt work; they're noted for `hal doctor`.
+fn tracing_note(msg: &str) {
+    if let Some(d) = dirs::cache_dir() {
+        let p = d.join("hal").join("sync.log");
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
+            let _ = writeln!(f, "{} {msg}", chrono::Utc::now().to_rfc3339());
+        }
+    }
+}
+
 /// For the TUI: fetch this user's gateway budget (None when not logged in to
 /// a gateway, or when it can't be reached within 3 s).
 pub fn budget_source() -> Option<hal_tui::BudgetSource> {
@@ -162,14 +266,89 @@ pub async fn login(url: &str, token: &str) -> Result<i32> {
     Ok(0)
 }
 
-/// Redeem an invite: the token is created for, and only ever seen by, this machine.
-pub async fn login_invite(url: &str, code: &str) -> Result<i32> {
-    let base = url.trim_end_matches('/').to_string();
-    let host = std::env::var("HOSTNAME")
+fn host_name() -> String {
+    std::env::var("HOSTNAME")
         .ok()
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
         .map(|h| h.trim().to_string())
-        .unwrap_or_else(|| "cli".into());
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "cli".into())
+}
+
+/// Device login (RFC 8628): show a code, wait while a person approves it in
+/// the console, then save the token minted for this machine.
+pub async fn login_device(url: &str) -> Result<i32> {
+    let base = url.trim_end_matches('/').to_string();
+    let http = reqwest::Client::new();
+    let name = format!("hal on {}", host_name());
+    let start: Value = http
+        .post(format!("{base}/auth/device"))
+        .json(&json!({"client_name": name}))
+        .send()
+        .await
+        .with_context(|| format!("reaching {base}"))?
+        .error_for_status()
+        .context("the gateway refused to start a device login")?
+        .json()
+        .await?;
+    let device = start["device_code"].as_str().context("no device_code")?;
+    let code = start["user_code"].as_str().unwrap_or("?");
+    let uri = start["verification_uri"].as_str().unwrap_or("");
+    let full = start["verification_uri_complete"].as_str().unwrap_or(uri);
+    let mut interval = start["interval"].as_u64().unwrap_or(5).max(1);
+    let expires = start["expires_in"].as_u64().unwrap_or(600);
+    eprintln!("To sign in, open {full}");
+    eprintln!("and approve the code  {code}");
+    eprintln!("(or ask an admin to approve it for you). Waiting…");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(expires);
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+        if std::time::Instant::now() > deadline {
+            bail!("the code expired; run `hal login {base}` again");
+        }
+        let resp = http
+            .post(format!("{base}/auth/device/token"))
+            .json(&json!({"device_code": device, "client_name": name}))
+            .send()
+            .await?;
+        let ok = resp.status().is_success();
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        if ok {
+            let token = v["token"].as_str().context("no token in the reply")?;
+            let role = v["role"].as_str().unwrap_or("").to_string();
+            let p = save_credentials(&Credentials {
+                gateway_url: base.clone(),
+                token: token.to_string(),
+                role: role.clone(),
+            })?;
+            println!(
+                "logged in as {} ({role}) in team {} · token {}… expires {} · saved to {}",
+                v["email"].as_str().unwrap_or("?"),
+                v["team"].as_str().unwrap_or("?"),
+                v["handle"].as_str().unwrap_or("?"),
+                v["expires_at"]
+                    .as_str()
+                    .unwrap_or("?")
+                    .get(..10)
+                    .unwrap_or("?"),
+                p.display()
+            );
+            return Ok(0);
+        }
+        match v["error"].as_str().unwrap_or("") {
+            "authorization_pending" => {}
+            "slow_down" => interval += 5,
+            "access_denied" => bail!("the login was denied in the console"),
+            "expired_token" => bail!("the code expired; run `hal login {base}` again"),
+            other => bail!("device login failed: {other}"),
+        }
+    }
+}
+
+/// Redeem an invite: the token is created for, and only ever seen by, this machine.
+pub async fn login_invite(url: &str, code: &str) -> Result<i32> {
+    let base = url.trim_end_matches('/').to_string();
+    let host = host_name();
     let resp = reqwest::Client::new()
         .post(format!("{base}/auth/invite"))
         .json(&json!({"code": code, "name": host}))

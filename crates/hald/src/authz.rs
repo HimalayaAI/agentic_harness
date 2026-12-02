@@ -1,0 +1,163 @@
+//! Authorization decisions in Cedar (findings/00 §9).
+//!
+//! The gateway asks one question per request: may this principal take this
+//! action? Handlers never check roles themselves. The policies live in
+//! `policies/hal.cedar` (built in) or the file named by `HALD_POLICY`, so a
+//! lab can tighten them without a rebuild. Cedar is deny-by-default, and a
+//! `forbid` always beats a `permit`.
+
+use crate::db::Principal;
+use cedar_policy::{
+    Authorizer, Context, Decision, Entities, EntityUid, PolicySet, Request, RestrictedExpression,
+};
+use std::str::FromStr;
+
+/// The built-in policy set.
+pub const DEFAULT_POLICY: &str = include_str!("../policies/hal.cedar");
+
+/// What a request wants to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Call Claude through the gateway (`/v1/messages`, `count_tokens`).
+    UseClaude,
+    /// The admin API and the console's admin pages.
+    Admin,
+    /// Upload session logs to the session store.
+    SyncSession,
+}
+
+impl Action {
+    fn uid(self) -> EntityUid {
+        let name = match self {
+            Action::UseClaude => "use_claude",
+            Action::Admin => "admin",
+            Action::SyncSession => "sync_session",
+        };
+        EntityUid::from_str(&format!(r#"Hal::Action::"{name}""#)).expect("action uid")
+    }
+}
+
+pub struct Authz {
+    policies: PolicySet,
+}
+
+impl Authz {
+    /// The policy from `HALD_POLICY`, or the built-in one.
+    pub fn from_env() -> anyhow::Result<Self> {
+        match std::env::var("HALD_POLICY") {
+            Ok(path) => {
+                let src = std::fs::read_to_string(&path)
+                    .map_err(|e| anyhow::anyhow!("HALD_POLICY {path}: {e}"))?;
+                Self::new(&src)
+            }
+            Err(_) => Self::new(DEFAULT_POLICY),
+        }
+    }
+
+    pub fn new(src: &str) -> anyhow::Result<Self> {
+        let policies =
+            PolicySet::from_str(src).map_err(|e| anyhow::anyhow!("cedar policy: {e}"))?;
+        Ok(Self { policies })
+    }
+
+    /// Decide. Any error building the request counts as a deny.
+    pub fn allows(&self, p: &Principal, action: Action) -> bool {
+        let Ok(user) = EntityUid::from_str(&format!(r#"Hal::User::"{}""#, p.user_id)) else {
+            return false;
+        };
+        let Ok(team) = EntityUid::from_str(&format!(r#"Hal::Team::"{}""#, p.team_id)) else {
+            return false;
+        };
+        let attrs = [
+            ("role", RestrictedExpression::new_string(p.role.clone())),
+            (
+                "claude_access",
+                RestrictedExpression::new_bool(p.claude_access),
+            ),
+        ];
+        let Ok(entity) = cedar_policy::Entity::new(
+            user.clone(),
+            attrs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            [team.clone()].into_iter().collect(),
+        ) else {
+            return false;
+        };
+        let team_entity = cedar_policy::Entity::new_no_attrs(team.clone(), Default::default());
+        let Ok(entities) = Entities::from_entities([entity, team_entity], None) else {
+            return false;
+        };
+        let Ok(req) = Request::new(user, action.uid(), team, Context::empty(), None) else {
+            return false;
+        };
+        Authorizer::new()
+            .is_authorized(&req, &self.policies, &entities)
+            .decision()
+            == Decision::Allow
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn who(role: &str, claude: bool) -> Principal {
+        Principal {
+            user_id: Uuid::new_v4(),
+            email: format!("{role}@lab"),
+            role: role.into(),
+            team_id: Uuid::new_v4(),
+            team: "nlp".into(),
+            token_id: Uuid::new_v4(),
+            claude_access: claude,
+            account_expires_at: None,
+        }
+    }
+
+    /// The policy matrix (findings/00 §12 week 3 exit: 100% of cells).
+    #[test]
+    fn policy_matrix() {
+        let a = Authz::new(DEFAULT_POLICY).unwrap();
+        use Action::*;
+        // (role, claude_access, action, allowed)
+        let cells = [
+            ("admin", true, UseClaude, true),
+            ("admin", true, Admin, true),
+            ("admin", true, SyncSession, true),
+            ("member", true, UseClaude, true),
+            ("member", true, Admin, false),
+            ("member", true, SyncSession, true),
+            ("member", false, UseClaude, false),
+            ("guest", false, UseClaude, false),
+            ("guest", true, UseClaude, true),
+            ("guest", true, Admin, false),
+            ("guest", false, SyncSession, false),
+            ("guest", true, SyncSession, false),
+            // A role the policy doesn't know gets nothing.
+            ("intern?", true, Admin, false),
+            ("intern?", false, SyncSession, false),
+        ];
+        for (role, claude, act, want) in cells {
+            assert_eq!(
+                a.allows(&who(role, claude), act),
+                want,
+                "{role} claude={claude} {act:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tightened_policy_takes_effect_without_code_changes() {
+        let src = format!(
+            "{DEFAULT_POLICY}\nforbid(principal, action == Hal::Action::\"use_claude\", resource) when {{ principal.role == \"member\" }};"
+        );
+        let a = Authz::new(&src).unwrap();
+        assert!(!a.allows(&who("member", true), Action::UseClaude));
+        assert!(a.allows(&who("admin", true), Action::UseClaude));
+    }
+
+    #[test]
+    fn a_broken_policy_is_refused_at_startup() {
+        assert!(Authz::new("permit(principal, action, resource) when { nope").is_err());
+    }
+}

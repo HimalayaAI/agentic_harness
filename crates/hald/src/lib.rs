@@ -9,6 +9,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod admin;
+pub mod authz;
 pub mod console;
 pub mod db;
 pub mod gateway;
@@ -34,6 +35,8 @@ pub struct AppState {
     pub db: PgPool,
     pub http: reqwest::Client,
     pub cfg: Arc<Config>,
+    /// Cedar policy decisions (HALD_POLICY or the built-in policy).
+    pub authz: Arc<authz::Authz>,
 }
 
 impl AppState {
@@ -42,10 +45,13 @@ impl AppState {
             .connect_timeout(std::time::Duration::from_secs(10))
             .build()
             .expect("http client");
+        // A broken HALD_POLICY stops startup rather than failing open or shut.
+        let authz = authz::Authz::from_env().unwrap_or_else(|e| panic!("{e}"));
         Self {
             db,
             http,
             cfg: Arc::new(cfg),
+            authz: Arc::new(authz),
         }
     }
 }
@@ -56,6 +62,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/messages", post(gateway::messages))
         .route("/v1/messages/count_tokens", post(gateway::count_tokens))
         .route("/v1/hal/me", get(gateway::me))
+        .route("/v1/hal/sessions", get(gateway::list_sessions))
+        .route("/v1/hal/sessions/{id}/events", post(gateway::sync_session))
         .route("/admin/whoami", get(admin::whoami))
         .route(
             "/admin/users",
@@ -73,6 +81,8 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/invites", post(admin::create_invite))
         .route("/admin/users/claude", put(admin::set_claude_access))
         .route("/auth/invite", post(admin::redeem_invite))
+        .route("/auth/device", post(admin::device_start))
+        .route("/auth/device/token", post(admin::device_token))
         .merge(console::routes())
         .with_state(state)
 }

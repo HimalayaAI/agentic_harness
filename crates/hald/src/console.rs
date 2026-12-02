@@ -38,6 +38,9 @@ pub fn routes() -> Router<AppState> {
         .route("/console/tokens/{handle}/revoke", post(revoke))
         .route("/console/requests", get(requests_page))
         .route("/console/static/htmx.js", get(htmx))
+        .route("/console/device", get(device_page))
+        .route("/console/device/approve", post(device_approve))
+        .route("/console/device/deny", post(device_deny))
 }
 
 async fn htmx() -> Response {
@@ -101,6 +104,16 @@ enum Gate {
 
 /// The signed-in admin, or the response to send instead.
 async fn session(s: &AppState, h: &HeaderMap, mutating: bool) -> Gate {
+    match any_session(s, h, mutating).await {
+        Gate::Ok(u) if u.role != "admin" => {
+            Gate::Out(Redirect::to("/console/device").into_response())
+        }
+        g => g,
+    }
+}
+
+/// Any signed-in person (members reach only the device page).
+async fn any_session(s: &AppState, h: &HeaderMap, mutating: bool) -> Gate {
     let Some(secret) = cookie_value(h) else {
         return Gate::Out(Redirect::to("/console/login").into_response());
     };
@@ -111,15 +124,6 @@ async fn session(s: &AppState, h: &HeaderMap, mutating: bool) -> Gate {
             return Gate::Out((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response());
         }
     };
-    if user.role != "admin" {
-        return Gate::Out(
-            (
-                StatusCode::FORBIDDEN,
-                "The console is for admins. Use `hal` with your token.",
-            )
-                .into_response(),
-        );
-    }
     if mutating {
         let sent = h
             .get("x-csrf-token")
@@ -404,11 +408,7 @@ async fn login(State(s): State<AppState>, h: HeaderMap, Form(f): Form<LoginForm>
         }
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
-    if !p.is_admin() {
-        return render(Login {
-            error: Some("The console is for admins. Members use `hal` with their token.".into()),
-        });
-    }
+    // Members may sign in too, but only to approve their own device logins.
     let (secret, _csrf) = match db::create_session(&s.db, p.user_id).await {
         Ok(v) => v,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -417,7 +417,12 @@ async fn login(State(s): State<AppState>, h: HeaderMap, Form(f): Form<LoginForm>
         "{COOKIE}={secret}; Path=/console; HttpOnly; SameSite=Strict; Max-Age=43200{}",
         if secure(&h) { "; Secure" } else { "" }
     );
-    ([(header::SET_COOKIE, cookie)], Redirect::to("/console/")).into_response()
+    let to = if p.is_admin() {
+        "/console/"
+    } else {
+        "/console/device"
+    };
+    ([(header::SET_COOKIE, cookie)], Redirect::to(to)).into_response()
 }
 
 async fn logout(State(s): State<AppState>, h: HeaderMap) -> Response {
@@ -935,5 +940,143 @@ mod tests {
         assert_eq!(group(999), "999");
         assert_eq!(usd_axis(500_000_000), "$500");
         assert_eq!(usd_axis(5_000), "$0.0050");
+    }
+}
+
+// ------------------------------------------------- device approval (RFC 8628)
+
+#[derive(Template)]
+#[template(path = "device.html")]
+struct DevicePage {
+    csrf: String,
+    email: String,
+    admin: bool,
+    code: String,
+    /// (client name, "requested 2 min ago") when the code is pending.
+    pending: Option<(String, String)>,
+    teams: Vec<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DeviceQuery {
+    code: Option<String>,
+}
+
+async fn device_page(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<DeviceQuery>,
+) -> Response {
+    let u = match any_session(&s, &h, false).await {
+        Gate::Ok(u) => u,
+        Gate::Out(r) => return r,
+    };
+    let teams = if u.role == "admin" {
+        db::list_team_names(&s.db).await.unwrap_or_default()
+    } else {
+        db::teams_of(&s.db, u.user_id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.1)
+            .collect()
+    };
+    let code = q
+        .code
+        .as_deref()
+        .map(db::normalize_user_code)
+        .unwrap_or_default();
+    let (pending, error) = if code.is_empty() {
+        (None, None)
+    } else {
+        match db::pending_device(&s.db, &code).await {
+            Ok(Some((client, at))) => {
+                (Some((client, format!("requested {}", ago(Some(at))))), None)
+            }
+            Ok(None) => (
+                None,
+                Some(format!(
+                    "No pending login with code {code}. Codes last 10 minutes; run `hal login` again for a new one."
+                )),
+            ),
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        }
+    };
+    render(DevicePage {
+        csrf: u.csrf.clone(),
+        email: u.email.clone(),
+        admin: u.role == "admin",
+        code,
+        pending,
+        teams,
+        error,
+    })
+}
+
+#[derive(Deserialize)]
+struct DeviceForm {
+    code: String,
+    #[serde(default)]
+    email: String,
+    #[serde(default)]
+    team: String,
+}
+
+async fn device_approve(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Form(f): Form<DeviceForm>,
+) -> Response {
+    let u = match any_session(&s, &h, true).await {
+        Gate::Ok(u) => u,
+        Gate::Out(r) => return r,
+    };
+    // Members approve for themselves; admins may approve for anyone.
+    let email = if f.email.trim().is_empty() {
+        u.email.clone()
+    } else {
+        f.email.trim().to_lowercase()
+    };
+    if email != u.email && u.role != "admin" {
+        return flash(false, "You can only approve logins for your own account.");
+    }
+    let (Ok(Some(user)), Ok(Some(team))) = (
+        db::user_id(&s.db, &email).await,
+        db::team_id(&s.db, f.team.trim()).await,
+    ) else {
+        return flash(false, "No such user or team.");
+    };
+    match db::approve_device(&s.db, &f.code, user, team, u.user_id).await {
+        Ok(true) => flash(
+            true,
+            format!(
+                "Approved. The terminal signs in as {email} in {} within a few seconds.",
+                f.team.trim()
+            ),
+        ),
+        Ok(false) => flash(
+            false,
+            format!(
+                "Not approved: the code expired or was already answered, or {email} isn't in {}.",
+                f.team.trim()
+            ),
+        ),
+        Err(e) => flash(false, e.to_string()),
+    }
+}
+
+async fn device_deny(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Form(f): Form<DeviceForm>,
+) -> Response {
+    if let Gate::Out(r) = any_session(&s, &h, true).await {
+        return r;
+    }
+    match db::deny_device(&s.db, &f.code).await {
+        Ok(true) => flash(true, "Denied. That terminal won't be signed in."),
+        Ok(false) => flash(false, "The code expired or was already answered."),
+        Err(e) => flash(false, e.to_string()),
     }
 }

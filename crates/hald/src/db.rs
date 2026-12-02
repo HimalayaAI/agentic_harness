@@ -853,3 +853,384 @@ pub async fn my_budget(db: &PgPool, p: &Principal) -> sqlx::Result<MyBudget> {
         team_cap_micros: team_cap,
     })
 }
+
+// ------------------------------------------------- device codes (RFC 8628)
+
+/// Device codes live 10 minutes; the CLI polls every 5 seconds.
+pub const DEVICE_TTL_SECS: i64 = 600;
+pub const DEVICE_INTERVAL_SECS: i32 = 5;
+
+/// "WDJB-MJHT": 8 letters from 20 consonants (~34.6 bits), as RFC 8628 §6.1
+/// suggests: easy to read aloud, no vowels so no words.
+pub fn user_code() -> String {
+    const ALPHA: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
+    let mut s = String::with_capacity(8);
+    while s.len() < 8 {
+        let mut b = [0u8; 16];
+        getrandom::fill(&mut b).expect("os rng");
+        // Rejection sampling: 240 = 12 × 20, so every letter is equally likely.
+        for x in b.iter().filter(|x| **x < 240) {
+            if s.len() < 8 {
+                s.push(ALPHA[*x as usize % ALPHA.len()] as char);
+            }
+        }
+    }
+    format!("{}-{}", &s[..4], &s[4..])
+}
+
+/// Normalize what a person typed: case, spaces and a missing dash.
+pub fn normalize_user_code(s: &str) -> String {
+    let c: String = s
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if c.len() == 8 {
+        format!("{}-{}", &c[..4], &c[4..])
+    } else {
+        c
+    }
+}
+
+pub struct DeviceStart {
+    pub device_code: String,
+    pub user_code: String,
+    pub expires_in: i64,
+    pub interval: i32,
+}
+
+pub async fn create_device_code(db: &PgPool, client_name: &str) -> sqlx::Result<DeviceStart> {
+    let device_code = tokens::generate().secret;
+    // A user_code collision is astronomically rare; retry on one anyway.
+    for _ in 0..5 {
+        let uc = user_code();
+        let r = sqlx::query(
+            "INSERT INTO device_codes (device_hash, user_code, client_name, expires_at, interval_s)
+             VALUES ($1, $2, $3, now() + make_interval(secs => $4), $5)
+             ON CONFLICT (user_code) DO NOTHING",
+        )
+        .bind(tokens::hash(&device_code))
+        .bind(&uc)
+        .bind(client_name.chars().take(64).collect::<String>())
+        .bind(DEVICE_TTL_SECS as f64)
+        .bind(DEVICE_INTERVAL_SECS)
+        .execute(db)
+        .await?;
+        if r.rows_affected() == 1 {
+            return Ok(DeviceStart {
+                device_code,
+                user_code: uc,
+                expires_in: DEVICE_TTL_SECS,
+                interval: DEVICE_INTERVAL_SECS,
+            });
+        }
+    }
+    Err(sqlx::Error::Protocol(
+        "could not allocate a device code".into(),
+    ))
+}
+
+/// What a poll gets back (RFC 8628 §3.5).
+pub enum DevicePoll {
+    Pending,
+    SlowDown,
+    Denied,
+    Expired,
+    Issued(Redeemed),
+}
+
+/// One poll. Polling faster than the interval gets `SlowDown`; an approved
+/// code mints its token now, exactly once.
+pub async fn poll_device_code(
+    db: &PgPool,
+    device_code: &str,
+    name: &str,
+) -> sqlx::Result<DevicePoll> {
+    let mut tx = db.begin().await?;
+    let row = sqlx::query(
+        "SELECT expires_at < now() AS expired,
+                last_poll_at IS NOT NULL AND last_poll_at > now() - make_interval(secs => interval_s) AS too_fast,
+                approved_at IS NOT NULL AS approved, denied_at IS NOT NULL AS denied,
+                consumed_at IS NOT NULL AS consumed, user_id, team_id
+           FROM device_codes WHERE device_hash = $1 FOR UPDATE",
+    )
+    .bind(tokens::hash(device_code))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(r) = row else {
+        return Ok(DevicePoll::Expired);
+    };
+    sqlx::query("UPDATE device_codes SET last_poll_at = now() WHERE device_hash = $1")
+        .bind(tokens::hash(device_code))
+        .execute(&mut *tx)
+        .await?;
+    let out = if r.get::<bool, _>("consumed") || r.get::<bool, _>("expired") {
+        DevicePoll::Expired
+    } else if r.get::<bool, _>("denied") {
+        DevicePoll::Denied
+    } else if r.get::<bool, _>("too_fast") {
+        DevicePoll::SlowDown
+    } else if !r.get::<bool, _>("approved") {
+        DevicePoll::Pending
+    } else {
+        let (user, team): (Uuid, Uuid) = (r.get("user_id"), r.get("team_id"));
+        let who = sqlx::query(
+            "SELECT u.email, u.role, u.expires_at, t.name AS team
+               FROM users u JOIN teams t ON t.id = $2
+               JOIN memberships m ON m.user_id = u.id AND m.team_id = t.id
+              WHERE u.id = $1 AND NOT u.disabled AND (u.expires_at IS NULL OR u.expires_at > now())",
+        )
+        .bind(user)
+        .bind(team)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(w) = who else {
+            tx.commit().await?;
+            return Ok(DevicePoll::Denied);
+        };
+        let role: String = w.get("role");
+        let asked = Utc::now() + chrono::Duration::days(90);
+        let expires_at = token_end(Some(asked), &role, w.get("expires_at")).unwrap_or(asked);
+        let t = tokens::generate();
+        let token_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO tokens (id, user_id, team_id, hash, prefix, name, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(token_id)
+        .bind(user)
+        .bind(team)
+        .bind(&t.hash)
+        .bind(&t.handle)
+        .bind(name.chars().take(64).collect::<String>())
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE device_codes SET consumed_at = now(), token_id = $2 WHERE device_hash = $1",
+        )
+        .bind(tokens::hash(device_code))
+        .bind(token_id)
+        .execute(&mut *tx)
+        .await?;
+        DevicePoll::Issued(Redeemed {
+            token: t,
+            email: w.get("email"),
+            team: w.get("team"),
+            role,
+            expires_at,
+        })
+    };
+    tx.commit().await?;
+    Ok(out)
+}
+
+/// A pending code, for the approval page: (client name, created).
+pub async fn pending_device(
+    db: &PgPool,
+    user_code: &str,
+) -> sqlx::Result<Option<(String, DateTime<Utc>)>> {
+    let r = sqlx::query(
+        "SELECT client_name, created_at FROM device_codes
+          WHERE user_code = $1 AND expires_at > now() AND approved_at IS NULL AND denied_at IS NULL",
+    )
+    .bind(normalize_user_code(user_code))
+    .fetch_optional(db)
+    .await?;
+    Ok(r.map(|r| (r.get("client_name"), r.get("created_at"))))
+}
+
+/// Approve a pending code for `user` in `team` (who must be a member).
+pub async fn approve_device(
+    db: &PgPool,
+    user_code: &str,
+    user: Uuid,
+    team: Uuid,
+    by: Uuid,
+) -> sqlx::Result<bool> {
+    if !is_member(db, user, team).await? {
+        return Ok(false);
+    }
+    let r = sqlx::query(
+        "UPDATE device_codes SET user_id = $2, team_id = $3, approved_by = $4, approved_at = now()
+          WHERE user_code = $1 AND expires_at > now() AND approved_at IS NULL AND denied_at IS NULL",
+    )
+    .bind(normalize_user_code(user_code))
+    .bind(user)
+    .bind(team)
+    .bind(by)
+    .execute(db)
+    .await?;
+    Ok(r.rows_affected() == 1)
+}
+
+pub async fn deny_device(db: &PgPool, user_code: &str) -> sqlx::Result<bool> {
+    let r = sqlx::query(
+        "UPDATE device_codes SET denied_at = now()
+          WHERE user_code = $1 AND expires_at > now() AND approved_at IS NULL AND denied_at IS NULL",
+    )
+    .bind(normalize_user_code(user_code))
+    .execute(db)
+    .await?;
+    Ok(r.rows_affected() == 1)
+}
+
+/// Teams a user belongs to, by name.
+pub async fn teams_of(db: &PgPool, user: Uuid) -> sqlx::Result<Vec<(Uuid, String)>> {
+    let rows = sqlx::query(
+        "SELECT t.id, t.name FROM memberships m JOIN teams t ON t.id = m.team_id
+          WHERE m.user_id = $1 ORDER BY t.name",
+    )
+    .bind(user)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.iter().map(|r| (r.get("id"), r.get("name"))).collect())
+}
+
+pub async fn list_team_names(db: &PgPool) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar("SELECT name FROM teams ORDER BY name")
+        .fetch_all(db)
+        .await
+}
+
+// ------------------------------------------------------------ session sync
+
+/// Transcripts are kept this long (findings/00 §9).
+pub const SESSION_RETENTION_DAYS: i64 = 30;
+
+pub enum SyncResult {
+    /// Lines 0..n are stored.
+    Stored(i64),
+    /// The batch started past the end; resend from this line.
+    Gap(i64),
+}
+
+/// Store lines `from..from+lines.len()` of a session's log. Idempotent: a
+/// line already stored is skipped, so retries are safe. A batch that would
+/// leave a gap is refused with the line to resend from.
+pub async fn sync_session(
+    db: &PgPool,
+    p: &Principal,
+    client_id: &str,
+    workspace: &str,
+    model: &str,
+    from: i64,
+    lines: &[serde_json::Value],
+) -> sqlx::Result<SyncResult> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        "INSERT INTO sessions (id, user_id, team_id, client_id, workspace, model)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (user_id, client_id) DO NOTHING",
+    )
+    .bind(Uuid::now_v7())
+    .bind(p.user_id)
+    .bind(p.team_id)
+    .bind(client_id)
+    .bind(workspace.chars().take(128).collect::<String>())
+    .bind(model.chars().take(128).collect::<String>())
+    .execute(&mut *tx)
+    .await?;
+    let row = sqlx::query(
+        "SELECT id, event_count FROM sessions WHERE user_id = $1 AND client_id = $2 FOR UPDATE",
+    )
+    .bind(p.user_id)
+    .bind(client_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let (sid, have): (Uuid, i64) = (row.get("id"), row.get("event_count"));
+    if from > have {
+        return Ok(SyncResult::Gap(have));
+    }
+    let mut n = have;
+    for (i, v) in lines.iter().enumerate() {
+        let seq = from + i as i64;
+        if seq < have {
+            continue;
+        }
+        let ts = v["ts"]
+            .as_str()
+            .and_then(|t| t.parse::<DateTime<Utc>>().ok());
+        let kind = v["type"].as_str().unwrap_or("unknown");
+        sqlx::query(
+            "INSERT INTO session_events (session_id, seq, ts, kind, body) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (session_id, seq) DO NOTHING",
+        )
+        .bind(sid)
+        .bind(seq)
+        .bind(ts)
+        .bind(kind.chars().take(32).collect::<String>())
+        .bind(v)
+        .execute(&mut *tx)
+        .await?;
+        n = seq + 1;
+    }
+    sqlx::query("UPDATE sessions SET event_count = $2, last_event_at = now() WHERE id = $1")
+        .bind(sid)
+        .bind(n)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(SyncResult::Stored(n))
+}
+
+/// Drop transcripts past retention. Returns sessions removed.
+pub async fn purge_old_sessions(db: &PgPool) -> sqlx::Result<u64> {
+    let r =
+        sqlx::query("DELETE FROM sessions WHERE last_event_at < now() - make_interval(days => $1)")
+            .bind(SESSION_RETENTION_DAYS as i32)
+            .execute(db)
+            .await?;
+    Ok(r.rows_affected())
+}
+
+#[derive(serde::Serialize)]
+pub struct SessionRow {
+    pub id: Uuid,
+    pub client_id: String,
+    pub email: String,
+    pub team: String,
+    pub workspace: String,
+    pub model: String,
+    pub created_at: DateTime<Utc>,
+    pub last_event_at: DateTime<Utc>,
+    pub event_count: i64,
+}
+
+/// Sessions the caller may see: their own, plus (for a team lead) their
+/// team's, plus (for an admin) everyone's. Newest first.
+pub async fn visible_sessions(
+    db: &PgPool,
+    p: &Principal,
+    limit: i64,
+) -> sqlx::Result<Vec<SessionRow>> {
+    let rows = sqlx::query(
+        "SELECT s.id, s.client_id, u.email, t.name AS team, s.workspace, s.model,
+                s.created_at, s.last_event_at, s.event_count
+           FROM sessions s JOIN users u ON u.id = s.user_id JOIN teams t ON t.id = s.team_id
+          WHERE s.user_id = $1
+             OR $2
+             OR EXISTS (SELECT 1 FROM memberships m
+                         WHERE m.user_id = $1 AND m.team_id = s.team_id AND m.role = 'lead')
+          ORDER BY s.last_event_at DESC LIMIT $3",
+    )
+    .bind(p.user_id)
+    .bind(p.is_admin())
+    .bind(limit.clamp(1, 500))
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| SessionRow {
+            id: r.get("id"),
+            client_id: r.get("client_id"),
+            email: r.get("email"),
+            team: r.get("team"),
+            workspace: r.get("workspace"),
+            model: r.get("model"),
+            created_at: r.get("created_at"),
+            last_event_at: r.get("last_event_at"),
+            event_count: r.get("event_count"),
+        })
+        .collect())
+}

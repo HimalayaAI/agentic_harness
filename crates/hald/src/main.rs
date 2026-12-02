@@ -39,11 +39,47 @@ enum Cmd {
     },
 }
 
+/// Logs to stderr, plus OTel traces when OTEL_EXPORTER_OTLP_ENDPOINT is set
+/// (findings/00 §9). Spans carry metadata only (ids, model, cost, status),
+/// never prompts or outputs. The returned provider flushes on drop.
+fn telemetry() -> Option<opentelemetry_sdk::trace::SdkTracerProvider> {
+    use opentelemetry::trace::TracerProvider as _;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    let filter = tracing_subscriber::EnvFilter::new(
+        std::env::var("HALD_LOG").unwrap_or_else(|_| "hald=info".into()),
+    );
+    let provider = std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").and_then(|_| {
+        let exporter = opentelemetry_otlp::SpanExporter::builder()
+            .with_http()
+            .build()
+            .map_err(|e| eprintln!("hald: OTel exporter disabled: {e}"))
+            .ok()?;
+        Some(
+            opentelemetry_sdk::trace::SdkTracerProvider::builder()
+                .with_batch_exporter(exporter)
+                .with_resource(
+                    opentelemetry_sdk::Resource::builder()
+                        .with_service_name("hald")
+                        .build(),
+                )
+                .build(),
+        )
+    });
+    let otel = provider
+        .as_ref()
+        .map(|p| tracing_opentelemetry::layer().with_tracer(p.tracer("hald")));
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer())
+        .with(otel)
+        .init();
+    provider
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(std::env::var("HALD_LOG").unwrap_or_else(|_| "hald=info".into()))
-        .init();
+    let _otel = telemetry();
     let cli = Cli::parse();
     let url = cli
         .database_url
@@ -74,6 +110,19 @@ async fn main() -> Result<()> {
             if upstream_key.is_none() {
                 tracing::warn!("no HALD_UPSTREAM_KEY: /v1/messages will return 503");
             }
+            // Retention: drop transcripts past 30 days, hourly.
+            let purge_pool = pool.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+                loop {
+                    tick.tick().await;
+                    match hald::db::purge_old_sessions(&purge_pool).await {
+                        Ok(n) if n > 0 => tracing::info!(sessions = n, "purged old transcripts"),
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!("purge failed: {e}"),
+                    }
+                }
+            });
             let state = AppState::new(
                 pool,
                 Config {
