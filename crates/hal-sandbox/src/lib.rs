@@ -33,6 +33,12 @@ pub struct SandboxConfig {
     pub masked: Vec<PathBuf>,
     /// Proxy for allowlisted domains when the network is otherwise cut.
     pub egress: Option<Egress>,
+    /// The T1 tier for job runs (findings/00 §9): run the command under
+    /// gVisor's `runsc` *inside* bubblewrap. bwrap keeps the file rules
+    /// (read-only root, writable workspace, secrets masked, no network);
+    /// gVisor adds its own kernel, so commands never make syscalls against
+    /// the host kernel directly. Network-off only (no egress proxy yet).
+    pub gvisor: Option<PathBuf>,
 }
 
 impl SandboxConfig {
@@ -44,6 +50,7 @@ impl SandboxConfig {
             extra_rw: vec![],
             masked: default_masked(),
             egress: None,
+            gvisor: None,
         }
     }
     pub fn disabled(workspace: impl Into<PathBuf>) -> Self {
@@ -160,9 +167,43 @@ pub fn wrap(cfg: &SandboxConfig, program: &str, args: &[String]) -> (String, Vec
             "--".into(),
         ]);
     }
+    if let Some(runsc) = cfg
+        .gvisor
+        .as_ref()
+        .filter(|_| egress.is_none() && !cfg.allow_network)
+    {
+        // runsc do's own overlay is off: bwrap already made everything but
+        // the workspace read-only, so writes land only where bwrap allows.
+        let ws = cfg.workspace.to_string_lossy().to_string();
+        a.extend([
+            runsc.to_string_lossy().to_string(),
+            "--rootless".into(),
+            "--network=none".into(),
+            "--ignore-cgroups".into(),
+            "do".into(),
+            "-force-overlay=false".into(),
+            "-cwd".into(),
+            ws,
+        ]);
+    }
     a.push(program.into());
     a.extend(args.iter().cloned());
     ("bwrap".into(), a)
+}
+
+/// Whether `runsc` works under bubblewrap on this host (rootless gVisor
+/// needs user namespaces and its `gvisor-bin/` helpers next to it).
+pub fn gvisor_available(runsc: &Path) -> bool {
+    let d = std::env::temp_dir();
+    let mut cfg = SandboxConfig::new(&d);
+    cfg.gvisor = Some(runsc.to_path_buf());
+    cfg.masked.clear();
+    let (prog, args) = wrap(&cfg, "uname", &["-r".into()]);
+    Command::new(prog)
+        .args(args)
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("gvisor"))
+        .unwrap_or(false)
 }
 
 fn mask(a: &mut Vec<String>, p: &Path) {
@@ -223,5 +264,46 @@ mod tests {
         assert!(s.contains("wrote"), "{s}");
         assert!(s.contains("ro"), "{s}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod gvisor_tests {
+    use super::*;
+
+    fn runsc() -> Option<PathBuf> {
+        let p = dirs::home_dir()?.join(".local/bin/runsc");
+        (p.is_file() && available() && gvisor_available(&p)).then_some(p)
+    }
+
+    /// bwrap outside, gVisor inside: gVisor's kernel, the workspace
+    /// writable and persisted, the root read-only, secrets hidden, no network.
+    #[test]
+    fn gvisor_tier_keeps_the_file_rules_and_adds_a_kernel() {
+        let Some(runsc) = runsc() else {
+            eprintln!("runsc not usable here; skipping");
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let ws = d.path().canonicalize().unwrap();
+        let secret = tempfile::tempdir().unwrap();
+        std::fs::write(secret.path().join("id_ed25519"), "PRIVATE").unwrap();
+        let mut cfg = SandboxConfig::new(&ws);
+        cfg.gvisor = Some(runsc);
+        cfg.masked = vec![secret.path().to_path_buf()];
+        let script = format!(
+            "uname -r; echo ok > out.txt; cat {}/id_ed25519 2>/dev/null || echo hidden; \
+             echo x > /etc/hal-gvisor-test 2>/dev/null && echo root-writable || echo root-ro; \
+             (exec 3<>/dev/tcp/1.1.1.1/53) 2>/dev/null && echo net-yes || echo net-no",
+            secret.path().display()
+        );
+        let (prog, args) = wrap(&cfg, "bash", &["-c".into(), script]);
+        let o = Command::new(prog).args(args).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(out.contains("gvisor"), "{out}");
+        assert!(out.contains("hidden") && !out.contains("PRIVATE"), "{out}");
+        assert!(out.contains("root-ro") && out.contains("net-no"), "{out}");
+        assert_eq!(std::fs::read_to_string(ws.join("out.txt")).unwrap(), "ok\n");
+        assert!(!Path::new("/etc/hal-gvisor-test").exists());
     }
 }

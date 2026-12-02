@@ -76,10 +76,6 @@ jobs:
         if: always()
         timeout-minutes: 8
         run: timeout --kill-after=20 420 cargo nextest run -p hal-sandbox --profile ci --status-level all --final-status-level slow
-      - name: Test hal-tools
-        if: always()
-        timeout-minutes: 8
-        run: timeout --kill-after=20 420 cargo nextest run -p hal-tools --profile ci --status-level all --final-status-level slow
       - name: Test hal-providers
         if: always()
         timeout-minutes: 8
@@ -104,6 +100,15 @@ jobs:
         if: always()
         timeout-minutes: 8
         run: timeout --kill-after=20 420 cargo nextest run -p hal --profile ci --status-level all --final-status-level slow
+      # Last, with limits: one hal-tools test at a time, and a runaway test
+      # (memory or processes) fails fast instead of wedging the runner VM.
+      - name: Test hal-tools
+        if: always()
+        timeout-minutes: 8
+        run: |
+          ulimit -u 2048
+          ulimit -v 6000000
+          timeout --kill-after=20 420 cargo nextest run -p hal-tools --profile ci --test-threads 1 --status-level all --final-status-level all
       - name: Resources at the end
         if: always()
         run: free -m; uptime; ps aux --sort=-%cpu | head -15

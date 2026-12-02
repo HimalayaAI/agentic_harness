@@ -875,5 +875,24 @@ Following findings/06 §5.6:
 
 This covers the browser side of §9's "passkeys". Rauthy as a full identity provider stays deferred, because device login and passkeys cover the lab's needs without another service.
 
-**Not done: gVisor for job runs.** Auto mode's safety check wouldn't let me download and run `runsc` on this machine, so I couldn't test it here. It belongs on the runner VM, together with the runner setup (`docs/operations.md` §3).
+## 29. v1: gVisor for job runs (2026-12-02)
+
+Tier T1 of §9, tested with gVisor `release-20261123.2`, rootless. The user installed it from the checksum-verified release tarball. Releases now ship as `gvisor.tar.bz2`, with helper binaries in `gvisor-bin/` next to `runsc`; the old `latest/runsc` URL returns 404.
+
+**What was measured on this machine:**
+- `runsc do` alone sees the whole host filesystem, including `~/.ssh`, and puts writes in a throwaway overlay. It's a syscall barrier, not a file policy.
+- bubblewrap *inside* gVisor fails, because gVisor doesn't implement `mount_setattr`.
+- The working order is **bubblewrap outside, gVisor inside**, with `runsc do -force-overlay=false`:
+  - bwrap's rules hold: read-only root, writable and persisted workspace, secrets masked, no network;
+  - commands run on gVisor's kernel (`4.19.0-gvisor`), never directly against the host kernel.
+
+**Built:**
+- `SandboxConfig::gvisor` adds `runsc --rootless --network=none --ignore-cgroups do -force-overlay=false -cwd <workspace>` after bwrap's argv.
+- `hal_sandbox::gvisor_available()` checks the combination actually works.
+- `hal runner --isolation gvisor [--runsc PATH]` refuses to start when it doesn't, and logs "bubblewrap + gVisor".
+- The egress proxy isn't combined with gVisor yet (that needs host-socket passthrough), so the tier is network-off, which is what jobs use.
+
+**Tests** (skipped where runsc isn't usable):
+- the sandbox test checks gVisor's kernel, a persisted workspace write, a hidden secret, read-only root and no network;
+- an end-to-end `hal runner --once --isolation gvisor` job has its `uname -r` report gVisor's kernel.
 

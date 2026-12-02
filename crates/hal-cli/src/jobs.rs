@@ -283,12 +283,20 @@ pub async fn attach(run: &str) -> Result<i32> {
 // ---------------------------------------------------------------- runner
 
 /// Claim and execute runs until stopped (or one pass with `once`).
-pub async fn runner(once: bool, poll: u64) -> Result<i32> {
+pub async fn runner(once: bool, poll: u64, gvisor: Option<std::path::PathBuf>) -> Result<i32> {
     if !hal_sandbox::available() {
         bail!("runners only execute jobs sandboxed, and bubblewrap isn't available here");
     }
     let gw = Arc::new(Gw::from_login()?);
-    eprintln!("hal runner: polling {} every {poll}s", gw.base);
+    eprintln!(
+        "hal runner: polling {} every {poll}s · isolation: {}",
+        gw.base,
+        if gvisor.is_some() {
+            "bubblewrap + gVisor"
+        } else {
+            "bubblewrap"
+        }
+    );
     loop {
         let (s, claim) = gw
             .call(reqwest::Method::POST, "/v1/hal/runner/claim", None)
@@ -301,7 +309,7 @@ pub async fn runner(once: bool, poll: u64) -> Result<i32> {
                     claim["name"].as_str().unwrap_or(""),
                     claim["attempt"]
                 );
-                let (status, outcome) = match execute(&gw, &claim).await {
+                let (status, outcome) = match execute(&gw, &claim, gvisor.clone()).await {
                     Ok(r) => r,
                     Err(e) => (
                         "failed",
@@ -335,7 +343,11 @@ pub async fn runner(once: bool, poll: u64) -> Result<i32> {
     }
 }
 
-async fn execute(gw: &Arc<Gw>, c: &Value) -> Result<(&'static str, Value)> {
+async fn execute(
+    gw: &Arc<Gw>,
+    c: &Value,
+    gvisor: Option<std::path::PathBuf>,
+) -> Result<(&'static str, Value)> {
     let run = c["run_id"].as_str().context("run_id")?.to_string();
     let dir = tempfile::Builder::new().prefix("hal-run-").tempdir()?;
     let ws = dir.path().join("work");
@@ -378,6 +390,7 @@ async fn execute(gw: &Arc<Gw>, c: &Value) -> Result<(&'static str, Value)> {
         budget: c["budget_usd"].as_f64(),
         mode: Some("auto".into()),
         json: true,
+        gvisor,
         ..Default::default()
     };
     let mut agent = crate::build_agent_with(&args, true, true, Some((provider, model))).await?;

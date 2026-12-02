@@ -80,6 +80,10 @@ pub struct RunArgs {
     /// Workspace directory (default: current directory).
     #[arg(long, short = 'C', global = true)]
     pub cwd: Option<PathBuf>,
+    /// Set by `hal runner --isolation gvisor`: sandboxed commands also run
+    /// under gVisor (findings/00 §9 tier T1). Not a command-line flag.
+    #[arg(skip)]
+    pub gvisor: Option<PathBuf>,
     /// Run turns on HAL's own loop (default) or on Claude Code
     /// (`claude-code`: the `claude` CLI, isolated, routed through the
     /// gateway, with HAL deciding permissions).
@@ -165,6 +169,13 @@ enum Cmd {
         /// Take at most one run, then exit.
         #[arg(long)]
         once: bool,
+        /// `bwrap` (default), or `gvisor`: commands also run under gVisor's
+        /// own kernel (needs `runsc`, rootless).
+        #[arg(long, default_value = "bwrap", value_parser = ["bwrap", "gvisor"])]
+        isolation: String,
+        /// The runsc binary (default: on PATH, or ~/.local/bin/runsc).
+        #[arg(long)]
+        runsc: Option<PathBuf>,
         /// Seconds between polls when idle.
         #[arg(long, default_value_t = 10)]
         poll: u64,
@@ -262,7 +273,29 @@ async fn run(cli: Cli) -> Result<i32> {
             println!("{t}");
             Ok(0)
         }
-        Some(Cmd::Runner { once, poll }) => jobs::runner(once, poll).await,
+        Some(Cmd::Runner {
+            once,
+            poll,
+            isolation,
+            runsc,
+        }) => {
+            let gvisor = if isolation == "gvisor" {
+                let p = runsc
+                    .or_else(|| which("runsc"))
+                    .or_else(|| dirs::home_dir().map(|h| h.join(".local/bin/runsc")))
+                    .context("--isolation gvisor needs runsc (pass --runsc)")?;
+                if !hal_sandbox::gvisor_available(&p) {
+                    bail!(
+                        "gVisor doesn't run here under bubblewrap ({}): it needs rootless user namespaces and the gvisor-bin/ helpers next to runsc",
+                        p.display()
+                    );
+                }
+                Some(p)
+            } else {
+                None
+            };
+            jobs::runner(once, poll, gvisor).await
+        }
         Some(Cmd::Yeti) => {
             hal_tui::showcase::yeti_sheet().await?;
             Ok(0)
@@ -612,6 +645,7 @@ pub async fn build_agent_with(
     sandbox.allow_network = args.allow_network || cfg.allow_network.unwrap_or(false);
     // The guest floor (findings/00 §9) is deterministic: always sandboxed,
     // no network, and a denial limit. Nothing a guest passes turns it off.
+    sandbox.gvisor = args.gvisor.clone();
     let guest = gateway::is_guest();
     if guest {
         if !sandbox.enabled || sandbox.allow_network {

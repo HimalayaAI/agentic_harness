@@ -9,4 +9,5 @@ dirs = "7.0.0"
 tokio = { version = "1.54.1", features = ["net", "io-util", "rt", "sync", "macros", "time"] }
 
 [dev-dependencies]
+tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["full"] }
