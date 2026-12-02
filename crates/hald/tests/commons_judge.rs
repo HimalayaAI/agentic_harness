@@ -19,7 +19,18 @@ async fn fresh_db() -> Option<PgPool> {
         .ok()?;
     let url = format!("{}/{name}", base.rsplit_once('/')?.0);
     let pool = PgPool::connect(&url).await.ok()?;
+    // Roles are cluster-wide and sqlx only locks per database: serialize
+    // migrations across the test binaries running in parallel.
+    let mut lock = admin.acquire().await.ok()?;
+    sqlx::query("SELECT pg_advisory_lock(7262)")
+        .execute(&mut *lock)
+        .await
+        .ok()?;
     MIGRATOR.run(&pool).await.unwrap();
+    sqlx::query("SELECT pg_advisory_unlock(7262)")
+        .execute(&mut *lock)
+        .await
+        .ok()?;
     Some(pool)
 }
 
