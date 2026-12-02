@@ -330,39 +330,13 @@ pub async fn build_provider(
         });
     match backend.as_str() {
         "anthropic" | "claude" => {
-            // A gateway token only ever goes to its own gateway.
-            let from_login = std::env::var_os("HAL_TOKEN").is_none() && creds.is_some();
-            let base = args
-                .base_url
-                .clone()
-                .or_else(|| std::env::var("HAL_GATEWAY_URL").ok())
-                .or_else(|| {
-                    from_login
-                        .then(|| creds.as_ref().map(|c| c.gateway_url.clone()))
-                        .flatten()
-                })
-                .or_else(|| cfg.anthropic.base_url.clone())
-                .or_else(|| std::env::var("ANTHROPIC_BASE_URL").ok())
-                .unwrap_or_else(|| DEFAULT_BASE_URL.into());
-            let auth = if let Ok(t) = std::env::var("HAL_TOKEN") {
-                Auth::Bearer(t)
-            } else if let Some(c) = creds.as_ref() {
-                Auth::Bearer(c.token.clone())
-            } else if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
-                Auth::ApiKey(k)
-            } else if let Ok(t) = std::env::var("ANTHROPIC_AUTH_TOKEN") {
-                Auth::Bearer(t)
-            } else {
-                bail!(
-                    "no Claude credentials: set HAL_TOKEN (HAL gateway) or ANTHROPIC_API_KEY, or use --backend local"
-                );
-            };
+            let (p, default_model) = claude_provider(args.base_url.clone(), cfg)?;
             let model = args
                 .model
                 .clone()
                 .or_else(|| cfg.anthropic.model.clone())
-                .unwrap_or_else(|| "claude-opus-5-5".into());
-            Ok((Arc::new(Anthropic::new(base, auth)), model))
+                .unwrap_or(default_model);
+            Ok((p, model))
         }
         "local" | "ollama" | "openai" => {
             let base = args
@@ -423,6 +397,72 @@ pub async fn build_provider(
         }
         o => bail!("unknown backend '{o}' (anthropic | local)"),
     }
+}
+
+/// The Claude provider from the user's credentials: a HAL gateway login,
+/// HAL_TOKEN, or an Anthropic key. Returns it with the default model.
+pub fn claude_provider(
+    base_url: Option<String>,
+    cfg: &config::FileConfig,
+) -> Result<(Arc<dyn Provider>, String)> {
+    let creds = gateway::load_credentials();
+    // A gateway token only ever goes to its own gateway.
+    let from_login = std::env::var_os("HAL_TOKEN").is_none() && creds.is_some();
+    let base = base_url
+        .or_else(|| std::env::var("HAL_GATEWAY_URL").ok())
+        .or_else(|| {
+            from_login
+                .then(|| creds.as_ref().map(|c| c.gateway_url.clone()))
+                .flatten()
+        })
+        .or_else(|| cfg.anthropic.base_url.clone())
+        .or_else(|| std::env::var("ANTHROPIC_BASE_URL").ok())
+        .unwrap_or_else(|| DEFAULT_BASE_URL.into());
+    let auth = if let Ok(t) = std::env::var("HAL_TOKEN") {
+        Auth::Bearer(t)
+    } else if let Some(c) = creds.as_ref() {
+        Auth::Bearer(c.token.clone())
+    } else if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
+        Auth::ApiKey(k)
+    } else if let Ok(t) = std::env::var("ANTHROPIC_AUTH_TOKEN") {
+        Auth::Bearer(t)
+    } else {
+        bail!(
+            "no Claude credentials: set HAL_TOKEN (HAL gateway) or ANTHROPIC_API_KEY, or use --backend local"
+        );
+    };
+    Ok((
+        Arc::new(Anthropic::new(base, auth)),
+        "claude-opus-5-5".into(),
+    ))
+}
+
+/// The Claude lane for a local session (findings/00 §6), when routing is on
+/// and Claude credentials exist.
+fn route_cfg(cfg: &config::FileConfig) -> Option<hal_core::routing::RouteCfg> {
+    if cfg.routing.enabled == Some(false) {
+        return None;
+    }
+    let (provider, default_model) = claude_provider(None, cfg).ok()?;
+    let model = cfg
+        .routing
+        .claude_model
+        .clone()
+        .or_else(|| cfg.anthropic.model.clone())
+        .unwrap_or(default_model);
+    Some(hal_core::routing::RouteCfg {
+        claude: hal_core::routing::ClaudeLane {
+            provider,
+            model,
+            effort: cfg
+                .routing
+                .effort
+                .clone()
+                .or_else(|| cfg.anthropic.effort.clone()),
+        },
+        auto: cfg.routing.auto.unwrap_or(false),
+        routine_local: cfg.routing.routine_local.unwrap_or(false),
+    })
 }
 
 async fn first_local_model(base: &str) -> Result<String> {
@@ -493,7 +533,7 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
         )
     };
 
-    let agent = Agent::new(
+    let mut agent = Agent::new(
         provider,
         Registry::builtin(),
         ctx,
@@ -510,6 +550,12 @@ pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Resu
         .transpose()?
         .unwrap_or(Mode::Ask);
     agent.mode.set(mode);
+    // A local primary with Claude credentials gets the hybrid route.
+    if agent.provider.kind() == hal_providers::ProviderKind::OpenAiCompat
+        && let Some(r) = route_cfg(&cfg)
+    {
+        agent.set_route(r);
+    }
     Ok(agent)
 }
 

@@ -13,6 +13,7 @@ use crate::events::{
     AgentEvent, ApprovalAnswer, Check, EndReason, FileStat, NoticeLevel, TurnFacts,
 };
 use crate::prompt;
+use crate::routing::{self, EscalationAnswer, EscalationOffer, Lane, RouteCfg, TaskClass, Trigger};
 use crate::session::{Record, SessionLog};
 use hal_policy::{Call, Decision, Grant, ModeCell, Policy};
 use hal_proto::{Block, Message, Role, StopReason, StreamDelta, ToolCall, Usage};
@@ -24,6 +25,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone)]
@@ -87,6 +89,19 @@ pub struct Agent {
     turn_input: String,
     /// Git state at turn start, to find files changed by any means.
     snapshot: Option<WorkspaceSnapshot>,
+    /// Hybrid routing (None = a single lane).
+    pub route: Option<RouteCfg>,
+    /// The local lane, kept while a task runs on Claude.
+    local_lane: Option<(Arc<dyn Provider>, String, Option<String>)>,
+    pub lane: Lane,
+    /// "Send to Claude for the rest of this session" was chosen.
+    escalate_session: bool,
+    /// `/claude`: the next task goes to Claude.
+    force_claude: bool,
+    /// The current request in full (the handoff brief's goal).
+    turn_goal: String,
+    /// "Context fitted to the local window" was already said this session.
+    fit_noticed: bool,
 }
 
 const LOOP_LIMIT: u32 = 3;
@@ -105,11 +120,8 @@ impl Agent {
         log: Option<SessionLog>,
         messages: Vec<Message>,
     ) -> Self {
-        let system = prompt::system_blocks(
-            &ctx.workspace,
-            provider.kind() == ProviderKind::Anthropic,
-            cfg.interactive,
-        );
+        let provider_is_claude = provider.kind() == ProviderKind::Anthropic;
+        let system = prompt::system_blocks(&ctx.workspace, provider_is_claude, cfg.interactive);
         Self {
             provider,
             tools,
@@ -126,7 +138,283 @@ impl Agent {
             turn: TurnTracker::default(),
             turn_input: String::new(),
             snapshot: None,
+            lane: if provider_is_claude {
+                Lane::Claude
+            } else {
+                Lane::Local
+            },
+            route: None,
+            local_lane: None,
+            escalate_session: false,
+            force_claude: false,
+            turn_goal: String::new(),
+            fit_noticed: false,
         }
+    }
+
+    /// Turn on hybrid routing from this (local) agent to a Claude lane.
+    pub fn set_route(&mut self, r: RouteCfg) {
+        if self.lane == Lane::Local {
+            self.local_lane = Some((
+                self.provider.clone(),
+                self.cfg.model.clone(),
+                self.cfg.effort.clone(),
+            ));
+            self.route = Some(r);
+        }
+    }
+
+    /// `/claude`: send the next task to Claude.
+    pub fn request_claude(&mut self) -> bool {
+        if self.route.is_some() {
+            self.force_claude = true;
+        }
+        self.route.is_some()
+    }
+
+    /// Move to `lane`. With `handoff`, the conversation restarts from a
+    /// compact brief instead of carrying the other lane's transcript.
+    #[allow(clippy::too_many_arguments)] // the decision's facts, all logged
+    fn switch_lane(
+        &mut self,
+        lane: Lane,
+        tx: &UnboundedSender<AgentEvent>,
+        reason: String,
+        trigger: Option<&Trigger>,
+        decision: &str,
+        class: TaskClass,
+        handoff: bool,
+    ) {
+        let Some(route) = self.route.clone() else {
+            return;
+        };
+        match lane {
+            Lane::Claude => {
+                self.provider = route.claude.provider.clone();
+                self.cfg.model = route.claude.model.clone();
+                self.cfg.effort = route.claude.effort.clone();
+            }
+            Lane::Local => {
+                let Some((p, m, e)) = self.local_lane.clone() else {
+                    return;
+                };
+                self.provider = p;
+                self.cfg.model = m;
+                self.cfg.effort = e;
+            }
+        }
+        self.lane = lane;
+        self.system = prompt::system_blocks(
+            &self.ctx.workspace,
+            self.provider.kind() == ProviderKind::Anthropic,
+            self.cfg.interactive,
+        );
+        self.journal(Record::Route {
+            class: class.label().into(),
+            lane: format!("{lane:?}").to_lowercase(),
+            model: self.cfg.model.clone(),
+            decision: decision.into(),
+            trigger: trigger.map(|t| t.tag().to_string()),
+            reset: handoff,
+        });
+        if handoff {
+            let todos = hal_tools::todo::render(&self.ctx.todos.lock().unwrap().clone());
+            let brief = routing::handoff_brief(&self.turn_goal, &self.messages, &todos);
+            self.messages.clear();
+            self.push_user(vec![
+                Block::text(prompt::env_snapshot(
+                    &self.ctx.workspace,
+                    self.ctx.sandbox.active(),
+                    &self.cfg.model,
+                )),
+                Block::text(brief),
+            ]);
+        }
+        let _ = tx.send(AgentEvent::LaneChanged {
+            lane,
+            model: self.cfg.model.clone(),
+            reason,
+        });
+    }
+
+    /// A local lane hit a trigger (§6.3): ask, then maybe hand off. Returns
+    /// true when the task moved to Claude.
+    async fn offer_escalation(
+        &mut self,
+        trigger: Trigger,
+        class: TaskClass,
+        tx: &UnboundedSender<AgentEvent>,
+        cancel: &CancellationToken,
+    ) -> bool {
+        let reason = trigger.reason();
+        if self.lane != Lane::Local {
+            return false;
+        }
+        let Some(route) = self.route.clone() else {
+            let _ = tx.send(AgentEvent::EscalationSuggested { reason });
+            return false;
+        };
+        if routing::never_here(&self.ctx.workspace) {
+            self.journal(Record::Route {
+                class: class.label().into(),
+                lane: "local".into(),
+                model: self.cfg.model.clone(),
+                decision: "never_here".into(),
+                trigger: Some(trigger.tag().into()),
+                reset: false,
+            });
+            return false;
+        }
+        if self.escalate_session || trigger == Trigger::UserAsked {
+            self.switch_lane(
+                Lane::Claude,
+                tx,
+                reason,
+                Some(&trigger),
+                "auto_session",
+                class,
+                true,
+            );
+            return true;
+        }
+        if !self.cfg.interactive {
+            let _ = tx.send(AgentEvent::EscalationSuggested { reason });
+            return false;
+        }
+        let todos = hal_tools::todo::render(&self.ctx.todos.lock().unwrap().clone());
+        let brief = routing::handoff_brief(&self.turn_goal, &self.messages, &todos);
+        let files = brief
+            .lines()
+            .filter(|l| l.starts_with("- ") && !l.contains(" → "))
+            .count();
+        // Rough cost: the brief plus system and tools, re-read over ~8 calls,
+        // and ~4K tokens written. Shown as an estimate.
+        let prompt_tokens = (brief.len() / 4) as u64 + 6_000;
+        let est = pricing::cost_usd(
+            &route.claude.model,
+            &Usage {
+                input_tokens: prompt_tokens * 8,
+                output_tokens: 4_000,
+                ..Default::default()
+            },
+        );
+        let offer = EscalationOffer {
+            reason: reason.clone(),
+            from_model: self.cfg.model.clone(),
+            to_model: route.claude.model.clone(),
+            effort: route.claude.effort.clone(),
+            est_usd: est,
+            leaves: routing::data_leaving(&brief, files),
+            budget_left: self
+                .cfg
+                .budget_usd
+                .map(|b| (b - self.session_cost).max(0.0)),
+        };
+        let (rtx, rrx) = oneshot::channel();
+        let _ = tx.send(AgentEvent::EscalationNeeded { offer, reply: rtx });
+        let answer = tokio::select! {
+            a = rrx => a.unwrap_or(EscalationAnswer::Keep),
+            _ = cancel.cancelled() => EscalationAnswer::Keep,
+        };
+        let decision = match answer {
+            EscalationAnswer::Once => "accepted_once",
+            EscalationAnswer::Session => "accepted_session",
+            EscalationAnswer::Keep => "kept_local",
+            EscalationAnswer::NeverHere => "never_here_set",
+        };
+        match answer {
+            EscalationAnswer::Once | EscalationAnswer::Session => {
+                self.escalate_session |= answer == EscalationAnswer::Session;
+                self.switch_lane(
+                    Lane::Claude,
+                    tx,
+                    reason,
+                    Some(&trigger),
+                    decision,
+                    class,
+                    true,
+                );
+                true
+            }
+            EscalationAnswer::Keep | EscalationAnswer::NeverHere => {
+                if answer == EscalationAnswer::NeverHere {
+                    let _ = routing::set_never_here(&self.ctx.workspace);
+                }
+                self.journal(Record::Route {
+                    class: class.label().into(),
+                    lane: "local".into(),
+                    model: self.cfg.model.clone(),
+                    decision: decision.into(),
+                    trigger: Some(trigger.tag().into()),
+                    reset: false,
+                });
+                false
+            }
+        }
+    }
+
+    /// Pick the lane for a new task (§6.1): the class table, `/claude`, and
+    /// stickiness ending with the previous task.
+    async fn route_task(
+        &mut self,
+        input: &str,
+        tx: &UnboundedSender<AgentEvent>,
+        cancel: &CancellationToken,
+    ) -> TaskClass {
+        let (class, why) = routing::classify(input);
+        let Some(route) = self.route.clone() else {
+            return class;
+        };
+        let desired = routing::lane_for(class, route.routine_local);
+        // The last task's Claude stint ends with it, unless the user chose
+        // Claude for the whole session or routing is automatic and agrees.
+        if self.lane == Lane::Claude
+            && !self.escalate_session
+            && !self.force_claude
+            && !(route.auto && desired == Lane::Claude)
+        {
+            self.switch_lane(
+                Lane::Local,
+                tx,
+                format!("{} task: back on the local model", class.label()),
+                None,
+                "task_ended",
+                class,
+                false,
+            );
+        }
+        if self.lane == Lane::Local {
+            if std::mem::take(&mut self.force_claude) {
+                self.offer_escalation(Trigger::UserAsked, class, tx, cancel)
+                    .await;
+            } else if desired == Lane::Claude
+                && route.auto
+                && !routing::never_here(&self.ctx.workspace)
+            {
+                self.switch_lane(
+                    Lane::Claude,
+                    tx,
+                    format!("{} task ({why}): routed to Claude", class.label()),
+                    None,
+                    "class_auto",
+                    class,
+                    true,
+                );
+            } else if class == TaskClass::Hard {
+                self.offer_escalation(Trigger::HardTask(why), class, tx, cancel)
+                    .await;
+            } else {
+                self.journal(Record::Route {
+                    class: class.label().into(),
+                    lane: "local".into(),
+                    model: self.cfg.model.clone(),
+                    decision: "stay".into(),
+                    trigger: None,
+                    reset: false,
+                });
+            }
+        }
+        class
     }
 
     /// The test command to run now, if the gate applies: one is configured,
@@ -311,6 +599,10 @@ impl Agent {
         }
         blocks.push(Block::text(input));
         self.push_user(blocks);
+        self.turn_goal = input.to_string();
+        let class = self.route_task(input, tx, cancel).await;
+        let mut pending: Option<Trigger> = None;
+        let mut check_fails: HashMap<String, u32> = HashMap::new();
 
         let mut call_counts: HashMap<String, u32> = HashMap::new();
         let mut invalid_streak = 0u32;
@@ -348,10 +640,31 @@ impl Agent {
                     if rep.trimmed() && rep.masked + rep.dropped + rep.truncated > last_fit_trim {
                         last_fit_trim = rep.masked + rep.dropped + rep.truncated;
                         let budget = self.provider.prompt_budget(req.max_tokens).unwrap_or(0);
-                        self.notice(tx, NoticeLevel::Info, format!(
+                        if rep.dropped > 0 && pending.is_none() {
+                            pending = Some(Trigger::ContextOverflow {
+                                need: rep.before,
+                                window: budget,
+                            });
+                        }
+                        let text = format!(
                             "fitted context to the local window (~{}K → ~{}K of {}K): {} old tool outputs elided, {} old messages omitted",
-                            rep.before / 1000, rep.after / 1000, budget / 1000, rep.masked, rep.dropped
-                        ));
+                            rep.before / 1000,
+                            rep.after / 1000,
+                            budget / 1000,
+                            rep.masked,
+                            rep.dropped
+                        );
+                        // Said once per session; later trims go to the log only.
+                        if std::mem::replace(&mut self.fit_noticed, true) {
+                            self.journal(Record::Note {
+                                level: "info".into(),
+                                text,
+                            });
+                        } else {
+                            self.notice(tx, NoticeLevel::Info, format!(
+                                "{text}. Older context is trimmed from here on to fit the local model."
+                            ));
+                        }
                     }
                     true
                 }
@@ -580,6 +893,20 @@ impl Agent {
                         ..
                     }) = r
                     {
+                        // The same check failing twice is an escalation trigger.
+                        if c.name == "bash"
+                            && let Some(cmd) = c.input.get("command").and_then(|v| v.as_str())
+                            && looks_like_check(cmd)
+                            && (*is_error
+                                || content.starts_with("[exit=") && !content.starts_with("[exit=0"))
+                        {
+                            let n = check_fails.entry(cmd.to_string()).or_insert(0);
+                            *n += 1;
+                            if *n == 2 && pending.is_none() {
+                                pending =
+                                    Some(Trigger::SameTestFailed(cmd.chars().take(80).collect()));
+                            }
+                        }
                         let path = c
                             .input
                             .get("path")
@@ -605,6 +932,9 @@ impl Agent {
                 let n = call_counts.entry(key).or_insert(0);
                 *n += 1;
                 if *n == LOOP_LIMIT {
+                    if pending.is_none() {
+                        pending = Some(Trigger::Loop(c.name.clone()));
+                    }
                     reminders.push(format!(
                         "You have called {} with identical arguments {LOOP_LIMIT} times. The result will not change. Try a different approach, or stop and ask the user.",
                         c.name
@@ -635,16 +965,21 @@ impl Agent {
             }
             self.push_user(results);
 
-            if self.provider.kind() == ProviderKind::OpenAiCompat
-                && invalid_streak >= INVALID_STREAK_ESCALATE
+            if invalid_streak >= INVALID_STREAK_ESCALATE && pending.is_none() {
+                pending = Some(Trigger::MalformedCalls(invalid_streak));
+            }
+            // A local lane that struggles offers Claude, once per task (§6.3).
+            if let Some(t) = pending.take()
+                && self.lane == Lane::Local
+                && self.provider.kind() == ProviderKind::OpenAiCompat
                 && !escalation_sent
             {
                 escalation_sent = true;
-                let _ = tx.send(AgentEvent::EscalationSuggested {
-                    reason: format!(
-                        "the local model made {invalid_streak} malformed tool calls in a row"
-                    ),
-                });
+                if self.offer_escalation(t, class, tx, cancel).await {
+                    invalid_streak = 0;
+                    call_counts.clear();
+                    check_fails.clear();
+                }
             }
             if cancel.is_cancelled() {
                 return self.end(tx, EndReason::Interrupted, None);
@@ -1014,6 +1349,16 @@ pub fn edit_diff(old: &str, new: &str, max: usize) -> String {
 }
 
 /// Rough prompt size (≈4 chars/token) of everything sent.
+/// Commands whose failure means "the check failed" (tests, builds, linters).
+fn looks_like_check(cmd: &str) -> bool {
+    let c = cmd.to_lowercase();
+    [
+        "test", "pytest", "cargo ", "make", "lint", "check", "tsc", "build", "unittest",
+    ]
+    .iter()
+    .any(|w| c.contains(w))
+}
+
 fn estimate_prompt_tokens(req: &ModelRequest) -> u64 {
     let sys: usize = req.system.iter().map(|b| b.text.len()).sum();
     let tools = serde_json::to_string(&req.tools).map_or(0, |s| s.len());

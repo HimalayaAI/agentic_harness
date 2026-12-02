@@ -266,6 +266,7 @@ fn diff() -> Vec<DiffLine> {
 
 pub fn bench_permission() -> PermissionView {
     PermissionView {
+        route: None,
         id: s("p1"),
         title: s("HAL wants to run a shell command"),
         command: Some(s(

@@ -70,8 +70,21 @@ pub enum AgentEvent {
         level: NoticeLevel,
         text: String,
     },
-    /// Local model is struggling; suggest moving this task to Claude.
+    /// Local model is struggling; suggest moving this task to Claude
+    /// (no Claude lane is configured, or nobody can answer).
     EscalationSuggested {
+        reason: String,
+    },
+    /// Ask before moving this task to Claude (findings/00 §6.4): the reason,
+    /// the cost, and what data would leave the machine.
+    EscalationNeeded {
+        offer: crate::routing::EscalationOffer,
+        reply: oneshot::Sender<crate::routing::EscalationAnswer>,
+    },
+    /// The task now runs on another lane.
+    LaneChanged {
+        lane: crate::routing::Lane,
+        model: String,
         reason: String,
     },
     TurnEnded {

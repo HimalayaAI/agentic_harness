@@ -644,6 +644,9 @@ pub fn draw_task_list(
 
 /// Permission card, 17 rows.
 pub fn draw_permission(t: &mut Term, y: i32, p: &PermissionView, frame: u32, yeti: bool) {
+    if let Some(r) = &p.route {
+        return draw_route(t, y, p, r);
+    }
     t.boxed(
         1,
         y,
@@ -683,6 +686,67 @@ pub fn draw_permission(t: &mut Term, y: i32, p: &PermissionView, frame: u32, yet
         false,
     );
     t.put(x, after + 2, &fit(&p.footer, room), FAINT, None, false);
+}
+
+/// "Route up to Claude?" (screen 10's card, in the permission card's 17
+/// rows): the reason, both lanes with cost, what leaves the machine, and the
+/// choices.
+fn draw_route(t: &mut Term, y: i32, p: &PermissionView, r: &RouteCard) {
+    t.boxed(
+        1,
+        y,
+        t.cols - 2,
+        17,
+        TURQ,
+        Some("◆ route up to Claude?"),
+        TURQ,
+        Some("↑↓ ⏎ · esc keeps it local"),
+        DIM,
+        None,
+    );
+    let room = t.cols - 8;
+    t.put(4, y + 2, &fit(&p.title, room), WHITE, None, true);
+    t.put(4, y + 3, &fit(&p.detail, room), FG, None, false);
+    for (i, (lane, model, cost, note)) in r.lanes.iter().enumerate() {
+        let yy = y + 5 + i as i32;
+        let claude = lane == "claude";
+        let name = format!("{lane:<7}{}", fit(model, 24));
+        t.put(
+            4,
+            yy,
+            &format!("{name:<31}"),
+            if claude { WHITE } else { FG },
+            None,
+            claude,
+        );
+        t.put(
+            36,
+            yy,
+            &format!("{cost:>9}"),
+            if claude { TURQ } else { kit::OK },
+            None,
+            false,
+        );
+        t.put(48, yy, &fit(note, t.cols - 52), DIM, None, false);
+    }
+    t.put(4, y + 8, "leaves this machine", DIM, None, false);
+    let mut lines: Vec<String> = r.leaves.iter().take(1).cloned().collect();
+    if r.leaves.len() > 1 {
+        lines.push(r.leaves[1..].join(" · "));
+    }
+    for (i, l) in lines.iter().enumerate() {
+        t.segs(
+            6,
+            y + 9 + i as i32,
+            &[
+                ("· ", FAINT, false, None),
+                (&fit(l, room - 4), FG, false, None),
+            ],
+        );
+    }
+    let fitted: Vec<String> = p.options.iter().map(|o| fit(o, room - 6)).collect();
+    let opts: Vec<&str> = fitted.iter().map(String::as_str).collect();
+    kit::opts(t, 4, y + 12, &opts, p.selected, 70.min(room));
 }
 
 /// The summit mountain with sherpas climbing (26 rows). Progress is altitude

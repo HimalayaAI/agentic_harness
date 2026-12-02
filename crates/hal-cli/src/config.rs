@@ -18,6 +18,24 @@ pub struct FileConfig {
     /// changed files ends.
     pub test_cmd: Option<String>,
     pub network: NetworkCfg,
+    pub routing: RoutingCfg,
+}
+
+/// Hybrid routing local ↔ Claude (findings/00 §6). Used when the primary
+/// backend is local and Claude credentials exist.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct RoutingCfg {
+    /// false turns routing off (default on).
+    pub enabled: Option<bool>,
+    /// Follow the task-class table without asking (default false: hard
+    /// tasks and struggling runs ask first).
+    pub auto: Option<bool>,
+    /// Keep routine tasks local (the §8 self-tuning switch).
+    pub routine_local: Option<bool>,
+    /// Claude model for escalations (default: anthropic.model, else Opus).
+    pub claude_model: Option<String>,
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -96,6 +114,11 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(budget_usd);
         take!(test_cmd);
         take!(network.allow);
+        take!(routing.enabled);
+        take!(routing.auto);
+        take!(routing.routine_local);
+        take!(routing.claude_model);
+        take!(routing.effort);
         take!(anthropic.base_url);
         take!(anthropic.model);
         take!(anthropic.effort);

@@ -26,6 +26,8 @@ pub enum Action {
     Interrupt,
     Clear,
     Quit,
+    /// `/claude [message]`: the next task goes to Claude.
+    Claude(Option<String>),
     /// Continue a saved session (picked from the recent treks).
     Resume(std::path::PathBuf),
 }
@@ -141,6 +143,8 @@ pub struct Live {
     pub treks: Vec<(TrekItem, std::path::PathBuf)>,
     /// The trek menu, while open.
     picker: Option<TrekPicker>,
+    /// The pending "route up to Claude?" answer.
+    route_reply: Option<oneshot::Sender<hal_core::routing::EscalationAnswer>>,
     /// Workspace, to reload the treks each time the menu opens.
     pub ws: Option<std::path::PathBuf>,
     /// This session's log, left out of the menu.
@@ -380,6 +384,7 @@ impl Live {
             picker: None,
             ws: None,
             current_log: None,
+            route_reply: None,
         }
     }
 
@@ -678,6 +683,7 @@ impl Live {
                     "Yes, once"
                 };
                 self.s.apply(UiEvent::PermissionRequest(PermissionView {
+                    route: None,
                     id,
                     title,
                     command,
@@ -725,6 +731,71 @@ impl Live {
                     NoticeLevel::Error => Tone::Bad,
                 };
                 self.notice(tone, text, "");
+            }
+            AgentEvent::EscalationNeeded { offer, reply } => {
+                self.started = true;
+                let cost = if offer.est_usd > 0.0 {
+                    format!("≈ ${:.2}", offer.est_usd)
+                } else {
+                    "unpriced".into()
+                };
+                let budget = offer
+                    .budget_left
+                    .map(|b| format!(" · ${b:.2} left in this session's budget"))
+                    .unwrap_or_default();
+                let effort = offer
+                    .effort
+                    .as_deref()
+                    .map(|e| format!(" · {e} effort"))
+                    .unwrap_or_default();
+                self.s.apply(UiEvent::PermissionRequest(PermissionView {
+                    id: "route".into(),
+                    title: format!("{}.", upper_first(&offer.reason)),
+                    command: None,
+                    detail: format!(
+                        "Hybrid policy suggests sending this task to Claude{effort}{budget}."
+                    ),
+                    options: vec![
+                        "Send this task to Claude".into(),
+                        "Send to Claude, and don't ask again this session".into(),
+                        "Keep it local".into(),
+                        "Never offer Claude for this repo".into(),
+                    ],
+                    selected: 0,
+                    footer: String::new(),
+                    route: Some(RouteCard {
+                        lanes: vec![
+                            (
+                                "local".into(),
+                                offer.from_model.clone(),
+                                "free".into(),
+                                "keeps everything on this machine".into(),
+                            ),
+                            (
+                                "claude".into(),
+                                offer.to_model.clone(),
+                                cost,
+                                "starts from a brief, not your transcript".into(),
+                            ),
+                        ],
+                        leaves: offer.leaves.clone(),
+                    }),
+                }));
+                self.s.status.activity = "waiting for you".into();
+                self.s.status.attention = true;
+                self.route_reply = Some(reply);
+            }
+            AgentEvent::LaneChanged {
+                lane,
+                model,
+                reason,
+            } => {
+                self.s.model = model.clone();
+                let title = match lane {
+                    hal_core::routing::Lane::Claude => format!("Routed to Claude · {model}"),
+                    hal_core::routing::Lane::Local => format!("Back on the local model · {model}"),
+                };
+                self.notice(Tone::Hal, title, upper_first(&reason));
             }
             AgentEvent::EscalationSuggested { reason } => {
                 self.notice(
@@ -914,6 +985,24 @@ impl Live {
     }
 
     pub fn answer_approval(&mut self, choice: usize) {
+        if let Some(reply) = self.route_reply.take() {
+            use hal_core::routing::EscalationAnswer as E;
+            let (ans, label) = match choice {
+                0 => (E::Once, "sending this task to Claude"),
+                1 => (E::Session, "sending tasks to Claude for this session"),
+                3 => (E::NeverHere, "Claude won't be offered for this repo again"),
+                _ => (E::Keep, "kept local"),
+            };
+            let _ = reply.send(ans);
+            self.s.apply(UiEvent::PermissionAnswer {
+                id: "route".into(),
+                choice,
+            });
+            self.s.apply(UiEvent::StageProgress(thinking_stage()));
+            self.s.status.attention = false;
+            self.say(label);
+            return;
+        }
         let Some(mut p) = self.approval.take() else {
             return;
         };
@@ -977,7 +1066,7 @@ impl Live {
         }
         // The permission card has the keyboard: arrows or a number choose,
         // enter confirms, esc declines. Letters only type a note.
-        if self.approval.is_some() {
+        if self.approval.is_some() || self.route_reply.is_some() {
             let n = match &self.s.dock {
                 Dock::Permission(p) => p.options.len(),
                 _ => 3,
@@ -997,6 +1086,8 @@ impl Live {
                     .s
                     .apply(UiEvent::PermissionSelect(c as usize - '1' as usize)),
                 KeyCode::Enter => self.answer_approval(sel),
+                // Esc declines a permission; for routing it keeps the task local.
+                KeyCode::Esc if self.route_reply.is_some() => self.answer_approval(2),
                 KeyCode::Esc => self.answer_approval(n - 1),
                 KeyCode::Char('c') if ctrl => return Action::Interrupt,
                 KeyCode::Backspace => self.input.backspace(),
@@ -1160,6 +1251,16 @@ impl Live {
             }
             "treks" | "resume" => {
                 self.open_treks();
+            }
+            "claude" => {
+                if self.s.busy {
+                    self.say("HAL is working · /claude applies to your next task");
+                }
+                let msg = arg
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_string);
+                return Action::Claude(msg);
             }
             "plan" => {
                 if self.set_mode(Mode::Plan) {
@@ -1550,6 +1651,14 @@ fn dirs_home() -> Option<String> {
     std::env::var("HOME").ok()
 }
 
+fn upper_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
 pub fn parse_mode(s: &str) -> Option<Mode> {
     Some(match s {
         "ask" => Mode::Ask,
@@ -1878,6 +1987,48 @@ mod tests {
             }
             _ => panic!("enter switches to the picked trek"),
         }
+    }
+
+    #[test]
+    fn route_card_shows_cost_and_data_and_esc_keeps_local() {
+        use hal_core::routing::{EscalationAnswer, EscalationOffer};
+        let mut l = live();
+        l.begin_turn("refactor the parser");
+        let (tx, mut rx) = oneshot::channel();
+        l.on_agent_event(AgentEvent::EscalationNeeded {
+            offer: EscalationOffer {
+                reason: "this looks like a hard task (multi-file change)".into(),
+                from_model: "qwen3:8b".into(),
+                to_model: "claude-opus-5-5".into(),
+                effort: Some("high".into()),
+                est_usd: 0.21,
+                leaves: vec![
+                    "a ~300-token brief".into(),
+                    "file contents".into(),
+                    "command output".into(),
+                ],
+                budget_left: Some(4.5),
+            },
+            reply: tx,
+        });
+        let t = l.render(112, 40);
+        let all: String = (0..t.rows).map(|y| t.row_text(y) + "\n").collect();
+        for needle in [
+            "◆ route up to Claude?",
+            "This looks like a hard task",
+            "≈ $0.21",
+            "free",
+            "leaves this machine",
+            "a ~300-token brief",
+            "Send this task to Claude",
+            "Never offer Claude for this repo",
+            "$4.50 left",
+        ] {
+            assert!(all.contains(needle), "missing {needle}:\n{all}");
+        }
+        l.on_key(key(KeyCode::Esc));
+        assert_eq!(rx.try_recv().unwrap(), EscalationAnswer::Keep);
+        assert!(!matches!(l.s.dock, Dock::Permission(_)));
     }
 
     #[test]

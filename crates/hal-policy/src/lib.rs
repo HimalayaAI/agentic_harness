@@ -7,6 +7,9 @@
 //! 4. Boundaries over prompts: reads in the workspace, read-only shell
 //!    commands, and anything inside an active sandbox run without asking.
 //! 5. Everything else asks. In headless runs with no human, "ask" becomes deny.
+//!    Auto mode skips the questions inside the boundary (workspace edits,
+//!    sandboxed commands); crossing it (outside writes, unsandboxed or
+//!    destructive commands, secrets files) still asks.
 
 use hal_proto::Effects;
 use regex::Regex;
@@ -181,16 +184,10 @@ impl Policy {
             if self.grants.iter().any(|g| g.matches(call)) {
                 return Decision::Allow;
             }
-            return if mode == Mode::Auto {
-                Decision::Deny {
-                    reason: format!(
-                        "{name} looks like a secrets file; reading it needs a human (not available in auto mode)"
-                    ),
-                }
-            } else {
-                Decision::Ask {
-                    reason: format!("touches {name}, which looks like a secrets file"),
-                }
+            // Every mode asks, auto included: a human decides. With nobody
+            // there (headless), "ask" becomes deny below.
+            return Decision::Ask {
+                reason: format!("touches {name}, which looks like a secrets file"),
             };
         }
 
@@ -221,15 +218,10 @@ impl Policy {
             }
             Effects::Write => {
                 if !call.in_workspace {
-                    if mode == Mode::Auto {
-                        Decision::Deny {
-                            reason: "writes outside the workspace are not allowed in auto mode"
-                                .into(),
-                        }
-                    } else {
-                        Decision::Ask {
-                            reason: "writes outside the workspace".into(),
-                        }
+                    // A boundary crossing: auto mode asks too (findings/00
+                    // §1.3: prompts are for boundary crossings).
+                    Decision::Ask {
+                        reason: "writes outside the workspace".into(),
                     }
                 } else if matches!(mode, Mode::AcceptEdits | Mode::Auto) {
                     Decision::Allow
@@ -245,10 +237,6 @@ impl Policy {
                 } else if call.sandboxed && call.effects == Effects::External {
                     // Workspace-writable, no network, secrets masked: the boundary holds.
                     Decision::Allow
-                } else if mode == Mode::Auto {
-                    Decision::Deny {
-                        reason: "unsandboxed command in auto mode".into(),
-                    }
                 } else {
                     Decision::Ask {
                         reason: if call.sandboxed {
@@ -565,10 +553,15 @@ mod tests {
             pol.decide(Mode::Ask, &bash("cargo test", false)),
             Decision::Ask { .. }
         ));
+        // Auto mode skips questions inside the boundary, never across it.
         assert!(matches!(
             pol.decide(Mode::Auto, &bash("cargo test", false)),
-            Decision::Deny { .. }
+            Decision::Ask { .. }
         ));
+        assert_eq!(
+            pol.decide(Mode::Auto, &bash("cargo test", true)),
+            Decision::Allow
+        );
         // Edits.
         assert!(matches!(
             pol.decide(Mode::Ask, &file(Effects::Write, true, "/w/a")),
@@ -579,7 +572,26 @@ mod tests {
             Decision::Allow
         );
         assert!(matches!(
-            pol.decide(Mode::Auto, &file(Effects::Write, false, "/etc/x")),
+            pol.decide(
+                Mode::Auto,
+                &file(Effects::Write, false, "/home/u/Downloads/x")
+            ),
+            Decision::Ask { .. }
+        ));
+        assert_eq!(
+            pol.decide(Mode::Auto, &file(Effects::Write, true, "/w/a")),
+            Decision::Allow
+        );
+        // With nobody to ask, auto's boundary questions become denials.
+        let headless = Policy {
+            headless: true,
+            ..Policy::default()
+        };
+        assert!(matches!(
+            headless.decide(
+                Mode::Auto,
+                &file(Effects::Write, false, "/home/u/Downloads/x")
+            ),
             Decision::Deny { .. }
         ));
         // Plan mode.
@@ -632,7 +644,7 @@ mod tests {
         ));
         assert!(matches!(
             pol.decide(Mode::Auto, &read_env),
-            Decision::Deny { .. }
+            Decision::Ask { .. }
         ));
         assert!(matches!(
             pol.decide(Mode::Ask, &bash("cat .env", true)),
@@ -640,7 +652,7 @@ mod tests {
         ));
         assert!(matches!(
             pol.decide(Mode::Auto, &bash("grep KEY ./config/.env.production", true)),
-            Decision::Deny { .. }
+            Decision::Ask { .. }
         ));
         assert!(matches!(
             pol.decide(Mode::Ask, &bash("cat certs/server.key", true)),

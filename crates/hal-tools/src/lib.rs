@@ -104,7 +104,14 @@ impl ToolCtx {
     /// Resolve a model-supplied path against the workspace, lexically
     /// normalised (no filesystem access, so it works for new files).
     pub fn resolve(&self, p: &str) -> PathBuf {
-        let raw = Path::new(p);
+        // "~/Downloads" means the home directory, not a folder named "~".
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let expanded = match (p.strip_prefix("~/"), &home) {
+            (Some(rest), Some(h)) => h.join(rest),
+            (None, Some(h)) if p == "~" => h.clone(),
+            _ => PathBuf::from(p),
+        };
+        let raw = expanded.as_path();
         let joined = if raw.is_absolute() {
             raw.to_path_buf()
         } else {
@@ -338,6 +345,11 @@ mod tests {
         let p = ctx.resolve("../../etc/passwd");
         assert!(!ctx.in_workspace(&p));
         assert!(ctx.in_workspace(&ctx.resolve("src/new.rs")));
+        if let Some(h) = std::env::var_os("HOME") {
+            let p = ctx.resolve("~/Downloads/x.md");
+            assert_eq!(p, PathBuf::from(h).join("Downloads/x.md"));
+            assert!(!ctx.in_workspace(&p), "~ is the home directory, outside");
+        }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("/etc", ctx.workspace.join("link")).unwrap();

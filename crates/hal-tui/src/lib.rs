@@ -38,6 +38,8 @@ enum Cmd {
     Submit(String),
     Clear,
     Resume(Box<hal_core::SessionLog>, Vec<hal_proto::Message>),
+    /// `/claude`: route the next task to Claude.
+    Claude,
 }
 
 /// Fetches the gateway budget; called at startup and after every turn.
@@ -350,6 +352,14 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                     agent.ctx.todos.lock().unwrap().clear();
                 }
                 Cmd::Resume(log, messages) => agent.resume(*log, messages),
+                Cmd::Claude => {
+                    if !agent.request_claude() {
+                        let _ = ev_tx.send(AgentEvent::Notice {
+                            level: hal_core::NoticeLevel::Warn,
+                            text: "no Claude lane: log in with `hal login`, or set ANTHROPIC_API_KEY, to route tasks to Claude".into(),
+                        });
+                    }
+                }
             }
         }
     });
@@ -440,6 +450,13 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                         Action::Interrupt => cancel.lock().unwrap().cancel(),
                         Action::Clear => { let _ = cmd_tx.send(Cmd::Clear); }
                         Action::Quit => break,
+                        Action::Claude(msg) => {
+                            let _ = cmd_tx.send(Cmd::Claude);
+                            if let Some(text) = msg && !app.busy() {
+                                app.begin_turn(&text);
+                                let _ = cmd_tx.send(Cmd::Submit(text));
+                            }
+                        }
                         Action::Resume(path) => match hal_core::SessionLog::open(&path) {
                             Ok((log, mut msgs)) => {
                                 hal_core::session::repair_dangling(&mut msgs);

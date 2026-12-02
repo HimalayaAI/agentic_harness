@@ -137,6 +137,14 @@ pub async fn drive(
                     };
                     eprintln!("{tag}: {text}");
                 }
+                // Unattended runs never get here (the agent only asks when a
+                // person can answer), but if one does, it stays local.
+                AgentEvent::EscalationNeeded { reply, .. } => {
+                    let _ = reply.send(hal_core::routing::EscalationAnswer::Keep);
+                }
+                AgentEvent::LaneChanged { model, reason, .. } if !quiet && !json_out => {
+                    eprintln!("info: now on {model}: {reason}");
+                }
                 AgentEvent::EscalationSuggested { reason } if !quiet && !json_out => {
                     eprintln!(
                         "warning: {reason}. Re-run with --backend anthropic to hand this task to Claude."
@@ -251,6 +259,16 @@ fn event_json(ev: &AgentEvent) -> Option<serde_json::Value> {
         }
         AgentEvent::EscalationSuggested { reason } => {
             json!({"type": "escalation_suggested", "reason": reason})
+        }
+        AgentEvent::EscalationNeeded { offer, .. } => {
+            json!({"type": "escalation_needed", "reason": offer.reason, "to_model": offer.to_model, "est_usd": offer.est_usd})
+        }
+        AgentEvent::LaneChanged {
+            lane,
+            model,
+            reason,
+        } => {
+            json!({"type": "lane_changed", "lane": format!("{lane:?}").to_lowercase(), "model": model, "reason": reason})
         }
         AgentEvent::TurnEnded {
             reason,

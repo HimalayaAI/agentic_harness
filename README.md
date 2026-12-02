@@ -13,12 +13,13 @@ A terminal agent harness in Rust. HAL owns a small agent loop on the Claude Mess
 | Sandbox | bubblewrap: read-only root, writable workspace, private `/tmp`, secrets masked, no network. **Egress proxy:** allowlisted domains (`network.allow` in your user config or `--allow-domain`) reachable through HAL's proxy; private and metadata IPs refused after DNS; a repo's own config can't grant network access |
 | Local-model reliability | Per-model recipes (Qwen3: thinking off, vendor sampling, thinking on while a check fails), tool-argument repair, verify-before-done, harness-run `test_cmd` gate, unattended mode with `NeedsInput`, run facts (what actually changed and ran) beside the model's claims. See playbook §16 |
 | Gateway (`hald`) | Virtual tokens, users/teams, monthly budgets with reserve/settle, micro-dollar ledger, Anthropic passthrough that injects the org key, invite-code login, `hal login` / `hal admin`, and a web console (askama + vendored htmx; CSRF on every change). Not yet: passkeys, Cedar, session sync |
-| Policy | ask / accept-edits / plan / auto. Hard denies (`rm -rf /`, `curl \| sh`, force push…), secret paths, session grants. Secrets files in the workspace (`.env`, `*.key`, `*.pem`…) always need a human. Headless runs turn every "ask" into a deny |
+| Policy | ask / accept-edits / plan / auto. Auto skips questions inside the boundary (workspace edits, sandboxed commands) but still asks before crossing it (writes outside the workspace, unsandboxed or destructive commands). Hard denies (`rm -rf /`, `curl \| sh`, force push…), secret paths, session grants. Secrets files in the workspace (`.env`, `*.key`, `*.pem`…) always need a human. Headless runs turn every "ask" into a deny |
+| Hybrid routing | A local session with Claude credentials gets a Claude lane. Requests are classed trivial / routine / hard / bulk by fixed rules. Hard tasks, 2 malformed tool calls, the same check failing twice, a loop, context beyond the local window, or `/claude` bring up "route up to Claude?": the reason, both lanes with cost, what leaves the machine, and once / this session / keep local / never for this repo. Claude starts from a compact brief, not the local transcript, and the task stays on Claude until it ends. Every decision is logged. See playbook §19 |
 | Context fitting | For fixed-window backends, each request is trimmed to fit: old tool outputs are masked first, then old exchanges dropped, and the stored transcript is never changed |
 | Sessions | Append-only JSONL per session. `--resume` rebuilds the transcript and answers dangling tool calls |
 | TUI | Matches the design in `UI/hal-cli-ui` character for character: `hal-ui` ports the reference renderer (character grid, widgets, the yeti's 19 poses, the 3D logo boot) and all 38 screens, each tested cell by cell against grids exported from the reference code. The live app maps the agent loop's events onto a typed UI event bus: transcript blocks, a stage panel with the pose for the current tool, the permission card, the end-of-task card. Reflows below 112 columns, truecolor → 256 colours → `NO_COLOR`, `/yeti off`, `HAL_REDUCE_MOTION=1` |
 | Evals | `hal eval` runs a fresh workspace per trial, deterministic checks, pass@1 and pass^k, run facts per trial, JSON results. 10 tasks, each validated to fail untouched and pass a reference fix |
-| Not yet | Hybrid routing, guests, Commons, jobs, MCP, Claude Code bridge, web console. See the playbook §12 |
+| Not yet | Guests, Commons, jobs, MCP, Claude Code bridge. See the playbook §12 |
 
 ## Build and run
 
@@ -60,6 +61,11 @@ model = "qwen3-coder"
 # max_ctx = 32768           # cap for auto-tuning (prefill time grows with context)
 # kv_cache_type = "q8_0"    # match the server (OLLAMA_KV_CACHE_TYPE); ~2x the context of f16
 # think = false             # turn off thinking for speed
+[routing]                   # local primary + Claude credentials (findings/00 §6)
+# enabled = false           # turn the Claude lane off
+# auto = true               # follow the class table without asking (default: ask)
+# routine_local = true      # keep routine tasks local
+# claude_model = "claude-sonnet-5-5"
 ```
 
 `hal doctor` prints the local plan, e.g. `ctx 18432 (on GPU, f16 KV) · fits RTX 4070 Laptop 7 GiB, limited by memory`. What HAL learns about each model and GPU is stored in `~/.cache/hal/local-calibration.json`.

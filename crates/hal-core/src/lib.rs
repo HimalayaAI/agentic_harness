@@ -6,6 +6,7 @@ pub mod agent;
 pub mod events;
 pub mod fit;
 pub mod prompt;
+pub mod routing;
 pub mod session;
 
 pub use agent::{Agent, AgentConfig};

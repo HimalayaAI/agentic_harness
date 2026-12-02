@@ -162,6 +162,17 @@ pub struct PermissionView {
     pub options: Vec<String>,
     pub selected: usize,
     pub footer: String,
+    /// Set when this card asks to route the task up to Claude (screen 10).
+    pub route: Option<RouteCard>,
+}
+
+/// The "route up to Claude?" card's facts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteCard {
+    /// (lane label, model, cost, note) for local and Claude.
+    pub lanes: Vec<(String, String, String, String)>,
+    /// What leaves the machine.
+    pub leaves: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -142,6 +142,15 @@ impl Tool for Bash {
                 ));
             }
         }
+        // The sandbox mounts everything but the workspace read-only. Point
+        // the model at the path that asks the user instead of giving up.
+        if code != 0 && ctx.sandbox.active() && stderr.contains("Read-only file system") {
+            body.push_str(
+                "SANDBOX_READ_ONLY: sandboxed commands can only write inside the workspace.\n\
+                 hint: to create or copy a file outside it (e.g. ~/Downloads), read it and use write_file \
+                 with the absolute target path; the user is asked to approve that write.\n",
+            );
+        }
         if code == 127
             && let Some(hint) = missing_command_hint(&stderr)
         {

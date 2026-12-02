@@ -43,6 +43,19 @@ pub enum Record {
         level: String,
         text: String,
     },
+    /// A routing decision (findings/00 §6.7): the training signal for the
+    /// self-improving loop. `reset` marks a handoff: the conversation
+    /// restarts from the brief that follows.
+    Route {
+        class: String,
+        lane: String,
+        model: String,
+        decision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trigger: Option<String>,
+        #[serde(default)]
+        reset: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,12 +155,17 @@ impl SessionLog {
                 continue;
             }
             // A torn last line after a crash is skipped, not fatal.
-            if let Ok(Line {
-                rec: Record::Message { message },
-                ..
-            }) = serde_json::from_str::<Line>(&line)
-            {
-                out.push(message);
+            match serde_json::from_str::<Line>(&line) {
+                Ok(Line {
+                    rec: Record::Message { message },
+                    ..
+                }) => out.push(message),
+                // A handoff to another lane: the conversation restarts.
+                Ok(Line {
+                    rec: Record::Route { reset: true, .. },
+                    ..
+                }) => out.clear(),
+                _ => {}
             }
         }
         Ok(out)

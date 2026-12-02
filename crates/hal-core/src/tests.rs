@@ -418,3 +418,170 @@ async fn spend_limit_is_a_graceful_budget_pause() {
     // The user's message stays in the transcript, so the turn can resume.
     assert_eq!(h.agent.messages.len(), 1);
 }
+
+// ------------------------------------------------------- hybrid routing (§6)
+
+/// Drive a turn, answering "route up to Claude?" with `answer`.
+async fn drive_route(
+    h: &mut Harness,
+    input: &str,
+    answer: routing::EscalationAnswer,
+) -> (EndReason, Vec<String>) {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let collector = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                AgentEvent::EscalationNeeded { offer, reply } => {
+                    seen.push(format!("offer:{}", offer.reason));
+                    seen.push(format!("leaves:{}", offer.leaves.len()));
+                    let _ = reply.send(answer);
+                }
+                AgentEvent::LaneChanged { model, .. } => seen.push(format!("lane:{model}")),
+                AgentEvent::TurnEnded { reason, .. } => {
+                    seen.push(format!("end:{reason:?}"));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        seen
+    });
+    let r = h.agent.run_turn(input, &tx, &cancel).await;
+    drop(tx);
+    (r, collector.await.unwrap())
+}
+
+fn local_with_claude(claude: Arc<Scripted>) -> Harness {
+    let local = Scripted::new(vec![
+        turn(
+            "Looking at a.txt.",
+            &[("read_file", json!({ INVALID_JSON_KEY: "{\"path\": " }))],
+        ),
+        turn("", &[("no_such_tool", json!({}))]),
+        turn("local gives up", &[]),
+        turn("still nothing", &[]),
+        turn("ok", &[]),
+        turn("ok", &[]),
+    ])
+    .with_kind(ProviderKind::OpenAiCompat);
+    let mut h = harness(local, Mode::Ask);
+    h.agent.cfg.model = "qwen3:8b".into();
+    h.agent.lane = routing::Lane::Local;
+    h.agent.set_route(routing::RouteCfg {
+        claude: routing::ClaudeLane {
+            provider: claude,
+            model: "claude-opus-5-5".into(),
+            effort: None,
+        },
+        auto: false,
+        routine_local: false,
+    });
+    h
+}
+
+#[tokio::test]
+async fn struggling_local_lane_hands_off_to_claude_with_a_brief() {
+    let claude = Arc::new(Scripted::new(vec![
+        turn("Fixed it on Claude.", &[]),
+        turn("Done.", &[]),
+    ]));
+    let mut h = local_with_claude(claude.clone());
+    let (r, seen) = drive_route(
+        &mut h,
+        "fix the alpha file",
+        routing::EscalationAnswer::Once,
+    )
+    .await;
+    assert_eq!(r, EndReason::Done);
+    assert!(
+        seen.iter()
+            .any(|s| s.starts_with("offer:the local model made 2 malformed")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.contains(&"lane:claude-opus-5-5".to_string()),
+        "{seen:?}"
+    );
+    assert_eq!(h.agent.lane, routing::Lane::Claude);
+    // Claude got a fresh conversation: the brief, not the local transcript.
+    let reqs = claude.requests.lock().unwrap();
+    let first = serde_json::to_string(&reqs[0].messages).unwrap();
+    assert!(first.contains("<handoff"), "{first}");
+    assert!(first.contains("fix the alpha file"));
+    assert!(
+        !first.contains("\"tool_result\""),
+        "raw local tool results stay behind"
+    );
+    assert!(
+        first.contains("Attempts that failed"),
+        "the brief summarizes them"
+    );
+    assert_eq!(reqs[0].messages.len(), 1);
+    drop(reqs);
+    // The log records the decision, and a resume starts from the brief.
+    let path = h.agent.session_path().unwrap().to_path_buf();
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("\"type\":\"route\"") && raw.contains("accepted_once"));
+    assert!(raw.contains("malformed_calls"));
+    let msgs = SessionLog::read_messages(&path).unwrap();
+    assert!(
+        serde_json::to_string(&msgs[0])
+            .unwrap()
+            .contains("<handoff")
+    );
+    assert!(
+        !serde_json::to_string(&msgs[0])
+            .unwrap()
+            .contains("\"tool_result\"")
+    );
+}
+
+#[tokio::test]
+async fn keeping_it_local_stays_local_and_the_next_task_starts_local() {
+    let claude = Arc::new(Scripted::new(vec![]));
+    let mut h = local_with_claude(claude.clone());
+    let (r, seen) = drive_route(
+        &mut h,
+        "fix the alpha file",
+        routing::EscalationAnswer::Keep,
+    )
+    .await;
+    assert_eq!(r, EndReason::Done);
+    assert!(seen.iter().any(|s| s.starts_with("offer:")));
+    assert!(!seen.iter().any(|s| s.starts_with("lane:")));
+    assert_eq!(h.agent.lane, routing::Lane::Local);
+    assert!(
+        claude.requests.lock().unwrap().is_empty(),
+        "nothing left the machine"
+    );
+    let raw = std::fs::read_to_string(h.agent.session_path().unwrap()).unwrap();
+    assert!(raw.contains("kept_local"));
+}
+
+#[tokio::test]
+async fn hard_task_asks_before_the_first_local_step() {
+    let claude = Arc::new(Scripted::new(vec![
+        turn("Refactored.", &[]),
+        turn("Done.", &[]),
+    ]));
+    let mut h = local_with_claude(claude.clone());
+    let (r, seen) = drive_route(
+        &mut h,
+        "refactor the parser into its own module",
+        routing::EscalationAnswer::Once,
+    )
+    .await;
+    assert_eq!(r, EndReason::Done);
+    assert!(
+        seen[0].starts_with("offer:this looks like a hard task (multi-file change)"),
+        "{seen:?}"
+    );
+    // Local never ran a step for it.
+    assert!(h.provider.requests.lock().unwrap().is_empty());
+    assert!(!claude.requests.lock().unwrap().is_empty());
+    // The next, trivial task goes back to the local lane.
+    let (_, seen) = drive_route(&mut h, "explain a.txt", routing::EscalationAnswer::Keep).await;
+    assert!(seen.iter().any(|s| s == "lane:qwen3:8b"), "{seen:?}");
+}

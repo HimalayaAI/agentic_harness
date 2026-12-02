@@ -639,3 +639,30 @@ The design is `UI/hal-cli-ui`: 38 mockups at 112×40, the Python reference rende
 - On screen 37 the reference marks only the Safety row as sealed (✗). The Safety column shows "·" for other owners. The legend says sealed means "invisible, no titles", and the policy layer implements that.
 - On screen 29 the footnote ¹ sits one cell off, because the Devanagari overlay is counted by code points.
 - Screens without live data (MCP, Commons, the bridge, batch, skills, admin) open as labelled previews until those features exist.
+
+## 19. Hybrid routing, phase 1 (2026-12-02)
+
+**Built (§6):**
+- `hal_core::routing`: fixed-rule task classes (`trivial`, `routine`, `hard`, `bulk`), with the deciding rule kept for display and the log. The lane table follows §6.1. `routine_local` is the §8 self-tuning switch.
+- **The Claude lane** is set up when the primary backend is local and Claude credentials exist (gateway login, `HAL_TOKEN` or a key). Config is under `[routing]`: `enabled`, `auto`, `routine_local`, `claude_model`, `effort`.
+- **Triggers (§6.3):** 2 malformed tool calls, the same check (test, build or lint) failing twice, a loop (same call ×3), the fitter dropping messages (context beyond the local window), and `/claude [message]`. Hard tasks ask before the first local step.
+- **The prompt (§6.4)** reuses the permission card's place with screen 10's layout:
+  - the reason;
+  - local versus Claude, with cost (an estimate from the brief size and the model's price);
+  - what leaves the machine;
+  - the remaining session budget;
+  - the choices: once, this session, keep local, or never for this repo.
+
+  "Never" is stored in the user's data dir, not the repo, so a cloned repo can't set or clear it.
+- **Handoff (§6.5):** Claude gets a fresh conversation. It contains the environment block and a brief with the goal in the user's words, the local model's last notes marked unverified, failed attempts (command and first line of output), the files involved, and the todo list. File bodies and raw tool results stay behind. The lane stays on Claude until the task ends; "this session" keeps it there.
+- **Logging (§6.7):** `Record::Route` holds the class, lane, model, decision, trigger and `reset`. A handoff restarts the stored conversation, so a resume continues from the brief.
+- Unattended runs never prompt. They emit `escalation_suggested` (or `escalation_needed` in `--json`) and stay local unless `auto` routes the class.
+
+**Fixed with it:**
+- **Auto mode denied boundary crossings outright.** That covered writes outside the workspace, unsandboxed or destructive commands, and secrets files, even with a person present, so "copy these to ~/Downloads" could only fail. Auto mode now skips questions inside the boundary and asks before crossing it (§1.3). Headless runs still deny.
+- `~/…` paths resolved to a folder named `~` inside the workspace.
+- A sandboxed command that hits the read-only mounts now says how to write outside the workspace: `write_file`, which asks.
+- "Fitted context to the local window" is shown once per session; later trims go to the log only.
+
+**Next:** guests (§9), then `hald`'s week-3 leftovers, Commons v0, jobs and MCP, the bridge and the self-improving loop, and hardening.
+
