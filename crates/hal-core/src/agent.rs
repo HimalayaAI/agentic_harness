@@ -213,6 +213,28 @@ impl Agent {
         }
     }
 
+    /// Use another provider and model from the next turn on (the model
+    /// picker). The user chose the model, so hybrid routing stops.
+    pub fn set_provider(&mut self, provider: Arc<dyn Provider>, model: String) {
+        let claude = provider.kind() == ProviderKind::Anthropic;
+        self.provider = provider;
+        self.cfg.model = model;
+        self.lane = if claude { Lane::Claude } else { Lane::Local };
+        self.route = None;
+        self.local_lane = None;
+        self.force_claude = false;
+        self.escalate_session = false;
+        self.rebuild_system();
+        self.journal(Record::Route {
+            class: "picked".into(),
+            lane: format!("{:?}", self.lane).to_lowercase(),
+            model: self.cfg.model.clone(),
+            decision: "user".into(),
+            trigger: None,
+            reset: false,
+        });
+    }
+
     /// `/claude`: send the next task to Claude.
     pub fn request_claude(&mut self) -> bool {
         if self.route.is_some() {

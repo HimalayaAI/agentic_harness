@@ -1996,15 +1996,19 @@ name = "hal-tui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "crossterm",
  "futures",
  "hal-core",
  "hal-policy",
  "hal-proto",
+ "hal-providers",
  "hal-tools",
  "hal-ui",
  "ratatui",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-util",
  "unicode-width 0.2.3",
@@ -2018,6 +2022,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]

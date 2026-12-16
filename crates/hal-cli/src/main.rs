@@ -10,6 +10,7 @@ mod gateway;
 mod headless;
 mod jobs;
 mod mcp_cmd;
+mod models;
 mod profile;
 mod update;
 
@@ -432,6 +433,10 @@ async fn run(cli: Cli) -> Result<i32> {
                             .unwrap_or_default(),
                         badge: plan.badge(),
                         hidden: agent_hidden.clone(),
+                        models: Some(Arc::new(models::CliModels::new(
+                            config::load(&workspace(&cli.run.cwd)?)?,
+                            access::last().unwrap_or_else(access::Access::individual),
+                        ))),
                         budget: gateway::budget_source(),
                         sync: gateway::sync_source(
                             config::load(&workspace(&cli.run.cwd)?)?
@@ -478,16 +483,8 @@ pub async fn build_provider(
         let eco = eco::Eco::load()?;
         return eco::provider(&eco, name, args.model.clone(), cfg, verbose).await;
     }
-    let creds = gateway::load_credentials();
-    let own_key = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
-        .iter()
-        .any(|k| std::env::var_os(k).is_some());
     // Guests default to local models; their own key is the other option.
-    let has_claude_creds = if gateway::is_guest() {
-        own_key
-    } else {
-        creds.is_some() || std::env::var_os("HAL_TOKEN").is_some() || own_key
-    };
+    let has_claude_creds = claude_available();
     let backend = args
         .backend
         .clone()
@@ -581,6 +578,19 @@ pub async fn local_provider(
         Arc::new(OpenAiCompat::new(base, key, format!("{label}@{base}")).with_context(ctx)),
         model,
     ))
+}
+
+/// Whether Claude can be used: a gateway login, HAL_TOKEN, or an
+/// Anthropic key (guests: only their own key).
+pub fn claude_available() -> bool {
+    let own_key = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some());
+    if gateway::is_guest() {
+        own_key
+    } else {
+        gateway::load_credentials().is_some() || std::env::var_os("HAL_TOKEN").is_some() || own_key
+    }
 }
 
 /// The Claude provider from the user's credentials: a HAL gateway login,

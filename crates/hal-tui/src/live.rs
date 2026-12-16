@@ -30,6 +30,14 @@ pub enum Action {
     Claude(Option<String>),
     /// Continue a saved session (picked from the recent treks).
     Resume(std::path::PathBuf),
+    /// `/model`: load the providers and their models.
+    OpenModels,
+    /// A model was chosen in the picker.
+    PickModel(crate::models::Pick),
+    /// Connect a provider from the picker's form.
+    AddProvider(crate::models::NewProvider),
+    /// Recent / favorites changed.
+    SavePrefs(crate::models::Prefs),
 }
 
 struct Pending {
@@ -118,6 +126,10 @@ pub struct Live {
     pub reduce: bool,
     /// A full-screen preview opened by a slash command.
     pub view: Option<&'static str>,
+    /// The model picker (`/model`), when open.
+    pub model_picker: Option<crate::models::Picker>,
+    /// Whether there's a model source (else /model shows the preview).
+    pub models_on: bool,
     pub flash: Option<(String, Instant)>,
     pal_sel: usize,
     pal_closed: Option<String>,
@@ -365,6 +377,8 @@ impl Live {
             focused: true,
             reduce: crate::showcase::reduce_motion(),
             view: None,
+            model_picker: None,
+            models_on: false,
             flash: None,
             pal_sel: 0,
             pal_closed: None,
@@ -1086,6 +1100,23 @@ impl Live {
             }
             return Action::None;
         }
+        // The model picker has the keyboard.
+        if let Some(p) = self.model_picker.as_mut() {
+            use crate::models::PickerAction as P;
+            return match p.on_key(k) {
+                P::None => Action::None,
+                P::Close => {
+                    self.model_picker = None;
+                    Action::None
+                }
+                P::Choose(pick) => {
+                    self.model_picker = None;
+                    Action::PickModel(pick)
+                }
+                P::Add(np) => Action::AddProvider(np),
+                P::SavePrefs => Action::SavePrefs(p.prefs.clone()),
+            };
+        }
         // The trek menu (← on the home screen) has the keyboard.
         if self.picker.is_some() {
             return self.picker_key(k, ctrl);
@@ -1253,6 +1284,10 @@ impl Live {
         let mut parts = cmd.split_whitespace();
         let name = parts.next().unwrap_or("").trim_start_matches('/');
         let arg = parts.next();
+        if name == "model" && self.models_on {
+            self.model_picker = Some(crate::models::Picker::default());
+            return Action::OpenModels;
+        }
         if let Some((_, screen)) = PREVIEWS.iter().find(|(n, _)| *n == name) {
             if name == "admin" && !self.admin {
                 self.notice(
@@ -1580,6 +1615,9 @@ impl Live {
             core::draw_trek_picker(&mut t, y, h, p);
         }
         self.draw_palette(&mut t);
+        if let Some(p) = &self.model_picker {
+            p.draw(&mut t);
+        }
         if let Some((m, at)) = &self.flash
             && at.elapsed() < Duration::from_secs(4)
         {

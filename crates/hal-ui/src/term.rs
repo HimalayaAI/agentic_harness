@@ -297,6 +297,16 @@ impl Term {
         });
     }
 
+    /// Drop complex-script overlays that overlap a rectangle (a popup
+    /// drawn over them would otherwise show them through).
+    pub fn cover(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        self.overlays.retain(|o| {
+            let (c, r) = (o.col as i32, o.row as i32);
+            let end = c + unicode_width::UnicodeWidthStr::width(o.text.as_str()) as i32;
+            !(r >= y && r < y + h && end > x && c < x + w)
+        });
+    }
+
     /// Plain text of one row (for tests and debugging).
     pub fn row_text(&self, y: i32) -> String {
         (0..self.cols).map(|x| self.cell(x, y).ch).collect()

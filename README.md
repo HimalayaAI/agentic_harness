@@ -91,6 +91,8 @@ hal eco list | models NAME | ask NAME "question" | remove NAME
 hal --provider tarka --model some-model     # run HAL itself on a connection
 ```
 
+In the TUI, `/model` opens the model picker: search, a Recent list, your favorites (`ctrl+f`), and every model grouped by provider (Claude when you have access, your local server, and each model-server connection). `ctrl+a` connects a new provider: you give it a name, the kind (OpenAI-compatible, Anthropic or Ollama), a URL and an API key. The key is masked on screen and stored like `hal eco add`. HAL keeps the provider only if it answers. The model you choose is used from the next message on.
+
 A test's verdict holds only for the config it tested: change the URL, model or key and it becomes *unverified* until you test again. On the individual plan, what a test learned is also saved as a finding (checked by script, t2), so the agent knows how to use each connection. The agent gets `eco_list`, `eco_ask` and `eco_fetch`. Every answer from another system comes back fenced and labelled as a claim to check, not proof, and each call asks for your approval.
 
 **Skills** are short playbooks the agent loads when a task calls for one. The built-in set comes from several open agent "stacks" ([findings/10](findings/10-agent-stack-principles.md)): investigate, plan-review, review, prove-it, research, wiki and retro. Add your own as `~/.config/hal/skills/<name>/SKILL.md` or `<repo>/.hal/skills/<name>/SKILL.md`. A skill can carry a `check:` command; its exit code is the verdict (0 pass, 77 unverified, 126/127 blocked, anything else fail), and it runs only in the sandbox. `hal skills` lists what's loaded.
@@ -202,7 +204,7 @@ Who may see what (roles, teams, sealed teams, guests) is decided in one place, `
 
 ## TUI keys
 
-`enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
+`enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `/model` picks the model (`ctrl+f` favorite, `ctrl+a` connect a provider). `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
 
 Approvals: `1` (or `enter`) allows once. `2` allows for this session, and the dialog shows the exact pattern being granted. `3` or `esc` declines; type first to tell HAL what to do instead.
 

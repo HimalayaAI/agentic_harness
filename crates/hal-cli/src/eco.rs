@@ -222,6 +222,11 @@ impl Eco {
             .unwrap_or_default()
     }
 
+    /// Keep what a test learned about a connection.
+    pub fn record(&self, name: &str, l: Learned) -> Result<()> {
+        self.save_learned(name, Some(l))
+    }
+
     fn save_learned(&self, name: &str, l: Option<Learned>) -> Result<()> {
         let mut all = self.learned();
         match l {
@@ -821,8 +826,10 @@ pub async fn cli(cmd: EcoCmd) -> Result<i32> {
             note,
         } => {
             access.require("eco.manage", "adding connections")?;
-            if !valid_name(&name) {
-                bail!("connection names are lowercase letters, digits, - and _ (max 32)");
+            if !valid_name(&name) || crate::models::RESERVED.contains(&name.as_str()) {
+                bail!(
+                    "connection names are lowercase letters, digits, - and _ (max 32), and not claude or local"
+                );
             }
             if kind.needs_url() && url.is_none() && kind.default_url().is_none() {
                 bail!("--url is required for a {} connection", kind.label());
