@@ -22,6 +22,7 @@ Collected 2026-12-01. Every claim in these files carries a source URL; anything 
 | [07-security-iam-observability-evals.md](07-security-iam-observability-evals.md) | Admin API, RBAC, gateways, prompt-injection defenses, retries, OTel, evals | IAM (12–16), guests (34–35), errors (26), security (32) |
 | [08-system-architecture-stack.md](08-system-architecture-stack.md) | Reference architectures, internal company agent platforms, client/server split, language & stack, control plane, distribution | Whole system |
 | [09-product-market-adoption.md](09-product-market-adoption.md) | Competitive landscape, internal-platform case studies, adoption & ROI research, cost economics, research-lab needs, roadmap | Product strategy |
+| [10-agent-stack-principles.md](10-agent-stack-principles.md) | Rules taken from gstack, pstack, astack (Karpathy skills/autoresearch/llm-wiki), mstack and tstack: verdicts not claims, enforcement in code, named autonomy, memory as a ledger | Design rules for every phase |
 | [10-cli-ux-design.md](10-cli-ux-design.md) | CLI guidelines, agent-CLI interaction patterns, oversight UX, parallel-agent UX, admin TUI vs web, brand/mascot, i18n | Every screen |
 | [11-rust-stack.md](11-rust-stack.md) | Rust crate picks: Anthropic client, rmcp, Ratatui, codex-rs reuse, sandbox, axum/sqlx/pgvector, auth without an IdP, distribution, bridge driver | Whole system (Rust decision) |
 
