@@ -143,8 +143,10 @@ enum Cmd {
     ///   hal login https://hal.example.internal                          (shows a code to approve)
     ///   hal login https://hal.example.internal --invite ABCD-EFGH-JKLM   (from your admin)
     ///   hal login https://hal.example.internal hal_vt_…                 (a token you were given)
+    /// Join your organization's HAL server (the individual plan needs no
+    /// login). Without a URL: the org server you set up before.
     Login {
-        gateway_url: String,
+        gateway_url: Option<String>,
         /// A token issued to you (`hal_vt_…`).
         #[arg(conflicts_with = "invite")]
         token: Option<String>,
@@ -274,11 +276,35 @@ async fn run(cli: Cli) -> Result<i32> {
             gateway_url,
             token,
             invite,
-        }) => match (token, invite) {
-            (_, Some(code)) => gateway::login_invite(&gateway_url, &code).await,
-            (Some(t), None) => gateway::login(&gateway_url, &t).await,
-            (None, None) => gateway::login_device(&gateway_url).await,
-        },
+        }) => {
+            let saved = profile::load().ok().flatten().and_then(|p| p.org_server);
+            let Some(gateway_url) = gateway_url.or(saved) else {
+                let individual = !profile::current().is_org();
+                if individual {
+                    println!(
+                        "You're on the individual plan: HAL runs on this machine and needs no login."
+                    );
+                    println!("Just run `hal`.");
+                    println!();
+                }
+                println!(
+                    "To join an organization's HAL server, use the address your admin gave you:"
+                );
+                println!(
+                    "  hal login https://hal.your-org.internal            approve a code in its console"
+                );
+                println!("  hal login https://hal.your-org.internal --invite CODE");
+                println!(
+                    "or an invite link:  hal setup --mode organization --invite https://hal.your-org.internal/join/CODE"
+                );
+                return Ok(if individual { 0 } else { 2 });
+            };
+            match (token, invite) {
+                (_, Some(code)) => gateway::login_invite(&gateway_url, &code).await,
+                (Some(t), None) => gateway::login(&gateway_url, &t).await,
+                (None, None) => gateway::login_device(&gateway_url).await,
+            }
+        }
         Some(Cmd::Logout) => {
             if let Some(p) = gateway::credentials_path().filter(|p| p.exists()) {
                 std::fs::remove_file(&p)?;
