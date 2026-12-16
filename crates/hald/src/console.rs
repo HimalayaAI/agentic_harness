@@ -147,9 +147,7 @@ pub async fn signed_in_any(
 /// The signed-in admin, or the response to send instead.
 async fn session(s: &AppState, h: &HeaderMap, mutating: bool) -> Gate {
     match any_session(s, h, mutating).await {
-        Gate::Ok(u) if u.role != "admin" => {
-            Gate::Out(Redirect::to("/console/device").into_response())
-        }
+        Gate::Ok(u) if !u.is_admin() => Gate::Out(Redirect::to("/console/device").into_response()),
         g => g,
     }
 }
@@ -1021,7 +1019,7 @@ async fn device_page(
         Gate::Ok(u) => u,
         Gate::Out(r) => return r,
     };
-    let teams = if u.role == "admin" {
+    let teams = if u.is_admin() {
         db::list_team_names(&s.db).await.unwrap_or_default()
     } else {
         db::teams_of(&s.db, u.user_id)
@@ -1055,7 +1053,7 @@ async fn device_page(
     render(DevicePage {
         csrf: u.csrf.clone(),
         email: u.email.clone(),
-        admin: u.role == "admin",
+        admin: u.is_admin(),
         code,
         pending,
         teams,

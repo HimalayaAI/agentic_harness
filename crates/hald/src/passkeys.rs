@@ -303,7 +303,12 @@ pub async fn login_finish(
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
     let cookie = crate::console::session_cookie(&secret, &h);
-    let to = if role == "admin" {
+    // Admin pages for any role with the `admin` function, built in or custom.
+    let admin = match db::session_user(&s.db, &secret).await {
+        Ok(Some(u)) => u.is_admin(),
+        _ => role == "admin",
+    };
+    let to = if admin {
         "/console/"
     } else {
         "/console/device"

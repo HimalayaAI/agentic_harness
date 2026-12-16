@@ -240,6 +240,9 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
     v["playbook"] = serde_json::json!(lines);
     v["playbook_version"] = serde_json::json!(version);
     v["routine_local"] = serde_json::json!(routine_local);
+    // The caller's role and what it grants, so `hal` hides what it can't use.
+    v["role"] = serde_json::json!(p.role);
+    v["grants"] = serde_json::json!(p.grants);
     axum::Json(v).into_response()
 }
 

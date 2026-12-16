@@ -6,6 +6,8 @@
 //! fallback, server-tool results) are kept verbatim so they can be replayed
 //! unchanged, which preserved thinking and compaction require.
 
+pub mod functions;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

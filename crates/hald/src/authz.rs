@@ -35,6 +35,19 @@ pub enum Action {
 }
 
 impl Action {
+    /// The function (hal_proto::functions) an org role must grant.
+    pub fn function(self) -> &'static str {
+        match self {
+            Action::UseClaude => "claude",
+            Action::Admin => "admin",
+            Action::SyncSession => "sessions.sync",
+            Action::CommonsRead => "commons.read",
+            Action::CommonsWrite => "commons.write",
+            Action::UseJobs => "jobs",
+            Action::RunJobs => "jobs.run",
+        }
+    }
+
     fn uid(self) -> EntityUid {
         let name = match self {
             Action::UseClaude => "use_claude",
@@ -80,8 +93,14 @@ impl Authz {
         let Ok(team) = EntityUid::from_str(&format!(r#"Hal::Team::"{}""#, p.team_id)) else {
             return false;
         };
+        let allowed = p
+            .grants
+            .iter()
+            .filter(|(_, g)| g.allowed())
+            .map(|(f, _)| RestrictedExpression::new_string(f.clone()));
         let attrs = [
             ("role", RestrictedExpression::new_string(p.role.clone())),
+            ("functions", RestrictedExpression::new_set(allowed)),
             (
                 "claude_access",
                 RestrictedExpression::new_bool(p.claude_access),
@@ -98,7 +117,13 @@ impl Authz {
         let Ok(entities) = Entities::from_entities([entity, team_entity], None) else {
             return false;
         };
-        let Ok(req) = Request::new(user, action.uid(), team, Context::empty(), None) else {
+        let Ok(ctx) = Context::from_pairs([(
+            "function".to_string(),
+            RestrictedExpression::new_string(action.function().to_string()),
+        )]) else {
+            return false;
+        };
+        let Ok(req) = Request::new(user, action.uid(), team, ctx, None) else {
             return false;
         };
         Authorizer::new()
@@ -115,6 +140,7 @@ mod tests {
 
     fn who(role: &str, claude: bool) -> Principal {
         Principal {
+            grants: hal_proto::functions::effective(role, &Default::default()),
             user_id: Uuid::new_v4(),
             email: format!("{role}@lab"),
             role: role.into(),
@@ -185,6 +211,37 @@ mod tests {
         let a = Authz::new(&src).unwrap();
         assert!(!a.allows(&who("member", true), Action::UseClaude));
         assert!(a.allows(&who("admin", true), Action::UseClaude));
+    }
+
+    /// Org roles: a custom role gets exactly what the org granted it, and
+    /// the guest and runner floors hold whatever a role says.
+    #[test]
+    fn custom_roles_and_floors() {
+        use hal_proto::functions::{Grant, effective, parse_overrides};
+        let a = Authz::new(DEFAULT_POLICY).unwrap();
+        let mut intern = who("intern", true);
+        intern.grants = effective("intern", &parse_overrides(["claude=on", "commons.read=on"]));
+        assert!(a.allows(&intern, Action::UseClaude));
+        assert!(a.allows(&intern, Action::CommonsRead));
+        assert!(!a.allows(&intern, Action::CommonsWrite));
+        assert!(!a.allows(&intern, Action::Admin));
+        // Claude still needs the account's own Claude access.
+        intern.claude_access = false;
+        assert!(!a.allows(&intern, Action::UseClaude));
+        // An org admin can't grant a guest administration or Commons writes.
+        let mut g = who("guest", true);
+        g.grants.insert("admin".into(), Grant::On);
+        g.grants.insert("commons.write".into(), Grant::On);
+        assert!(!a.allows(&g, Action::Admin));
+        assert!(!a.allows(&g, Action::CommonsWrite));
+        // A role that turns a built-in default off takes effect.
+        let mut m = who("member", true);
+        m.grants.insert("jobs".into(), Grant::Off);
+        assert!(!a.allows(&m, Action::UseJobs));
+        // A custom admin role administers.
+        let mut ops = who("ops-admin", false);
+        ops.grants = effective("ops-admin", &parse_overrides(["admin=on"]));
+        assert!(a.allows(&ops, Action::Admin));
     }
 
     #[test]

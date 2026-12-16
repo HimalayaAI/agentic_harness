@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
 
-async fn admin(state: &AppState, headers: &HeaderMap) -> Result<Principal, Response> {
+pub(crate) async fn admin(state: &AppState, headers: &HeaderMap) -> Result<Principal, Response> {
     let p = principal(state, headers).await?;
     if !state.authz.allows(&p, crate::authz::Action::Admin) {
         return Err(api_error(
@@ -82,12 +82,19 @@ pub async fn create_user(
     Json(b): Json<NewUser>,
 ) -> Response {
     guard!(admin(&s, &h).await);
-    if !["admin", "member", "guest", "runner"].contains(&b.role.as_str()) {
-        return api_error(
-            400,
-            "invalid_request_error",
-            "role must be admin, member, guest or runner",
-        );
+    match crate::roles::exists(&s.db, &b.role).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return api_error(
+                400,
+                "invalid_request_error",
+                format!(
+                    "no role {}: use a built-in role (admin, member, guest, runner) or create it with `hal admin role add`",
+                    b.role
+                ),
+            );
+        }
+        Err(e) => return db_err(e),
     }
     match db::create_user_until(&s.db, &b.email, &b.name, &b.role, b.days).await {
         Ok(id) => {
