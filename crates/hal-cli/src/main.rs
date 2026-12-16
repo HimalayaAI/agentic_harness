@@ -6,6 +6,7 @@ mod gateway;
 mod headless;
 mod jobs;
 mod mcp_cmd;
+mod profile;
 mod update;
 
 use anyhow::{Context, Result, bail};
@@ -155,6 +156,11 @@ enum Cmd {
     Attach { run: String },
     /// Print the gateway token (Claude Code's apiKeyHelper for the bridge).
     Token,
+    /// Choose your plan (individual or organization), theme and accent.
+    /// Interactive without flags; switch plans any time:
+    ///   hal setup --mode individual
+    ///   hal setup --mode organization --invite https://hal.acme.internal/join/CODE
+    Setup(profile::SetupArgs),
     /// Update hal from the signed release (verified against your pinned key).
     Update {
         /// Only say whether a newer release exists.
@@ -225,7 +231,9 @@ async fn async_main() {
 }
 
 async fn run(cli: Cli) -> Result<i32> {
+    profile::apply_theme();
     match cli.cmd {
+        Some(Cmd::Setup(a)) => profile::setup(a).await,
         Some(Cmd::Eval {
             dir,
             filter,
@@ -348,7 +356,25 @@ async fn run(cli: Cli) -> Result<i32> {
         }
         Some(Cmd::Doctor { run }) => doctor(&run).await,
         None => {
+            use std::io::IsTerminal;
             let headless = cli.print.is_some();
+            let tty = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
+            // First boot on a terminal: the logo, then plan / theme / accent.
+            let mut intro_done = false;
+            if !headless && tty && profile::load()?.is_none() {
+                match hal_tui::showcase::setup(None, !cli.run.no_intro, "").await? {
+                    Some((p, code)) => {
+                        profile::finish(None, p, code).await?;
+                    }
+                    None => {
+                        println!(
+                            "setup skipped: individual plan for now; run `hal setup` any time"
+                        );
+                        profile::save(&hal_ui::profile::Profile::default())?;
+                    }
+                }
+                intro_done = true;
+            }
             let agent = build_agent(&cli.run, headless, true).await?;
             match cli.print {
                 Some(prompt) => {
@@ -367,18 +393,14 @@ async fn run(cli: Cli) -> Result<i32> {
                     Ok(code)
                 }
                 None => {
-                    use std::io::IsTerminal;
                     let creds = gateway::load_credentials();
+                    let plan = profile::load()?.unwrap_or_default();
                     let opts = hal_tui::TuiOpts {
                         connected: creds
                             .as_ref()
                             .map(|c| vec![c.gateway_url.clone()])
                             .unwrap_or_default(),
-                        badge: if creds.is_some() {
-                            "HAL org".into()
-                        } else {
-                            "local".into()
-                        },
+                        badge: plan.badge(),
                         budget: gateway::budget_source(),
                         sync: gateway::sync_source(
                             config::load(&workspace(&cli.run.cwd)?)?
@@ -386,9 +408,7 @@ async fn run(cli: Cli) -> Result<i32> {
                                 .sessions
                                 .unwrap_or(true),
                         ),
-                        intro: !cli.run.no_intro
-                            && std::io::stdout().is_terminal()
-                            && std::io::stdin().is_terminal(),
+                        intro: !cli.run.no_intro && tty && !intro_done,
                     };
                     hal_tui::run(agent, opts).await?;
                     Ok(0)

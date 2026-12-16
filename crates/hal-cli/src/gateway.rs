@@ -1,7 +1,10 @@
 //! `hal login` and `hal admin …`: the client side of `hald`.
 //!
-//! Credentials live in ~/.config/hal/credentials (0600). The sandbox masks
-//! that path, so sandboxed commands can't read the token.
+//! Credentials are per org server: ~/.config/hal/orgs/<host>/credentials
+//! (0600), used only while the organization plan is active (the individual
+//! plan has no connection). Before first boot (no profile) the older single
+//! file ~/.config/hal/credentials still works. The sandbox masks both paths,
+//! so sandboxed commands can't read the token.
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
@@ -23,8 +26,20 @@ pub fn is_guest() -> bool {
     std::env::var_os("HAL_TOKEN").is_none() && load_credentials().is_some_and(|c| c.role == "guest")
 }
 
+/// The active plan's credentials file: None on the individual plan.
 pub fn credentials_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("hal").join("credentials"))
+    use hal_ui::profile::Deployment;
+    match crate::profile::load()
+        .ok()
+        .flatten()
+        .map(|p| p.deployment())
+    {
+        None => dirs::config_dir().map(|d| d.join("hal").join("credentials")),
+        Some(Deployment::Individual) | Some(Deployment::Organization { server: None }) => None,
+        Some(Deployment::Organization { server: Some(s) }) => {
+            crate::profile::org_credentials_path(&s)
+        }
+    }
 }
 
 pub fn load_credentials() -> Option<Credentials> {
@@ -32,10 +47,11 @@ pub fn load_credentials() -> Option<Credentials> {
     toml::from_str(&s).ok()
 }
 
+/// Save a login under its org server and make that org the active plan.
 fn save_credentials(c: &Credentials) -> Result<PathBuf> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let p = credentials_path().context("no config directory")?;
+    let p = crate::profile::org_credentials_path(&c.gateway_url).context("no config directory")?;
     std::fs::create_dir_all(p.parent().unwrap())?;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
@@ -44,6 +60,9 @@ fn save_credentials(c: &Credentials) -> Result<PathBuf> {
         .mode(0o600)
         .open(&p)?;
     f.write_all(toml::to_string(c)?.as_bytes())?;
+    if let Some(note) = crate::profile::joined(&c.gateway_url)? {
+        println!("{note}");
+    }
     Ok(p)
 }
 
@@ -689,11 +708,13 @@ pub async fn admin(cmd: AdminCmd) -> Result<i32> {
                     .get(..10)
                     .unwrap_or("?")
             );
+            let code = v["code"].as_str().unwrap_or("");
+            println!("  link:  {}/join/{code}", c.base);
             println!(
-                "  hal login {} --invite {}",
-                c.base,
-                v["code"].as_str().unwrap_or("")
+                "  they run `hal setup --invite {}/join/{code}` (or pick \"With my organization\" at first boot and paste the link)",
+                c.base
             );
+            println!("  or:    hal login {} --invite {code}", c.base);
         }
         AdminCmd::User(UserCmd::Claude { email, state }) => {
             let allow = state == "on";

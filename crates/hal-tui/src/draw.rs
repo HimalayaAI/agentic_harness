@@ -115,7 +115,10 @@ pub fn print_raw(raws: &[Raw]) -> std::io::Result<()> {
 /// `area`. Cells outside the grid get the grid's background. Returns the
 /// complex-script runs for [`print_raw`] once the frame is flushed.
 pub fn blit(t: &Term, buf: &mut Buffer, area: Rect, skip: i32, mode: ColorMode) -> Vec<Raw> {
-    let bg_all = mode.color(t.bg);
+    // The runtime theme (light/dark, accent) maps colours here, in one
+    // place; the identity for the default theme (hal_ui::theme).
+    let mut th = hal_ui::theme::Mapper::new(hal_ui::theme::current());
+    let bg_all = mode.color(th.color(t.bg));
     // Paint the whole area in the base background first.
     for y in area.y..area.y + area.height {
         for x in area.x..area.x + area.width {
@@ -138,10 +141,11 @@ pub fn blit(t: &Term, buf: &mut Buffer, area: Rect, skip: i32, mode: ColorMode) 
             }
             let cell = t.cell(tx, ty);
             let mut st = Style::default();
-            if let Some(fg) = mode.color(cell.fg) {
+            let (fg, bg) = th.ink(cell.ink, cell.fg, cell.bg, t.bg);
+            if let Some(fg) = mode.color(fg) {
                 st = st.fg(fg);
             }
-            match cell.bg.and_then(|b| mode.color(b)).or(bg_all) {
+            match cell.bg.and_then(|_| mode.color(bg)).or(bg_all) {
                 Some(bg) => st = st.bg(bg),
                 None => st = st.bg(Color::Reset),
             }
@@ -182,7 +186,7 @@ pub fn blit(t: &Term, buf: &mut Buffer, area: Rect, skip: i32, mode: ColorMode) 
             x,
             y,
             text: o.text.clone(),
-            fg: mode.color(o.fg),
+            fg: mode.color(th.ink(hal_ui::Ink::Themed, o.fg, None, t.bg).0),
             bg: bg_all,
         });
     }
@@ -191,7 +195,10 @@ pub fn blit(t: &Term, buf: &mut Buffer, area: Rect, skip: i32, mode: ColorMode) 
 
 /// The panel shown below 80 columns.
 pub fn too_narrow(buf: &mut Buffer, area: Rect, mode: ColorMode) {
-    let bg = mode.color(hal_ui::term::NAVY).unwrap_or(Color::Reset);
+    let th = hal_ui::theme::current();
+    let bg = mode
+        .color(th.color(hal_ui::term::NAVY))
+        .unwrap_or(Color::Reset);
     for y in area.y..area.y + area.height {
         for x in area.x..area.x + area.width {
             if let Some(c) = buf.cell_mut((x, y)) {
@@ -214,7 +221,7 @@ pub fn too_narrow(buf: &mut Buffer, area: Rect, mode: ColorMode) {
             hal_ui::term::DIM
         };
         let mut st = Style::default().bg(bg);
-        if let Some(c) = mode.color(fg) {
+        if let Some(c) = mode.color(th.cell(fg, hal_ui::term::NAVY).0) {
             st = st.fg(c);
         }
         if y < area.y + area.height {

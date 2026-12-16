@@ -8,9 +8,11 @@ pub mod kit;
 pub mod logo3d;
 pub mod model;
 pub mod policy;
+pub mod profile;
 pub mod pyrand;
 pub mod screens;
 pub mod sprites;
 pub mod term;
+pub mod theme;
 
-pub use term::{Cell, Overlay, Rgb, Term};
+pub use term::{Cell, Ink, Overlay, Rgb, Term};

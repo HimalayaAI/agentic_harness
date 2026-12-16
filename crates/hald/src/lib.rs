@@ -81,9 +81,50 @@ impl AppState {
     }
 }
 
+/// An invite link (`https://<server>/join/<CODE>`) opened in a browser: how
+/// to use it. The code is never checked here, so the page says nothing about
+/// whether it is valid; only `hal` redeems it (POST /auth/invite).
+async fn join_page(
+    axum::extract::Path(code): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::response::{Html, IntoResponse};
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b':')
+    };
+    let host = headers
+        .get("host")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if !ok(&code) || !ok(&host) || code.contains('.') || code.contains(':') {
+        return (axum::http::StatusCode::NOT_FOUND, "not an invite link").into_response();
+    }
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|h| h.to_str().ok())
+        .filter(|p| *p == "http" || *p == "https")
+        .unwrap_or("https");
+    let link = format!("{proto}://{host}/join/{code}");
+    Html(format!(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
+         <title>Join HAL</title><body style=\"font-family:system-ui;max-width:40rem;margin:4rem auto;padding:0 1rem\">\
+         <h1>You're invited to HAL</h1>\
+         <p>HAL runs on your own machine. Install it, then either pick <b>With my organization</b> at first boot \
+         and paste this link, or run:</p>\
+         <pre style=\"background:#0B1D3A;color:#DCE6F2;padding:1rem;border-radius:8px\">hal setup --invite {link}</pre>\
+         <p>The invite works once, and the token it becomes is created on your machine.</p></body>"
+    ))
+    .into_response()
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/join/{code}", get(join_page))
         .route("/v1/messages", post(gateway::messages))
         .route("/v1/messages/count_tokens", post(gateway::count_tokens))
         .route("/v1/hal/me", get(gateway::me))

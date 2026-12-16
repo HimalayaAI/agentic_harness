@@ -82,6 +82,21 @@ pub struct Cell {
     pub bold: bool,
     /// Struck through (done tasks).
     pub strike: bool,
+    /// How the runtime theme treats this cell (see `Ink`).
+    pub ink: Ink,
+}
+
+/// How the runtime theme (`crate::theme`) maps a cell's colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Ink {
+    /// Text and UI: follows dark/light and the accent.
+    #[default]
+    Themed,
+    /// Pixel art (the yeti): takes the accent but keeps its own shading, so
+    /// a white yeti stays white on a light background.
+    Art,
+    /// Shown exactly (the accent swatches at first boot).
+    Exact,
 }
 
 impl Default for Cell {
@@ -92,6 +107,7 @@ impl Default for Cell {
             bg: None,
             bold: false,
             strike: false,
+            ink: Ink::Themed,
         }
     }
 }
@@ -155,6 +171,7 @@ impl Term {
                 c.fg = fg;
                 c.bold = bold;
                 c.strike = false;
+                c.ink = Ink::Themed;
                 if bg.is_some() {
                     c.bg = bg;
                 }
@@ -162,6 +179,22 @@ impl Term {
             n = i as i32 + 1;
         }
         x + n
+    }
+
+    /// Like `put`, but the colour is shown exactly, whatever the theme.
+    pub fn put_raw(&mut self, x: i32, y: i32, s: &str, fg: Rgb) -> i32 {
+        let end = self.put(x, y, s, fg, None, false);
+        self.set_ink(x, y, end - x, Ink::Exact);
+        end
+    }
+
+    /// Mark `w` cells from (x, y) with how the theme treats them.
+    pub fn set_ink(&mut self, x: i32, y: i32, w: i32, ink: Ink) {
+        for xx in x..x + w {
+            if let Some(c) = self.cell_mut(xx, y) {
+                c.ink = ink;
+            }
+        }
     }
 
     /// Strike through `w` cells from (x, y).

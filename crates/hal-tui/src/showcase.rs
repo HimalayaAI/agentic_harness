@@ -254,3 +254,97 @@ pub async fn demo(ids: Vec<&'static str>) -> Result<()> {
     restore();
     result
 }
+
+/// First boot and `hal setup`: the boot logo (when `intro`), then the setup
+/// screen. Each choice is applied as the live theme so the whole screen
+/// previews it. Returns None if the user cancelled (esc / ctrl+c); the
+/// theme in force before is restored in that case.
+pub async fn setup(
+    current: Option<hal_ui::profile::Profile>,
+    intro: bool,
+    model: &str,
+) -> Result<Option<(hal_ui::profile::Profile, Option<String>)>> {
+    use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, KeyCode, KeyModifiers};
+    use hal_ui::screens::setup::{Key, Outcome, Setup};
+    let before = hal_ui::theme::current();
+    enable_raw_mode()?;
+    execute!(
+        std::io::stdout(),
+        EnterAlternateScreen,
+        EnableBracketedPaste
+    )?;
+    let restore = || {
+        let _ = execute!(
+            std::io::stdout(),
+            DisableBracketedPaste,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+        let _ = disable_raw_mode();
+    };
+    let result = async {
+        let mut term = Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
+        term.clear()?;
+        let mut events = EventStream::new();
+        if intro {
+            play_boot(&mut term, &mut events, model).await?;
+        }
+        let mode = ColorMode::detect();
+        let mut s = Setup::new(current);
+        let mut tick = tokio::time::interval(Duration::from_millis(260));
+        let reduce = reduce_motion();
+        let mut frame = 0u32;
+        loop {
+            hal_ui::theme::set(s.preview());
+            let grid = s.draw(if reduce { 0 } else { frame });
+            term.draw(|f| {
+                let area = f.area();
+                if area.width < 80 {
+                    draw::too_narrow(f.buffer_mut(), area, mode);
+                } else {
+                    draw::blit(&grid, f.buffer_mut(), area, 0, mode);
+                }
+            })?;
+            let key = tokio::select! {
+                _ = tick.tick() => { frame = frame.wrapping_add(1); None }
+                ev = events.next() => match ev {
+                    Some(Ok(Event::Key(k))) if k.kind == KeyEventKind::Press => {
+                        if k.modifiers.contains(KeyModifiers::CONTROL)
+                            && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('d'))
+                        {
+                            return Ok(None);
+                        }
+                        match k.code {
+                            KeyCode::Up => Some(Key::Up),
+                            KeyCode::Down | KeyCode::Tab => Some(Key::Down),
+                            KeyCode::Left => Some(Key::Left),
+                            KeyCode::Right => Some(Key::Right),
+                            KeyCode::Enter => Some(Key::Enter),
+                            KeyCode::Esc => Some(Key::Esc),
+                            KeyCode::Backspace => Some(Key::Backspace),
+                            KeyCode::Char(c) => Some(Key::Char(c)),
+                            _ => None,
+                        }
+                    }
+                    Some(Ok(Event::Paste(p))) => Some(Key::Paste(p)),
+                    Some(Ok(_)) => None,
+                    _ => return Ok(None),
+                },
+            };
+            if let Some(k) = key {
+                match s.key(k) {
+                    Outcome::Continue => {}
+                    Outcome::Cancel => return Ok(None),
+                    Outcome::Done { profile, invite } => return Ok(Some((profile, invite))),
+                }
+            }
+        }
+    }
+    .await;
+    restore();
+    match &result {
+        Ok(Some((p, _))) => hal_ui::theme::set(p.theme),
+        _ => hal_ui::theme::set(before),
+    }
+    result
+}

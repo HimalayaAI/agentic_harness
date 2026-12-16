@@ -9,6 +9,7 @@ pub mod boot;
 pub mod collab_tools;
 pub mod core;
 pub mod limits_more;
+pub mod setup;
 pub mod sheet;
 pub mod teams_guests;
 

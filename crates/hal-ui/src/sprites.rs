@@ -192,15 +192,19 @@ impl Canvas {
                     (None, None) => {}
                     (Some(t), Some(b)) if t == b => {
                         term.put(xx, yy, "█", t, None, false);
+                        term.set_ink(xx, yy, 1, crate::term::Ink::Art);
                     }
                     (Some(t), Some(b)) => {
                         term.put(xx, yy, "▀", t, Some(b), false);
+                        term.set_ink(xx, yy, 1, crate::term::Ink::Art);
                     }
                     (Some(t), None) => {
                         term.put(xx, yy, "▀", t, None, false);
+                        term.set_ink(xx, yy, 1, crate::term::Ink::Art);
                     }
                     (None, Some(b)) => {
                         term.put(xx, yy, "▄", b, None, false);
+                        term.set_ink(xx, yy, 1, crate::term::Ink::Art);
                     }
                 }
             }

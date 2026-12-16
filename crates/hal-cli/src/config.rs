@@ -30,7 +30,7 @@ pub struct FileConfig {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct UpdateCfg {
-    /// Release manifest URL (default: the GitHub release's latest.json).
+    /// Release manifest URL (required to update: HAL has no built-in release server).
     pub url: Option<String>,
     /// The release signer's minisign public key; updates are refused without it.
     pub pubkey: Option<String>,

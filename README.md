@@ -31,6 +31,32 @@ The table lists what exists; what each part deferred is in the playbook's status
 | Self-improving loop | Sessions record structured outcomes; each team's nightly dream proposes playbook lines (checks that confirmed work in 3+ sessions), routing changes (routine tasks local at ≥80% over ≥30 tasks, automatic rollback under 70%) and Commons re-verifications. Admins accept them on the console's Review page; accepted lines go into the team's next sessions' cached system prompt |
 | Releases | CI on every push (fmt, clippy as errors, the full suite on Postgres + bubblewrap); nightly capability evals when an API key secret is set; tagged releases build and minisign-sign `hal`/`hald` with a `latest.json` you can mirror; `install.sh` and `hal update` install only from the manifest URL you configure (there is no built-in release server), and only binaries whose sha256 and signature match the key pinned in your config |
 
+## First boot: plan, theme, accent
+
+The first time you run `hal` on a terminal it shows the logo, then asks three things:
+
+- **Plan.**
+  - *Individual*: everything stays on this machine in a local database. There are no accounts and no restrictions.
+  - *Organization*: you join your org's HAL server (`hald`, running on the org's own machines) with the invite link your admin sends you (`https://<server>/join/<CODE>`). Roles and what each role can use and see come from that server.
+- **Dark or light.**
+- **An accent colour.** The presets are turquoise, blue, violet, green, amber and rose, or any `#RRGGBB`.
+
+Every choice is previewed live on the whole screen. Your answers go to `~/.config/hal/profile.toml`.
+
+The two plans each keep their own connection and data, and switching never mixes them:
+
+| Plan | Data | Credentials |
+|---|---|---|
+| Individual | `~/.local/share/hal/individual/` | none |
+| Organization | `~/.local/share/hal/orgs/<server>/` (one folder per org) | `~/.config/hal/orgs/<server>/credentials` |
+
+```bash
+hal setup                                    # change anything, interactively
+hal setup --mode individual                  # switch plans; the org connection is remembered
+hal setup --mode organization --invite https://hal.acme.internal/join/ABCD-EFGH-JKLM
+hal setup --theme light --accent violet
+```
+
 ## Build and run
 
 ```bash

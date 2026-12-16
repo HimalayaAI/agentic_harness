@@ -86,6 +86,7 @@ pub fn default_masked() -> Vec<PathBuf> {
         ".cargo/credentials.toml",
         ".claude",
         ".config/hal/credentials",
+        ".config/hal/orgs",
         ".local/share/keyrings",
     ]
     .iter()
