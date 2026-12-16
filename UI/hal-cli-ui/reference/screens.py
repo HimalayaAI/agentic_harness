@@ -8,7 +8,7 @@ import sprites as Y
 LOGO = Logo3D(load_mask(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'assets', 'hal_logo.png')))
 COLS = 112
 CWD = '~/code/nepali-tokenizer'
-MODEL = 'himalaya-gemma4-4b-it'
+MODEL = 'gemma-3-4b-it'
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'out') + '/'
 
 
@@ -31,7 +31,7 @@ def logo_into(t, ay, ax=0., depth=0.1, reveal=None, width=92, cy=None, x0=0, w=N
         t.put(x0 + x, y, c, col)
 
 
-WORD = quadrant_rows(text_bitmap('HimalayaAI', POPB, 14, threshold=120))
+WORD = quadrant_rows(text_bitmap('HAL', POPB, 18, threshold=120))
 
 
 def wordmark(t, y, upto=1.0):
@@ -71,7 +71,7 @@ def user_msg(t, y, text):
 
 
 # ---------------------------------------------------------------- boot
-BOOT_MSGS = ['verifying HAL membership', 'loading ' + MODEL, 'warming the chiya', 'ready']
+BOOT_MSGS = ['opening your workspace', 'loading ' + MODEL, 'warming the chiya', 'ready']
 
 
 def boot_frame(tt, rows=42):
@@ -86,7 +86,7 @@ def boot_frame(tt, rows=42):
     if tt >= 0.95:
         wordmark(t, 26, min(1, (tt - 0.95) / 0.3))
     if tt >= 1.25:
-        sub = 'A G E N T I C   H A R N E S S   ·   I N T E R N A L'
+        sub = 'O P E N   R E S E A R C H   A G E N T'
         t.put((COLS - len(sub)) // 2, 37, sub, DIM)
     # loader
     p = min(1, tt / 1.6)
@@ -104,11 +104,11 @@ def boot_frame(tt, rows=42):
 def home(frame=0):
     R = 38
     t = Term(COLS, R)
-    t.box(1, 1, COLS - 2, 15, BORDER, title='HAL', rtitle='internal · v0.1.0')
+    t.box(1, 1, COLS - 2, 15, BORDER, title='HAL', rtitle='open source · v0.1.0')
     Y.draw(t, 4, 2, 'idle', frame)
     t.segs(40, 3, [('Namaste! I\'m HAL.', WHITE, True)])
-    t.put(40, 4, "Himalaya AI Labs' internal agentic harness — for HAL members.", DIM)
-    rows = [('member ', 'you@himalayaai.org', '  · HAL SSO · internal'), ('model  ', MODEL, '  · HAL cluster · 128k ctx'),
+    t.put(40, 4, "An open-source research agent that runs on your machine.", DIM)
+    rows = [('member ', 'you@example.org', '  · org sign-in'), ('model  ', MODEL, '  · HAL cluster · 128k ctx'),
             ('cwd    ', CWD, ''), ('mode   ', 'ask before edits', '  (⇧tab to switch)'),
             ('yeti   ', 'on', '  (/yeti off for plain output)')]
     for i, (k, v, s) in enumerate(rows):
@@ -130,11 +130,11 @@ def home(frame=0):
         t.rput(COLS - 3, 23 + i, c, col)
     t.put(3, 27, 'Team', WHITE, bold=True)
     t.segs(3, 28, [('◆ ', FAINT), ('shared skills  ', DIM), ('hf-release · eval-suite · nepali-normalise', TURQ)])
-    t.segs(3, 29, [('◆ ', FAINT), ('connected      ', DIM), ('github.com/HimalayaAI · huggingface.co/himalaya-ai · HAL cluster', FG)])
-    t.put(3, 31, 'Sessions are logged to your HAL workspace. Internal use only.', FAINT)
+    t.segs(3, 29, [('◆ ', FAINT), ('connected      ', DIM), ('github.com/acme-research · huggingface.co/acme-research · HAL cluster', FG)])
+    t.put(3, 31, 'Sessions stay on this machine unless you sync them to your org.', FAINT)
     prompt_box(t, 33, 'Ask HAL to build, fix or explain something…')
     t.put(3, 36, '⏎ send   ⇧⏎ newline   / commands   @ files   esc interrupt', FAINT)
-    status(t, 37, [('◆ ', TURQ), ('ask mode', FG), ('  ·  ' + MODEL, DIM)], 'ctx ▱▱▱▱▱▱▱▱▱▱ 0%   ◆ HAL internal ')
+    status(t, 37, [('◆ ', TURQ), ('ask mode', FG), ('  ·  ' + MODEL, DIM)], 'ctx ▱▱▱▱▱▱▱▱▱▱ 0%   ◆ HAL org ')
     return t
 
 

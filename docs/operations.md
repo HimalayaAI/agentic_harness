@@ -1,4 +1,4 @@
-# Running HAL for the lab
+# Running HAL on-prem for an organization
 
 This is the operator's guide: deploying the control plane, onboarding people, runners and jobs, the Commons, and keeping it all healthy. The design and its reasons are in [`findings/00-execution-playbook.md`](../findings/00-execution-playbook.md); section numbers below point there.
 
@@ -9,7 +9,7 @@ One VM runs Postgres (with pgvector), `hald` and Caddy for TLS (§2).
 ```bash
 cp deploy/.env.example deploy/.env        # set POSTGRES_PASSWORD, HALD_DOMAIN, HALD_UPSTREAM_KEY
 docker compose -f deploy/compose.yaml up -d --build
-docker compose -f deploy/compose.yaml run --rm hald bootstrap --email you@lab --team admins
+docker compose -f deploy/compose.yaml run --rm hald bootstrap --email you@example.org --team admins
 ```
 
 `bootstrap` prints the first admin token once. Sign in to `https://<domain>/console` with it.
@@ -40,16 +40,16 @@ Caddy streams SSE (`flush_interval -1`) and serves `/admin/*` to private ranges 
   - Guest logins last 8 hours; the account ends on its date.
   - On their machine HAL is always sandboxed, with no network and local models by default. Their own key, if they use one, goes straight to Anthropic.
   - Three denials in a row, or 20 in total, end the session.
-  - Lab Claude stays off unless `hal admin user claude <email> on`.
+  - The org's Claude stays off unless `hal admin user claude <email> on`.
 
 ## 3. Runners and jobs
 
 A runner is any Linux machine with `hal`, `git` and bubblewrap (§23):
 
 ```bash
-hal admin user add runner-1@lab --role runner
-hal admin team member ops runner-1@lab
-hal admin token issue runner-1@lab --team ops      # → hal_vt_…
+hal admin user add runner-1@example.org --role runner
+hal admin team member ops runner-1@example.org
+hal admin token issue runner-1@example.org --team ops      # → hal_vt_…
 HAL_GATEWAY_URL=https://<domain> HAL_TOKEN=hal_vt_… hal runner   # under systemd, ideally
 ```
 
@@ -98,14 +98,14 @@ args = ["--stdio"]
 
 ## 8. Releases and updates
 
-- **Releasing:** tag `vX.Y.Z`. The release workflow builds `hal` (Linux x86_64 and aarch64, macOS arm64) and `hald` (Linux), signs each binary with the lab's minisign key (`MINISIGN_KEY` secret), and publishes `latest.json`.
+- **Releasing:** tag `vX.Y.Z`. The release workflow builds `hal` (Linux x86_64 and aarch64, macOS arm64) and `hald` (Linux), signs each binary with your minisign key (`MINISIGN_KEY` secret), and publishes `latest.json`.
 - **Installing:** `install.sh`. With `HAL_PUBKEY` set, it also verifies the signature.
 - **Updating:** `hal update` installs a newer release only if both the sha256 and the signature check out against the key pinned in the user's config:
 
   ```toml
   [update]
-  pubkey = "RW…"                     # the lab's minisign public key
-  # url = "https://<domain>/releases/latest.json"   # a mirror, for the private repo
+  pubkey = "RW…"                     # your release signer's minisign public key
+  url = "https://<domain>/releases/latest.json"     # required: HAL has no built-in release server
   ```
 
 ## 9. Health and recovery

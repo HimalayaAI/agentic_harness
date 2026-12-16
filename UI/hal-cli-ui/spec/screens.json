@@ -57,7 +57,7 @@
   "id": "08_onboarding",
   "title": "First run — sign in & pick an inference backend",
   "features": [
-   "HAL SSO sign-in",
+   "Org sign-in",
    "Managed key (IAM)",
    "Personal API key",
    "Local model",

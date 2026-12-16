@@ -1,5 +1,5 @@
 {$HALD_DOMAIN} {
-	# Admin routes only from the lab network; adjust to your ranges.
+	# Admin routes only from your internal network; adjust to your ranges.
 	@admin_outside {
 		path /admin/*
 		not remote_ip private_ranges

@@ -7,7 +7,7 @@ use crate::screens::core::{self, HomeView, Trek};
 use crate::sprites::Pose;
 use crate::term::Term;
 
-pub const MODEL: &str = "himalaya-gemma4-4b-it";
+pub const MODEL: &str = "gemma-3-4b-it";
 pub const CWD: &str = "~/code/nepali-tokenizer";
 
 /// A scripted step: wait `ms`, then apply the event.
@@ -19,8 +19,8 @@ fn s(v: &str) -> String {
 
 pub fn home_view() -> HomeView {
     HomeView {
-        member: s("you@himalayaai.org"),
-        member_note: s("  · HAL SSO · internal"),
+        member: s("you@example.org"),
+        member_note: s("  · org sign-in"),
         model: s(MODEL),
         model_note: s("  · HAL cluster · 128k ctx"),
         cwd: s(CWD),
@@ -48,12 +48,12 @@ pub fn home_view() -> HomeView {
         ],
         skills: vec![s("hf-release"), s("eval-suite"), s("nepali-normalise")],
         connected: vec![
-            s("github.com/HimalayaAI"),
-            s("huggingface.co/himalaya-ai"),
+            s("github.com/acme-research"),
+            s("huggingface.co/acme-research"),
             s("HAL cluster"),
         ],
         ctx: 0.0,
-        badge: s("HAL internal"),
+        badge: s("HAL org"),
         input: String::new(),
         mode_label: s("ask mode"),
         input_cursor: None,

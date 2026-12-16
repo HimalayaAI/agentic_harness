@@ -6,13 +6,14 @@
 //! hash matches *and* the signature verifies against the public key the
 //! user pinned (`[update] pubkey`): without a pinned key HAL refuses to
 //! update itself. The new binary replaces the running one atomically.
+//!
+//! HAL runs on your own machines, so there is no built-in release server:
+//! updating is opt-in and only happens from the source you configure
+//! (`[update] url`, or `HAL_UPDATE_URL`, e.g. your org's mirror).
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-
-pub const DEFAULT_URL: &str =
-    "https://github.com/HimalayaAI/agentic_harness/releases/latest/download/latest.json";
 
 /// This build's target, as release assets name it.
 pub fn target() -> String {
@@ -62,7 +63,11 @@ pub fn install(exe: &std::path::Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub async fn run(check_only: bool, url: Option<String>, pubkey: Option<String>) -> Result<i32> {
-    let url = url.unwrap_or_else(|| DEFAULT_URL.to_string());
+    let Some(url) = url else {
+        bail!(
+            "no update source configured: HAL never phones home. Set [update] url = \"https://…/latest.json\" in ~/.config/hal/config.toml (or HAL_UPDATE_URL), or rebuild from source"
+        );
+    };
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
         .build()?;
@@ -106,7 +111,7 @@ pub async fn run(check_only: bool, url: Option<String>, pubkey: Option<String>) 
     }
     let Some(pubkey) = pubkey else {
         bail!(
-            "refusing to update without a pinned release key: add [update] pubkey = \"RW…\" (the lab's minisign public key) to ~/.config/hal/config.toml"
+            "refusing to update without a pinned release key: add [update] pubkey = \"RW…\" (your release signer's minisign public key) to ~/.config/hal/config.toml"
         );
     };
     let bytes = get(bin_url.to_string()).await?.bytes().await?;

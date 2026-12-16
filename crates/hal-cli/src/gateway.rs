@@ -605,7 +605,7 @@ pub enum UserCmd {
         days: Option<i64>,
     },
     List,
-    /// Allow or stop a user's use of the lab's Claude (guests start without it).
+    /// Allow or stop a user's use of the org's Claude (guests start without it).
     Claude {
         email: String,
         #[arg(value_parser = ["on", "off"])]
@@ -704,7 +704,7 @@ pub async fn admin(cmd: AdminCmd) -> Result<i32> {
             )
             .await?;
             println!(
-                "{email}: lab Claude {}",
+                "{email}: org Claude {}",
                 if allow { "allowed" } else { "off" }
             );
         }
@@ -722,7 +722,7 @@ pub async fn admin(cmd: AdminCmd) -> Result<i32> {
             .await?;
             if role == "guest" {
                 println!(
-                    "added {email} as a guest for {} days (8-hour logins, sandboxed, no lab Claude unless `hal admin user claude {email} on`)",
+                    "added {email} as a guest for {} days (8-hour logins, sandboxed, no org Claude unless `hal admin user claude {email} on`)",
                     days.unwrap_or(14)
                 );
             } else {

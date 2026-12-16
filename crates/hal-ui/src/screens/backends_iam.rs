@@ -9,7 +9,7 @@ use crate::term::*;
 
 const R: i32 = 40;
 const SON: &str = "claude-sonnet-5-5";
-const LOCAL: &str = "himalaya-gemma4-4b-it";
+const LOCAL: &str = "gemma-3-4b-it";
 
 pub fn registry() -> Vec<(&'static str, ScreenFn)> {
     vec![
@@ -75,8 +75,8 @@ pub fn onboarding(f: u32) -> Term {
         Some("step 2 of 3"),
     );
     sprites::draw(&mut t, 4, 3, pose("keys"), f);
-    bold(&mut t, 40, 3, "Signed in with HAL SSO", WHITE);
-    t.segs(40, 4, &[sg("anisha@himalayaai.org  ", FG)]);
+    bold(&mut t, 40, 3, "Signed in with your org account", WHITE);
+    t.segs(40, 4, &[sg("anisha@example.org  ", FG)]);
     role(&mut t, 63, 4, Role::Researcher);
     bold(&mut t, 40, 6, "How should HAL run models for you?", WHITE);
     let items = [
@@ -140,7 +140,7 @@ pub fn onboarding(f: u32) -> Term {
         "vLLM not found · Ollama 0.6.2",
     );
     let m = format!("{LOCAL} (Q6_K)");
-    kvn(&mut t, 40, 24, "models", &m, "himalayagpt-0.5b-it");
+    kvn(&mut t, 40, 24, "models", &m, "qwen3-0.6b");
     kvn(
         &mut t,
         40,
@@ -179,7 +179,7 @@ pub fn onboarding(f: u32) -> Term {
         &[
             ("◆ ", TURQ, false),
             ("setup", FG, false),
-            ("  ·  HAL internal", DIM, false),
+            ("  ·  HAL org", DIM, false),
         ],
         "step 2/3 ",
     );
@@ -466,7 +466,7 @@ pub fn model_settings(_f: u32) -> Term {
         ("claude-sonnet-5-5", "balanced  ·  default", "sel", ""),
         ("claude-haiku-5-5", "fastest, cheapest", "", ""),
         (LOCAL, "local · free", "", "RTX 4090"),
-        ("himalayagpt-0.5b-it", "local · tiny", "", ""),
+        ("qwen3-0.6b", "local · tiny", "", ""),
     ];
     for (i, &(m, d, st, n)) in ms.iter().enumerate() {
         let y = 4 + i as i32 * 2;
@@ -834,7 +834,7 @@ pub fn admin_users(f: u32) -> Term {
         &[
             ("◆ ", VIOLET_L, false),
             ("admin", FG, false),
-            ("  ·  himalayaai.org", DIM, false),
+            ("  ·  example.org", DIM, false),
         ],
         "audit log on ",
     );
@@ -854,7 +854,7 @@ pub fn admin_issue(f: u32) -> Term {
         ],
     );
     t.frame(1, 4, 70, 30, BORDER, Some("Issue key"), None);
-    kvn(&mut t, 4, 6, "member", "Manish", "manish@himalayaai.org");
+    kvn(&mut t, 4, 6, "member", "Manish", "manish@example.org");
     role(&mut t, 50, 6, Role::Researcher);
     kvn(
         &mut t,
@@ -1356,7 +1356,7 @@ pub fn member_limits(f: u32) -> Term {
         COLS - 4,
         Tone::Bad,
         "Monthly cap reached  ·  Claude calls paused",
-        "Switched to himalaya-gemma4-4b-it (local). Press r to request a top-up.",
+        "Switched to gemma-3-4b-it (local). Press r to request a top-up.",
     );
     toast(
         &mut t,

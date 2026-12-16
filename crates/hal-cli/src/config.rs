@@ -32,7 +32,7 @@ pub struct FileConfig {
 pub struct UpdateCfg {
     /// Release manifest URL (default: the GitHub release's latest.json).
     pub url: Option<String>,
-    /// The lab's minisign public key; updates are refused without it.
+    /// The release signer's minisign public key; updates are refused without it.
     pub pubkey: Option<String>,
 }
 

@@ -1,7 +1,7 @@
 # HAL control plane on one VM (findings/00 §2): postgres + hald + caddy (TLS).
 #   cp deploy/.env.example deploy/.env   # then fill it in
 #   docker compose -f deploy/compose.yaml up -d --build
-#   docker compose -f deploy/compose.yaml run --rm hald bootstrap --email you@lab
+#   docker compose -f deploy/compose.yaml run --rm hald bootstrap --email you@example.org
 name: hal
 
 services:

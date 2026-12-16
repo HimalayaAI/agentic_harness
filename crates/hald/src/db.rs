@@ -18,7 +18,7 @@ pub struct Principal {
     pub team_id: Uuid,
     pub team: String,
     pub token_id: Uuid,
-    /// May use the lab's Claude through the gateway (guests: no, by default).
+    /// May use the org's Claude through the gateway (guests: no, by default).
     pub claude_access: bool,
     /// When the account ends (always set for guests).
     pub account_expires_at: Option<DateTime<Utc>>,
@@ -83,7 +83,7 @@ pub async fn create_user(db: &PgPool, email: &str, name: &str, role: &str) -> sq
 }
 
 /// Create a user; guests always get an end date (`days`, default 14) and no
-/// lab Claude access until an admin grants it.
+/// org Claude access until an admin grants it.
 pub async fn create_user_until(
     db: &PgPool,
     email: &str,
@@ -115,7 +115,7 @@ pub async fn create_user_until(
     Ok(id)
 }
 
-/// Let a user use (or stop using) the lab's Claude through the gateway.
+/// Let a user use (or stop using) the org's Claude through the gateway.
 pub async fn set_claude_access(db: &PgPool, email: &str, allow: bool) -> sqlx::Result<bool> {
     let r = sqlx::query("UPDATE users SET claude_access = $2 WHERE email = lower($1)")
         .bind(email)

@@ -1838,7 +1838,7 @@ mod tests {
     fn interns_ask_only_and_engineers_get_auto() {
         let budget = |role: &str| Budget {
             team: "Tokenizer".into(),
-            email: "a@himalaya.ai".into(),
+            email: "a@example.org".into(),
             role: role.into(),
             user_spent: 0.0,
             user_cap: None,

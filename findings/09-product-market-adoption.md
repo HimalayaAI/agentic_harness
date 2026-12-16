@@ -289,7 +289,7 @@ Key: **Y** = first-class, **~** = partial, add-on or DIY, **N** = absent, **?** 
 
 ### 7.1 Positioning statement
 
-> **For** researchers and engineers at Himalaya AI Labs **who** need frontier-agent leverage on a lab budget, **HAL is** the lab's agentic terminal harness **that** routes each task to the cheapest capable compute (Commons → local GPU → Claude) and makes every finding reusable by teammates for zero tokens. **Unlike** Claude Code, Codex or Cursor used directly, HAL adds lab-wide memory (Commons), sealed teams, guest BYO compute, and research-native verbs (Slurm, W&B, datasets, papers), while still running Claude Code inside.
+> **For** researchers and engineers at a research lab **who** need frontier-agent leverage on a lab budget, **HAL is** the lab's agentic terminal harness **that** routes each task to the cheapest capable compute (Commons → local GPU → Claude) and makes every finding reusable by teammates for zero tokens. **Unlike** Claude Code, Codex or Cursor used directly, HAL adds lab-wide memory (Commons), sealed teams, guest BYO compute, and research-native verbs (Slurm, W&B, datasets, papers), while still running Claude Code inside.
 
 **One-liner:** "Never pay twice for the same answer."
 

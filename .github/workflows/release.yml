@@ -1,5 +1,5 @@
 # Tag vX.Y.Z → build hal for each platform (and hald for Linux), sign every
-# binary with the lab's minisign key, and publish them with latest.json,
+# binary with your minisign key, and publish them with latest.json,
 # the manifest `hal update` and install.sh read (findings/00 §14).
 #
 # Secrets: MINISIGN_KEY (an unencrypted minisign secret key, `minisign -G -W`).

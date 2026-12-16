@@ -1,10 +1,12 @@
-# HAL — Himalaya AI Labs agentic harness
+# HAL
 
-A terminal agent harness in Rust. HAL owns a small agent loop on the Claude Messages API, and the same loop drives local models (Ollama, llama-swap, vLLM) through an OpenAI-compatible adapter. The design and the research behind every decision are in [`findings/`](findings/README.md); start with [`findings/00-execution-playbook.md`](findings/00-execution-playbook.md).
+An open-source research agent for your terminal, written in Rust. Connect your own ecosystem to it (model servers, other agent harnesses, MCP servers, data services) and do research through it. It remembers what it finds, including how to use each thing you connected. HAL runs on your own machines: alone on a laptop, or on-prem for a whole organization. Nothing is hosted for you and nothing phones home. Licensed under [Apache-2.0](LICENSE).
+
+HAL owns a small agent loop on the Claude Messages API, and the same loop drives local models (Ollama, llama-swap, vLLM) through an OpenAI-compatible adapter. The design and the research behind every decision are in [`findings/`](findings/README.md); start with [`findings/00-execution-playbook.md`](findings/00-execution-playbook.md).
 
 ## Status: the MVP slice of every week in the build plan (findings/00 §12) is built
 
-The table lists what exists; what each part deferred is in the playbook's status sections (§15–§25). Running it for a lab: [`docs/operations.md`](docs/operations.md).
+The table lists what exists; what each part deferred is in the playbook's status sections (§15–§25). Running it on-prem for an organization: [`docs/operations.md`](docs/operations.md).
 
 | Area | State |
 |---|---|
@@ -21,13 +23,13 @@ The table lists what exists; what each part deferred is in the playbook's status
 | Sessions | Append-only JSONL per session. `--resume` rebuilds the transcript and answers dangling tool calls |
 | TUI | Matches the design in `UI/hal-cli-ui` character for character: `hal-ui` ports the reference renderer (character grid, widgets, the yeti's 19 poses, the 3D logo boot) and all 38 screens, each tested cell by cell against grids exported from the reference code. The live app maps the agent loop's events onto a typed UI event bus: transcript blocks, a stage panel with the pose for the current tool, the permission card, the end-of-task card. Reflows below 112 columns, truecolor → 256 colours → `NO_COLOR`, `/yeti off`, `HAL_REDUCE_MOTION=1` |
 | Evals | `hal eval` runs a fresh workspace per trial, deterministic checks, pass@1 and pass^k, run facts per trial, JSON results. 10 tasks, each validated to fail untouched and pass a reference fix |
-| Guests | `hal admin user add x@uni.edu --role guest --days 14`, then `hal admin invite`. Guest accounts always end, logins last 8 hours with no refresh, and the lab's Claude is off unless `hal admin user claude <email> on`. On the guest's machine: always sandboxed, no network, local models by default, their own Anthropic key goes straight to Anthropic (never the lab), and 3 denials in a row or 20 in total end the session. See playbook §20 |
+| Guests | `hal admin user add x@uni.edu --role guest --days 14`, then `hal admin invite`. Guest accounts always end, logins last 8 hours with no refresh, and the org's Claude is off unless `hal admin user claude <email> on`. On the guest's machine: always sandboxed, no network, local models by default, their own Anthropic key goes straight to Anthropic (never the org), and 3 denials in a row or 20 in total end the session. See playbook §20 |
 | Commons | Team findings in Postgres + pgvector (`hald`), used by the agent's `commons_search` / `commons_get` / `commons_save` tools when logged in. Every finding has a UUIDv7 id, a byte-exact body with its sha256 (saving the same body again returns the same id), a documented `context_hash`, pinned sources, and embeddings stored per (finding, field, model). Retrieval: exact context tier, then English + Nepali full text, trigram and vectors fused with RRF; each hit is REUSE, VERIFY or MISS by the nine rules of findings/06 §5.4. Forced row-level security, guests see only the org-wide shelf, secrets refused, injection quarantined, hash-chained audit log. See playbook §22 |
 | Jobs | `hal jobs add nightly-eval --prompt … --repo <git url> --cron "0 2 * * *" --budget 2`, `hal jobs run|list|disable|inbox`, `hal attach <run>`. Runner machines (`hal runner`, a `runner`-role token) claim runs from a `SKIP LOCKED` queue, clone the repo and run HAL headless and sandboxed with nobody to ask; each run spends through a short-lived token minted for the job's owner, so budgets apply; results go to the owner's inbox. See playbook §23 |
 | MCP | `[mcp.servers.<name>]` in your user config (a repo can't add servers). `hal mcp trust <name>` pins each tool's name, description and schema; a tool whose definition later changes is blocked. Calls ask, and results are fenced as data |
 | Claude Code bridge | `hal --engine claude-code` runs turns on the `claude` CLI: `--bare`, an empty strict MCP config, a per-session config dir, routed through the gateway (key from `apiKeyHelper` = `hal token`), with HAL's policy answering Claude Code's permission requests and the stream mirrored into HAL's UI and log. See playbook §24 |
 | Self-improving loop | Sessions record structured outcomes; each team's nightly dream proposes playbook lines (checks that confirmed work in 3+ sessions), routing changes (routine tasks local at ≥80% over ≥30 tasks, automatic rollback under 70%) and Commons re-verifications. Admins accept them on the console's Review page; accepted lines go into the team's next sessions' cached system prompt |
-| Releases | CI on every push (fmt, clippy as errors, the full suite on Postgres + bubblewrap); nightly capability evals when an API key secret is set; tagged releases build and minisign-sign `hal`/`hald` with a `latest.json`; `install.sh`; `hal update` installs only binaries whose sha256 and signature match the key pinned in your config |
+| Releases | CI on every push (fmt, clippy as errors, the full suite on Postgres + bubblewrap); nightly capability evals when an API key secret is set; tagged releases build and minisign-sign `hal`/`hald` with a `latest.json` you can mirror; `install.sh` and `hal update` install only from the manifest URL you configure (there is no built-in release server), and only binaries whose sha256 and signature match the key pinned in your config |
 
 ## Build and run
 
@@ -35,8 +37,8 @@ The table lists what exists; what each part deferred is in the playbook's status
 cargo build --release                # target/release/hal
 hal doctor                           # backends, sandbox, paths
 
-# Claude through the lab gateway (token from your admin)
-hal login https://hal.example.lab hal_vt_...
+# Claude through your org's gateway (token from your admin)
+hal login https://hal.example.internal hal_vt_...
 # …or directly with a key
 export ANTHROPIC_API_KEY=...
 hal                                  # TUI
@@ -62,7 +64,7 @@ budget_usd = 5.0
 model = "claude-opus-5-5"
 effort = "medium"
 [local]
-base_url = "http://gpu-01.lab:8080/v1"
+base_url = "http://gpu-01.internal:8080/v1"
 model = "qwen3-coder"
 # Optional; the context is auto-tuned to the GPU by default.
 # num_ctx = 16384           # fix the context window
@@ -83,17 +85,17 @@ Project instructions: put `HAL.md` (or `AGENTS.md` / `CLAUDE.md`) at the repo ro
 ## Gateway (`hald`)
 
 ```bash
-# One VM: postgres + hald + caddy. Fill in deploy/.env first.
+# On a machine inside your network: postgres + hald + caddy. Fill in deploy/.env first.
 cp deploy/.env.example deploy/.env
 docker compose -f deploy/compose.yaml up -d --build
-docker compose -f deploy/compose.yaml run --rm hald bootstrap --email you@lab   # prints an admin token once
+docker compose -f deploy/compose.yaml run --rm hald bootstrap --email you@example.org   # prints an admin token once
 
-hal login https://hal.example.lab <admin-token>
+hal login https://hal.example.internal <admin-token>
 hal admin team add nlp --budget 200          # USD per month
-hal admin user add sita@lab
-hal admin team member nlp sita@lab
-hal admin invite sita@lab --team nlp         # one-time code; they run `hal login <url> --invite CODE`
-hal admin budget set --user sita@lab 50
+hal admin user add sita@example.org
+hal admin team member nlp sita@example.org
+hal admin invite sita@example.org --team nlp         # one-time code; they run `hal login <url> --invite CODE`
+hal admin budget set --user sita@example.org 50
 hal admin usage
 ```
 
@@ -156,3 +158,7 @@ cargo clippy --workspace --all-targets
 ```
 
 The agent loop is tested against a scripted provider (`hal_providers::mock`). The real HTTP path was exercised end to end against a mock Messages API server: cache layout, thinking replay, append-only transcript, and 529 retry.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

@@ -56,14 +56,14 @@ pub async fn principal(state: &AppState, headers: &HeaderMap) -> Result<Principa
     }
 }
 
-/// Guests don't use the lab's Claude unless an admin allowed it (§9):
-/// they run local models, or their own key, which never reaches the lab.
+/// Guests don't use the org's Claude unless an admin allowed it (§9):
+/// they run local models, or their own key, which never reaches the org.
 fn no_claude(state: &AppState, p: &Principal) -> Option<Response> {
     (!state.authz.allows(p, crate::authz::Action::UseClaude)).then(|| {
         api_error(
             403,
             "permission_error",
-            "this account can't use the lab's Claude (guest accounts run local models, or their own Anthropic key, which stays on your machine). Ask your host to allow it: hal admin user claude <email> on",
+            "this account can't use the org's Claude (guest accounts run local models, or their own Anthropic key, which stays on your machine). Ask your host to allow it: hal admin user claude <email> on",
         )
     })
 }

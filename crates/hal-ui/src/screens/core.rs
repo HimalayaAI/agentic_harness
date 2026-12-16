@@ -1371,7 +1371,7 @@ pub fn home(h: &HomeView, rows: i32, frame: u32) -> Term {
 
 pub fn home_w(h: &HomeView, cols: i32, rows: i32, frame: u32) -> Term {
     let mut t = Term::new(cols.min(COLS), rows);
-    let rt = format!("internal · {VERSION}");
+    let rt = format!("open source · {VERSION}");
     t.boxed(
         1,
         1,
@@ -1390,7 +1390,7 @@ pub fn home_w(h: &HomeView, cols: i32, rows: i32, frame: u32) -> Term {
     let x0 = tx(&t);
     t.segs(x0, 3, &[("Namaste! I'm HAL.", WHITE, true, None)]);
     let intro = fit(
-        "Himalaya AI Labs' internal agentic harness — for HAL members.",
+        "An open-source research agent that runs on your machine.",
         t.cols - x0 - 2,
     );
     t.put(x0, 4, &intro, DIM, None, false);
@@ -1524,7 +1524,7 @@ pub fn home_w(h: &HomeView, cols: i32, rows: i32, frame: u32) -> Term {
     t.put(
         3,
         31,
-        "Sessions are logged to your HAL workspace. Internal use only.",
+        "Sessions stay on this machine unless you sync them to your org.",
         FAINT,
         None,
         false,

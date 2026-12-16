@@ -103,7 +103,7 @@ pub struct ClaudeAccess {
     allow: bool,
 }
 
-/// Allow or stop a user's use of the lab's Claude (guests start without it).
+/// Allow or stop a user's use of the org's Claude (guests start without it).
 pub async fn set_claude_access(
     State(s): State<AppState>,
     h: HeaderMap,

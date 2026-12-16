@@ -1,6 +1,6 @@
 # Build the HAL CLI user interface
 
-You are building the terminal UI for **HAL**, the internal agentic harness of Himalaya AI Labs. The attached zip holds the finished design: 38 screen mockups, 3 animations, the reference code that drew them, the brand guide and a machine-readable spec. Your job is to turn that design into a real, interactive terminal app that looks the same, character for character, and behaves the way the screens imply.
+You are building the terminal UI for **HAL**, an open-source research agent. The attached zip holds the finished design: 38 screen mockups, 3 animations, the reference code that drew them, the brand guide and a machine-readable spec. Your job is to turn that design into a real, interactive terminal app that looks the same, character for character, and behaves the way the screens imply.
 
 This task is **the UI layer only**. Behind it, put clean interfaces and a mock backend that emits realistic events, so every screen and state can be shown without real models, keys or databases. Do not build the IAM gateway, the Commons database, model inference or the Claude Code process bridge for real unless asked; define their interfaces and fake them.
 
@@ -90,7 +90,7 @@ Use `logo3d.py`. The mark builds outward from the inner diamond (L1-distance rev
 | Time | What happens |
 |---|---|
 | 0 → 1.0 s | Full spin with ease-out, extrusion depth shrinking to 0 |
-| 0.95 s | Quadrant-block "HimalayaAI" wordmark types in |
+| 0.95 s | Quadrant-block "HAL" wordmark types in |
 | 1.25 s | Spaced subtitle appears |
 | 0 → 1.6 s | Loader bar fills under rotating messages, then cuts to home |
 

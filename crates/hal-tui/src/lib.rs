@@ -64,7 +64,7 @@ pub struct TuiOpts {
     pub intro: bool,
     /// Home screen: what this machine is connected to (gateway, servers…).
     pub connected: Vec<String>,
-    /// Status-bar badge on home, e.g. "HAL internal" or "local".
+    /// Status-bar badge on home, e.g. "HAL org" or "local".
     pub badge: String,
 }
 
@@ -297,7 +297,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
         connected: opts.connected.clone(),
         ctx: 0.0,
         badge: if opts.badge.is_empty() {
-            "HAL internal".into()
+            "HAL org".into()
         } else {
             opts.badge.clone()
         },

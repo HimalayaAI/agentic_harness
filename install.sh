@@ -1,10 +1,12 @@
 #!/bin/sh
-# Install hal from the latest signed release into ~/.local/bin.
-#   HAL_PUBKEY=RW…  (the lab's minisign public key) makes this verify the
-#   signature too; without it only the sha256 from latest.json is checked.
-#   HAL_UPDATE_URL  overrides the manifest URL (e.g. a mirror on the gateway).
+# Install hal from a signed release manifest into ~/.local/bin.
+#   HAL_UPDATE_URL  the release manifest (latest.json) to install from, e.g.
+#                   your org's mirror. Required: HAL has no built-in server.
+#   HAL_PUBKEY=RW…  the release signer's minisign public key; makes this
+#                   verify the signature too (otherwise only the sha256).
+# Building from source works without any of this: cargo install --path crates/hal-cli
 set -eu
-URL="${HAL_UPDATE_URL:-https://github.com/HimalayaAI/agentic_harness/releases/latest/download/latest.json}"
+URL="${HAL_UPDATE_URL:?set HAL_UPDATE_URL to a release manifest (latest.json), or build from source}"
 ARCH="$(uname -m)"; OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$ARCH" in arm64) ARCH=aarch64 ;; esac
 case "$OS" in darwin) OS=macos ;; esac

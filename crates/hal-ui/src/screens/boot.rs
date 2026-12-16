@@ -86,7 +86,7 @@ pub fn boot_frame(tt: f64, model: &str) -> Term {
         wordmark(&mut t, 26, ((tt - 0.95) / 0.3).min(1.0));
     }
     if tt >= 1.25 {
-        let sub = "A G E N T I C   H A R N E S S   ·   I N T E R N A L";
+        let sub = "O P E N   R E S E A R C H   A G E N T";
         t.put(
             (COLS - sub.chars().count() as i32) / 2,
             37,
@@ -98,7 +98,7 @@ pub fn boot_frame(tt: f64, model: &str) -> Term {
     }
     let p = (tt / BOOT_SECS).min(1.0);
     let msgs = [
-        "verifying HAL membership".to_string(),
+        "opening your workspace".to_string(),
         format!("loading {model}"),
         "warming the chiya".to_string(),
         "ready".to_string(),

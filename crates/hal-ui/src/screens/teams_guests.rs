@@ -262,7 +262,7 @@ pub fn guest_side(f: u32) -> Term {
     t.text(
         40,
         4,
-        "Sanjay at Himalaya AI Labs invited you to try HAL.",
+        "Sanjay at Acme Research invited you to try HAL.",
         DIM,
     );
     t.put(
@@ -276,7 +276,7 @@ pub fn guest_side(f: u32) -> Term {
     let items = [
         (
             "Local model on this machine",
-            "free · llama.cpp found · himalaya-gemma4 available",
+            "free · llama.cpp found · gemma-3-4b-it available",
             true,
         ),
         (
@@ -315,7 +315,7 @@ pub fn guest_side(f: u32) -> Term {
     t.text(
         40,
         18,
-        "HAL never charges you or the lab for a guest session.",
+        "HAL never charges you or the org for a guest session.",
         FAINT,
     );
     toast(
@@ -359,7 +359,7 @@ pub fn guest_side(f: u32) -> Term {
             ("guest", FG, false),
             ("  ·  ", DIM, false),
             ("auto mode", OK, false),
-            ("  ·  local · himalaya-gemma4-4b-it", DIM, false),
+            ("  ·  local · gemma-3-4b-it", DIM, false),
         ],
         "org cost $0 · 27 days left ",
     );
@@ -486,7 +486,7 @@ pub fn admin_teams(_f: u32) -> Term {
     t.text(4, 31, "lead can top up within the pool", FAINT);
     t.text(44, 19, "owned by the team", DIM);
     let res = [
-        ("repos", "HimalayaAI/tokenizer · nepali-normalise"),
+        ("repos", "acme-research/tokenizer · nepali-normalise"),
         ("commons", "186 findings · default: team only"),
         ("skills", "nepali-normalise · tok-bench"),
         ("mcp", "github (these repos) · hf-hub"),
@@ -727,7 +727,7 @@ pub fn member_teams(_f: u32) -> Term {
         18,
         &[
             sg("◆ ", TURQ),
-            sg("Matra frequency in the HimalayaGPT corpus", WHITE),
+            sg("Matra frequency in the news corpus", WHITE),
             sg("   Bibek · 5d", DIM),
         ],
     );

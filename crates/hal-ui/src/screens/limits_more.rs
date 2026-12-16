@@ -288,7 +288,7 @@ pub fn budgets(_f: u32) -> Term {
         4,
         27,
         &[
-            "Finish on himalaya-gemma4 (local, free)",
+            "Finish on gemma-3-4b-it (local, free)",
             "Raise session budget to $20  (within your cap)",
             "Stop here and summarise",
         ],

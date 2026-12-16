@@ -66,7 +66,7 @@ fn boot_frames_match_the_reference() {
     let all = load("screens.json.gz");
     let mut worst = 0;
     for i in 0..41 {
-        let t = hal_ui::screens::boot::boot_frame(i as f64 / 25.0, "himalaya-gemma4-4b-it");
+        let t = hal_ui::screens::boot::boot_frame(i as f64 / 25.0, "gemma-3-4b-it");
         let (bad, ex) = diff_grid(&t, &all[&format!("01_boot.t{i:02}")]);
         if bad > worst {
             worst = bad;

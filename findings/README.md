@@ -1,6 +1,6 @@
 # HAL findings
 
-Research backing the HAL CLI plan (Himalaya AI Labs' internal agentic harness).
+Research behind HAL's design. It was first written for an in-house deployment at a research lab; the findings themselves are general.
 Plan artifact: https://claude.ai/artifact/PuhJvmLR6X75mx7rASfPTn (39 screens, ~100 mapped features).
 
 Collected 2026-12-01. Every claim in these files carries a source URL; anything not confirmed from a fetched page is marked `(unverified)`.

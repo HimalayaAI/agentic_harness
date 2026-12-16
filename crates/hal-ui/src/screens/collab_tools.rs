@@ -300,7 +300,7 @@ pub fn commons_browse(_f: u32) -> Term {
             c("2d", DIM),
         ],
         vec![
-            c("NFC vs NFKC on HimalayaGPT corpus", FG),
+            c("NFC vs NFKC on news corpus", FG),
             c("Bibek", FG),
             c("stale", WARN),
             c("7", TURQ),
@@ -356,7 +356,7 @@ pub fn commons_browse(_f: u32) -> Term {
         72,
         20,
         BORDER,
-        Some("NFC vs NFKC on HimalayaGPT corpus"),
+        Some("NFC vs NFKC on news corpus"),
         Some("stale"),
     );
     toast(
@@ -869,7 +869,7 @@ pub fn tools(f: u32) -> Term {
         7,
         "◇",
         "github",
-        "list_prs(repo=\"HimalayaAI/tokenizer\", state=\"open\")",
+        "list_prs(repo=\"acme-research/tokenizer\", state=\"open\")",
         "4 PRs · 0.6s",
         ToolState::Ok,
         4,
@@ -889,7 +889,7 @@ pub fn tools(f: u32) -> Term {
         9,
         "◇",
         "hf",
-        "model_info(\"himalaya-ai/himalaya-gemma4\")",
+        "model_info(\"google/gemma-3-4b-it\")",
         "0.4s",
         ToolState::Ok,
         4,

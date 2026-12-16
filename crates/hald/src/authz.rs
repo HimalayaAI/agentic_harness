@@ -3,7 +3,7 @@
 //! The gateway asks one question per request: may this principal take this
 //! action? Handlers never check roles themselves. The policies live in
 //! `policies/hal.cedar` (built in) or the file named by `HALD_POLICY`, so a
-//! lab can tighten them without a rebuild. Cedar is deny-by-default, and a
+//! org can tighten them without a rebuild. Cedar is deny-by-default, and a
 //! `forbid` always beats a `permit`.
 
 use crate::db::Principal;

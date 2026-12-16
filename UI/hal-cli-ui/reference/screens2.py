@@ -6,7 +6,7 @@ from screens import home, session, edit_permission, summit, done, sheet, boot_fr
 
 R = 40
 SON, OPUS, HAIKU = 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'
-LOCAL = 'himalaya-gemma4-4b-it'
+LOCAL = 'gemma-3-4b-it'
 SCREENS = []
 
 
@@ -18,13 +18,13 @@ def screen(name, title, features):
 
 # ============================================================ SETUP & BACKENDS
 @screen('08_onboarding', 'First run — sign in & pick an inference backend',
-        ['HAL SSO sign-in', 'Managed key (IAM)', 'Personal API key', 'Local model', 'Hybrid routing'])
+        ['Org sign-in', 'Managed key (IAM)', 'Personal API key', 'Local model', 'Hybrid routing'])
 def onboarding(f=0):
     t = Term(COLS, R)
     t.box(1, 1, COLS - 2, 36, BORDER, title='Welcome to HAL', rtitle='step 2 of 3')
     Y.draw(t, 4, 3, 'keys', f)
-    t.put(40, 3, 'Signed in with HAL SSO', WHITE, bold=True)
-    t.segs(40, 4, [('anisha@himalayaai.org  ', FG)]); role(t, 63, 4, 'Researcher')
+    t.put(40, 3, 'Signed in with your org account', WHITE, bold=True)
+    t.segs(40, 4, [('anisha@example.org  ', FG)]); role(t, 63, 4, 'Researcher')
     t.put(40, 6, 'How should HAL run models for you?', WHITE, bold=True)
     items = [('Managed Claude key', 'issued by your HAL admin · budget $120/mo · Sonnet, Haiku', True),
              ('My own Anthropic API key', 'stored in the OS keychain · billed to you', False),
@@ -42,14 +42,14 @@ def onboarding(f=0):
     t.put(40, 21, 'Detected on this machine', WHITE, bold=True)
     kv(t, 40, 22, 'GPU', 'NVIDIA RTX 4090 · 24 GB', note='CUDA 12.6')
     kv(t, 40, 23, 'runtime', 'llama.cpp b4410', note='vLLM not found · Ollama 0.6.2')
-    kv(t, 40, 24, 'models', f'{LOCAL} (Q6_K)', note='himalayagpt-0.5b-it')
+    kv(t, 40, 24, 'models', f'{LOCAL} (Q6_K)', note='qwen3-0.6b')
     kv(t, 40, 25, 'claude', 'Claude Code CLI found', note='can be used through /claude')
     t.put(4, 28, 'Admin policy for Researchers', WHITE, bold=True)
     t.segs(4, 29, [('✓ ', OK), ('Claude Sonnet / Haiku   ', FG), ('✓ ', OK), ('local models   ', FG), ('✓ ', OK), ('web tools   ', FG),
                    ('✗ ', BAD), ('Opus (request access)   ', DIM), ('✗ ', BAD), ('computer use', DIM)])
     t.put(4, 31, 'You can change this any time with /backend. Your key never leaves this machine unencrypted.', FAINT)
     t.put(4, 33, '↑↓ choose   ⏎ continue   esc back', FAINT)
-    status(t, 39, [('◆ ', TURQ), ('setup', FG), ('  ·  HAL internal', DIM)], 'step 2/3 ')
+    status(t, 39, [('◆ ', TURQ), ('setup', FG), ('  ·  HAL org', DIM)], 'step 2/3 ')
     return t
 
 
@@ -114,7 +114,7 @@ def model_settings(f=0):
           ('claude-sonnet-5-5', 'balanced  ·  default', 'sel', ''),
           ('claude-haiku-5-5', 'fastest, cheapest', '', ''),
           (LOCAL, 'local · free', '', 'RTX 4090'),
-          ('himalayagpt-0.5b-it', 'local · tiny', '', '')]
+          ('qwen3-0.6b', 'local · tiny', '', '')]
     for i, (m, d, st, n) in enumerate(ms):
         y = 4 + i * 2
         if st == 'sel':
@@ -208,7 +208,7 @@ def admin_users(f=0):
     t.put(70, 31, 'Handing out keys', TURQ, bold=True)
     t.put(70, 32, '/ search  n new member  ⏎ open', FAINT)
     prompt(t, 35, 'ask HAL about the team… e.g. "who is closest to their cap?"')
-    status(t, 39, [('◆ ', VIOLET_L), ('admin', FG), ('  ·  himalayaai.org', DIM)], 'audit log on ')
+    status(t, 39, [('◆ ', VIOLET_L), ('admin', FG), ('  ·  example.org', DIM)], 'audit log on ')
     return t
 
 
@@ -218,7 +218,7 @@ def admin_issue(f=0):
     t = Term(COLS, R); header(t, model='admin console', who='sanjay', r='Admin')
     t.segs(2, 2, [('hal admin', WHITE, True), ('  ›  members  ›  Manish  ›  issue key', DIM)])
     t.box(1, 4, 70, 30, BORDER, title='Issue key')
-    kv(t, 4, 6, 'member', 'Manish', note='manish@himalayaai.org'); role(t, 50, 6, 'Researcher')
+    kv(t, 4, 6, 'member', 'Manish', note='manish@example.org'); role(t, 50, 6, 'Researcher')
     kv(t, 4, 8, 'template', 'Researcher (default)', note='← → to change')
     t.put(4, 10, 'models', DIM)
     for i, (m, on) in enumerate([('opus-5-5', False), ('sonnet-5-5', True), ('haiku-5-5', True), ('local models', True)]):
@@ -348,7 +348,7 @@ def member_limits(f=0):
            [('r', NAVY, True, TURQ), (' request access   ', FG), ('h', NAVY, True, TURQ), (' run with haiku instead   ', FG), ('esc', NAVY, True, TURQ), (' cancel', FG)],
            '', [('request → ', DIM), ('Sanjay (Admin)', VIOLET_L), (' · usually answers within 1h', DIM)]], f, rt='policy: intern', col=WARN, tfg=WARN)
     toast(t, 2, 20, COLS - 4, 'warn', 'Budget at 80%  ·  $40 of $50 this month', 'HAL will stop at $50. Local models keep working for free.')
-    toast(t, 2, 23, COLS - 4, 'bad', 'Monthly cap reached  ·  Claude calls paused', 'Switched to himalaya-gemma4-4b-it (local). Press r to request a top-up.')
+    toast(t, 2, 23, COLS - 4, 'bad', 'Monthly cap reached  ·  Claude calls paused', 'Switched to gemma-3-4b-it (local). Press r to request a top-up.')
     toast(t, 2, 26, COLS - 4, 'bad', 'Your key was suspended by an admin', 'Reason: "unusual usage — please talk to Sanjay". Local models and Commons still work.')
     toast(t, 2, 29, COLS - 4, 'info', 'Request approved  ·  opus for 7 days', 'Sanjay approved with a $25 cap. Retry the last message? ⏎')
     prompt(t, 33)
@@ -420,13 +420,13 @@ def commons_browse(f=0):
     t.segs(76, 2, [('1,284 findings  ·  ', DIM), ('1.9M tokens saved', OK)])
     rows = [[('Devanagari pre-tokenizer vs BPE (npi)', WHITE, True), ('Anisha', FG), ('fresh', OK), ('12', TURQ), ('41k', DIM), ('2h', DIM)],
             [('Belebele vs FLORES script coverage', FG), ('Prakriti', FG), ('fresh', OK), ('9', TURQ), ('41k', DIM), ('2d', DIM)],
-            [('NFC vs NFKC on HimalayaGPT corpus', FG), ('Bibek', FG), ('stale', WARN), ('7', TURQ), ('88k', DIM), ('9d', DIM)],
+            [('NFC vs NFKC on news corpus', FG), ('Bibek', FG), ('stale', WARN), ('7', TURQ), ('88k', DIM), ('9d', DIM)],
             [('Matra handling in sentencepiece', FG), ('Kiran', FG), ('conflict', BAD), ('3', TURQ), ('22k', DIM), ('12d', DIM)],
             [('Why gemma4 tokenizer splits ksha', FG), ('Rojina', FG), ('fresh', OK), ('5', TURQ), ('9k', DIM), ('3w', DIM)],
             [('Unicode TR29 notes for Devanagari', FG), ('Anisha', FG), ('fresh', OK), ('21', TURQ), ('14k', DIM), ('1mo', DIM)]]
     table(t, 3, 4, [('finding', 38, 'l'), ('by', 9, 'l'), ('state', 8, 'l'), ('reuses', 6, 'r'), ('worth', 6, 'r'), ('age', 4, 'r')], rows)
     t.fill(2, 6, 84, 1, mix(NAVY, TURQ, .14)); t.put(2, 6, '❯', TURQ, bold=True)
-    t.box(1, 13, 72, 20, BORDER, title='NFC vs NFKC on HimalayaGPT corpus', rtitle='stale')
+    t.box(1, 13, 72, 20, BORDER, title='NFC vs NFKC on news corpus', rtitle='stale')
     toast(t, 3, 15, 68, 'warn', 'May be out of date', 'src/data/normalize.py changed in 3 commits since this was saved')
     t.put(4, 18, 'Normalising with NFKC folds compatibility forms and changed 0.4% of', FG)
     t.put(4, 19, 'tokens; NFC is safer for Devanagari and matches the training data.', FG)
@@ -551,9 +551,9 @@ def tools(f=0):
     user(t, 2, 'find open PRs touching the tokenizer, check CI, and give me a JSON status report')
     t.segs(2, 4, [('⌕ ', TURQ), ('tool search', WHITE, True), ('  65 tools → loaded 4: ', DIM), ('github.list_prs  github.get_checks  hf.model_info  commons.search', TEAL)])
     t.segs(2, 6, [('⇉ ', TURQ), ('parallel', WHITE, True), ('  3 calls at once', DIM)])
-    tool(t, 7, '◇', 'github', 'list_prs(repo="HimalayaAI/tokenizer", state="open")', '4 PRs · 0.6s', x=4)
+    tool(t, 7, '◇', 'github', 'list_prs(repo="acme-research/tokenizer", state="open")', '4 PRs · 0.6s', x=4)
     tool(t, 8, '◇', 'commons', 'search("tokenizer CI flaky")', '1 finding · 0.2s', x=4)
-    tool(t, 9, '◇', 'hf', 'model_info("himalaya-ai/himalaya-gemma4")', '0.4s', x=4)
+    tool(t, 9, '◇', 'hf', 'model_info("google/gemma-3-4b-it")', '0.4s', x=4)
     t.segs(2, 11, [('▣ ', TURQ), ('code', WHITE, True), ('  calling tools from a script in the sandbox — 1 round trip instead of 4', DIM)])
     t.fill(4, 12, 74, 5, PANEL)
     code = ['for pr in prs:', '    checks = github.get_checks(pr.number)', '    status[pr.number] = summarize(checks)', 'print(json.dumps(status))']
@@ -649,7 +649,7 @@ def budgets(f=0):
     t.put(60, 14, 'estimated to finish at ~108k', OK)
     toast(t, 2, 21, COLS - 4, 'warn', 'Session at 76% of $15', 'Remaining steps: tests + benchmark (≈ $2.10). Continue?')
     toast(t, 2, 24, COLS - 4, 'bad', 'Session budget reached  ·  stopped safely', 'Work so far is saved. Finish locally for free, raise the budget, or ask an admin.')
-    opts(t, 4, 27, ['Finish on himalaya-gemma4 (local, free)', 'Raise session budget to $20  (within your cap)', 'Stop here and summarise'], 0, 70)
+    opts(t, 4, 27, ['Finish on gemma-3-4b-it (local, free)', 'Raise session budget to $20  (within your cap)', 'Stop here and summarise'], 0, 70)
     prompt(t, 33)
     status(t, 39, [('◆ ', TURQ), ('ask mode', FG)], '$11.40 / $15  ·  84k / 120k tok ')
     return t
@@ -943,9 +943,9 @@ def guest_side(f=0):
     t.box(1, 1, COLS - 2, 20, BORDER, title='Welcome to HAL', rtitle='guest · 30 days')
     Y.draw(t, 4, 3, 'idle', f)
     t.segs(40, 3, [('Namaste, Dorje!  ', WHITE, True)]); role(t, 57, 3, 'Guest')
-    t.put(40, 4, 'Sanjay at Himalaya AI Labs invited you to try HAL.', DIM)
+    t.put(40, 4, 'Sanjay at Acme Research invited you to try HAL.', DIM)
     t.put(40, 6, 'Pick how HAL runs models — you bring the compute:', WHITE, bold=True)
-    items = [('Local model on this machine', 'free · llama.cpp found · himalaya-gemma4 available', True),
+    items = [('Local model on this machine', 'free · llama.cpp found · gemma-3-4b-it available', True),
              ('My own Anthropic API key', 'billed to you · stored in your keychain', False),
              ('My Claude Code login', 'HAL drives your claude CLI and mirrors it', False)]
     for i, (a, b, sel) in enumerate(items):
@@ -955,12 +955,12 @@ def guest_side(f=0):
         t.segs(40, y, [('❯ ' if sel else '  ', TURQ, True), (f'{i + 1}. ', DIM), (a, WHITE if sel else FG, sel)])
         t.put(45, y + 1, b, DIM)
     t.segs(40, 17, [('✗ ', FAINT), ('HAL managed key — members only', FAINT)])
-    t.put(40, 18, 'HAL never charges you or the lab for a guest session.', FAINT)
+    t.put(40, 18, 'HAL never charges you or the org for a guest session.', FAINT)
     toast(t, 2, 22, COLS - 4, 'info', 'Commons: public shelf only', '42 findings HAL has made public. Internal findings and team skills are members-only.')
     toast(t, 2, 25, COLS - 4, 'ok', 'Auto mode on  ·  HAL edits and runs commands without asking', 'Still asks before: deleting outside this folder, force-push, or over $5 on your key. ⇧tab to switch.')
     toast(t, 2, 28, COLS - 4, 'warn', 'Guest access ends in 3 days', 'Your local settings stay on your machine. Press m to ask for membership, x to ask for more time.')
     prompt(t, 33, 'Ask HAL to build, fix or explain something…')
-    status(t, 39, [('◆ ', TURQ), ('guest', FG), ('  ·  ', DIM), ('auto mode', OK), ('  ·  local · himalaya-gemma4-4b-it', DIM)], 'org cost $0 · 27 days left ')
+    status(t, 39, [('◆ ', TURQ), ('guest', FG), ('  ·  ', DIM), ('auto mode', OK), ('  ·  local · gemma-3-4b-it', DIM)], 'org cost $0 · 27 days left ')
     return t
 
 
@@ -1006,7 +1006,7 @@ def admin_teams(f=0):
         t.put(4, 26 + i, f'{n:<10}', FG); meter(t, 14, 26 + i, 14, v / c); t.put(30, 26 + i, f'${v}/{c}', DIM)
     t.put(4, 31, 'lead can top up within the pool', FAINT)
     t.put(44, 19, 'owned by the team', DIM)
-    res = [('repos', 'HimalayaAI/tokenizer · nepali-normalise'), ('commons', '186 findings · default: team only'), ('skills', 'nepali-normalise · tok-bench'),
+    res = [('repos', 'acme-research/tokenizer · nepali-normalise'), ('commons', '186 findings · default: team only'), ('skills', 'nepali-normalise · tok-bench'),
            ('mcp', 'github (these repos) · hf-hub'), ('vaults', 'hf-write-token (tokenizer org)'), ('gpu queue', 'hal-cluster/tok · 2×A100')]
     for i, (k, v) in enumerate(res):
         t.segs(44, 20 + i, [(f'{k:<10}', TURQ), (v, FG)])
@@ -1084,7 +1084,7 @@ def member_teams(f=0):
     t.segs(4, 14, [('◆ ', TURQ), ('Matra handling in sentencepiece', WHITE), ('   Kiran · 12d · conflict flagged', DIM)])
     t.segs(4, 15, [('◆ ', TURQ), ('Why gemma4 splits ksha', WHITE), ('   Rojina · 3w', DIM)])
     t.segs(4, 17, [('shared with you  ', DIM)]); team(t, 21, 17, 'Pretraining')
-    t.segs(4, 18, [('◆ ', TURQ), ('Matra frequency in the HimalayaGPT corpus', WHITE), ('   Bibek · 5d', DIM)])
+    t.segs(4, 18, [('◆ ', TURQ), ('Matra frequency in the news corpus', WHITE), ('   Bibek · 5d', DIM)])
     t.segs(4, 20, [('other teams  ', DIM)]); team(t, 17, 20, 'Voice')
     t.segs(4, 21, [('◐ ', WARN), ('1 finding: "Matra errors in ASR transcripts"', FG), ('   on request', DIM)])
     t.segs(4, 22, [('r', NAVY, True, TURQ), (' ask Sita (Voice lead) for access', FG), ('   — sealed and unshared teams are never listed', FAINT)])

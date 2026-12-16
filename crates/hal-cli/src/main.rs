@@ -1,4 +1,4 @@
-//! `hal`: the Himalaya AI Labs agentic harness.
+//! `hal`: an open-source research agent for your terminal.
 
 mod config;
 mod eval;
@@ -24,7 +24,7 @@ use std::sync::Arc;
 #[command(
     name = "hal",
     version,
-    about = "HAL: the Himalaya AI Labs agentic harness",
+    about = "HAL: an open-source research agent for your terminal",
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
@@ -131,9 +131,9 @@ enum Cmd {
     /// Log in to a HAL gateway (hald): approve a code in its console, or use
     /// an invite or a token.
     ///
-    ///   hal login https://hal.lab                          (shows a code to approve)
-    ///   hal login https://hal.lab --invite ABCD-EFGH-JKLM   (from your admin)
-    ///   hal login https://hal.lab hal_vt_…                 (a token you were given)
+    ///   hal login https://hal.example.internal                          (shows a code to approve)
+    ///   hal login https://hal.example.internal --invite ABCD-EFGH-JKLM   (from your admin)
+    ///   hal login https://hal.example.internal hal_vt_…                 (a token you were given)
     Login {
         gateway_url: String,
         /// A token issued to you (`hal_vt_…`).
@@ -375,7 +375,7 @@ async fn run(cli: Cli) -> Result<i32> {
                             .map(|c| vec![c.gateway_url.clone()])
                             .unwrap_or_default(),
                         badge: if creds.is_some() {
-                            "HAL internal".into()
+                            "HAL org".into()
                         } else {
                             "local".into()
                         },
@@ -521,8 +521,8 @@ pub fn claude_provider(
     base_url: Option<String>,
     cfg: &config::FileConfig,
 ) -> Result<(Arc<dyn Provider>, String)> {
-    // A guest's own key goes straight to Anthropic and never to the lab
-    // (§9: "own key stays local"); the lab's Claude needs a host's grant.
+    // A guest's own key goes straight to Anthropic and never to the org
+    // (§9: "own key stays local"); the org's Claude needs a host's grant.
     if gateway::is_guest() {
         let base = cfg
             .anthropic
