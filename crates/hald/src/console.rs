@@ -33,6 +33,10 @@ pub fn routes() -> Router<AppState> {
         .route("/console/users/{email}/invite", post(user_invite))
         .route("/console/users/{email}/disabled", post(user_disabled))
         .route("/console/teams", get(teams_page).post(add_team))
+        .route("/console/roles", get(roles_page).post(add_role))
+        .route("/console/roles/{name}", axum::routing::delete(remove_role))
+        .route("/console/roles/{name}/grants", post(role_grant))
+        .route("/console/users/{email}/role", post(user_role))
         .route("/console/teams/{team}/budget", post(team_budget))
         .route("/console/teams/{team}/members", post(team_member))
         .route("/console/tokens", get(tokens_page))
@@ -147,9 +151,7 @@ pub async fn signed_in_any(
 /// The signed-in admin, or the response to send instead.
 async fn session(s: &AppState, h: &HeaderMap, mutating: bool) -> Gate {
     match any_session(s, h, mutating).await {
-        Gate::Ok(u) if u.role != "admin" => {
-            Gate::Out(Redirect::to("/console/device").into_response())
-        }
+        Gate::Ok(u) if !u.is_admin() => Gate::Out(Redirect::to("/console/device").into_response()),
         g => g,
     }
 }
@@ -373,6 +375,33 @@ struct Users {
     nav: Nav,
     users: Vec<UserView>,
     teams: Vec<String>,
+    roles: Vec<String>,
+}
+
+#[derive(Template)]
+#[template(path = "roles.html")]
+struct Roles {
+    nav: Nav,
+    roles: Vec<crate::roles::RoleView>,
+    rows: Vec<GrantRow>,
+    states: [&'static str; 3],
+}
+
+pub struct GrantRow {
+    pub id: &'static str,
+    pub group: &'static str,
+    pub group_start: bool,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub client: bool,
+    pub cells: Vec<GrantCell>,
+}
+
+pub struct GrantCell {
+    pub role: String,
+    pub state: String,
+    /// Admin's own admin grant: never editable (no lock-out).
+    pub locked: bool,
 }
 
 #[derive(Template)]
@@ -665,10 +694,20 @@ async fn users_page(State(s): State<AppState>, h: HeaderMap) -> Response {
             teams: r.teams,
         })
         .collect();
+    let roles = match crate::roles::list(&s.db).await {
+        // runner is for job machines, not people.
+        Ok(r) => r
+            .into_iter()
+            .map(|r| r.name)
+            .filter(|n| n != "runner")
+            .collect(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
     render(Users {
         nav: Nav::new(&u, "users"),
         users,
         teams: teams.into_iter().map(|t| t.team).collect(),
+        roles,
     })
 }
 
@@ -688,8 +727,10 @@ async fn add_user(State(s): State<AppState>, h: HeaderMap, Form(f): Form<AddUser
     if !email.contains('@') {
         return flash(false, "Enter an email address.");
     }
-    if !["admin", "member", "guest"].contains(&f.role.as_str()) {
-        return flash(false, "Role must be admin, member or guest.");
+    match crate::roles::exists(&s.db, &f.role).await {
+        Ok(true) if f.role != "runner" => {}
+        Ok(_) => return flash(false, format!("No role {} for people.", f.role)),
+        Err(e) => return flash(false, e.to_string()),
     }
     let id = match db::create_user(&s.db, email, f.name.trim(), &f.role).await {
         Ok(id) => id,
@@ -1021,7 +1062,7 @@ async fn device_page(
         Gate::Ok(u) => u,
         Gate::Out(r) => return r,
     };
-    let teams = if u.role == "admin" {
+    let teams = if u.is_admin() {
         db::list_team_names(&s.db).await.unwrap_or_default()
     } else {
         db::teams_of(&s.db, u.user_id)
@@ -1055,7 +1096,7 @@ async fn device_page(
     render(DevicePage {
         csrf: u.csrf.clone(),
         email: u.email.clone(),
-        admin: u.role == "admin",
+        admin: u.is_admin(),
         code,
         pending,
         teams,
@@ -1339,4 +1380,143 @@ async fn passkeys_js() -> Response {
         include_str!("../templates/passkeys.js"),
     )
         .into_response()
+}
+
+// ------------------------------------------------------------------ roles
+
+fn role_msg(e: crate::roles::RoleError) -> String {
+    use crate::roles::RoleError as E;
+    match e {
+        E::Invalid(m) | E::NotFound(m) | E::Conflict(m) => m,
+        E::Db(e) => e.to_string(),
+    }
+}
+
+async fn roles_page(State(s): State<AppState>, h: HeaderMap) -> Response {
+    use hal_proto::functions::{Enforced, FUNCTIONS};
+    let u = signed_in!(s, h, false);
+    let roles = match crate::roles::list(&s.db).await {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let mut prev = "";
+    let rows = FUNCTIONS
+        .iter()
+        .map(|f| {
+            let group_start = f.group != prev;
+            prev = f.group;
+            GrantRow {
+                id: f.id,
+                group: f.group,
+                group_start,
+                label: f.label,
+                description: f.description,
+                client: f.enforced == Enforced::Client,
+                cells: roles
+                    .iter()
+                    .map(|r| GrantCell {
+                        role: r.name.clone(),
+                        state: r
+                            .grants
+                            .get(f.id)
+                            .map(|g| g.as_str().to_string())
+                            .unwrap_or_else(|| "off".into()),
+                        locked: r.name == "admin" && f.id == "admin",
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    render(Roles {
+        nav: Nav::new(&u, "roles"),
+        roles,
+        rows,
+        states: ["on", "off", "hidden"],
+    })
+}
+
+#[derive(Deserialize)]
+struct AddRole {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    from: String,
+}
+
+async fn add_role(State(s): State<AppState>, h: HeaderMap, Form(f): Form<AddRole>) -> Response {
+    let _u = signed_in!(s, h, true);
+    let from = Some(f.from.as_str()).filter(|f| !f.is_empty());
+    match crate::roles::create(&s.db, f.name.trim(), f.description.trim(), from).await {
+        Ok(_) => refresh(),
+        Err(e) => flash(false, role_msg(e)),
+    }
+}
+
+async fn remove_role(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    let _u = signed_in!(s, h, true);
+    match crate::roles::remove(&s.db, &name).await {
+        Ok(()) => refresh(),
+        Err(e) => flash(false, role_msg(e)),
+    }
+}
+
+#[derive(Deserialize)]
+struct GrantForm {
+    function: String,
+    state: String,
+}
+
+async fn role_grant(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path(name): Path<String>,
+    Form(f): Form<GrantForm>,
+) -> Response {
+    let _u = signed_in!(s, h, true);
+    let Some(g) = hal_proto::functions::Grant::parse(&f.state) else {
+        return flash(false, "State must be on, off or hidden.");
+    };
+    match crate::roles::set_grant(&s.db, &name, &f.function, g).await {
+        Ok(r) => flash(
+            true,
+            format!(
+                "{name}: {} is {}",
+                f.function,
+                r.grants
+                    .get(f.function.as_str())
+                    .map(|g| g.as_str())
+                    .unwrap_or("?")
+            ),
+        ),
+        Err(e) => flash(false, role_msg(e)),
+    }
+}
+
+#[derive(Deserialize)]
+struct RoleForm {
+    role: String,
+}
+
+async fn user_role(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Path(email): Path<String>,
+    Form(f): Form<RoleForm>,
+) -> Response {
+    let u = signed_in!(s, h, true);
+    if email.eq_ignore_ascii_case(&u.email) {
+        return flash(false, "You can't change your own role here.");
+    }
+    if f.role == "runner" {
+        return flash(false, "runner is for job machines, not people.");
+    }
+    match crate::roles::set_user_role(&s.db, &email, &f.role).await {
+        Ok(()) => flash(true, format!("{email} is now {}.", f.role)),
+        Err(e) => flash(false, role_msg(e)),
+    }
 }

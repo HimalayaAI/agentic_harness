@@ -90,6 +90,37 @@ Five public agent-skill stacks, read 2026-12-16, and the rules HAL takes from th
   - The loop guard already stops after the same check fails twice.
   - The dream turns a lesson that repeats in 3+ sessions into a playbook line or a check, not more prose.
 
+## Where each rule lives in HAL (status)
+
+Update this table whenever a rule lands. Status is `done` (code plus a test that pins it), `partial`, or `planned`.
+
+| Rule | Layer, crate or file | Status |
+|---|---|---|
+| R1 Verdicts, not claims | `hal_proto::verdict` (`Verdict`, `Check`, exit-code mapping); `skill_check` returns a pinned `Check`; the core prompt asks for pass/fail/unverified/blocked | partial: local findings carry a verdict and pin, `hal findings lint` reports verdicts and exits 0 / 1 / 2 for pass / fail / unverified; `hal eco test` returns a pinned `Check` (`config:<hash>`) that turns unverified when the connection's config changes |
+| R2 Enforce in code | `hald` Cedar policy over role grants (`policies/hal.cedar`, `authz.rs`); `hal-cli/src/access.rs` never registers tools a role can't use (shell, edit, network, MCP, Commons, skills, Claude Code engine, local models, evals); the TUI hides commands of hidden functions | done (tests: `authz::custom_roles_and_floors`, `tests/iam.rs`, `access::tests`, palette test) |
+| R3 Named, scoped autonomy | `hal_proto::functions` (one list, on/off/hidden per role), `hald/src/roles.rs` (admins create and remove roles; lock-out guards) | done |
+| R4 Memory as a ledger | Commons ids and hashes (`hald/src/commons`); the `wiki` skill (ingest/query/lint); the individual SQLite store and `hal findings lint` | done: individual SQLite store (`hal-cli/src/findings.rs`) with the same rules as the org Commons (`hal-findings`), append-only `ledger` (triggers refuse UPDATE/DELETE), `hal findings lint` (contradictions, changed/missing sources, expired, never verified; changes nothing) |
+| R5 Search before building | core prompt; `research` and `plan-review` skills (tiered sources) | done (prompt and skills) |
+| R6 Handoffs are context | `review` skill (read-only, proven findings only); adapter output marked by source and re-checked | done: `eco_ask` / `eco_fetch` results are fenced and labelled "a claim to check, not proof"; harnesses run read-only (`claude -p --permission-mode plan`, `codex exec --sandbox read-only`); every call needs approval |
+| R7 Skills earn their place | `hal_tools::skills`: index-only in the cached prompt, bodies on demand, role-gated, project/user/built-in with override; the built-in pack stays under 40 lines per skill (test) | partial: per-skill cost/eval deltas and `hal skills list --json` planned |
+| R8 Illegal states unrepresentable | `hal_ui::profile` (`Plan`, `Deployment`), `hal_proto::functions::Grant`, skills parsed once at load | done |
+| R9 Explain the number | `prove-it` skill; finding `method` and `noise` fields | partial |
+| R10 The user decides | route-up dialog, dream review page, role changes only by admins | done (existing) |
+| R11 Fixed evaluator | `evals/tasks` hidden checks; `research` skill (evaluator fixed before the loop) | done (existing and skill) |
+| R12 Attack the premise; encode lessons | core prompt (test the belief after two failed fixes); doom-loop guard; `investigate` and `retro` skills; dream → playbook lines | done |
+
+The built-in skill pack (`crates/hal-tools/skills/`) credits its sources:
+
+| Skill | From |
+|---|---|
+| investigate | pstack |
+| plan-review | gstack and pstack |
+| review | gstack, pstack and tstack |
+| prove-it | pstack, mstack and gstack |
+| research | gstack and Karpathy's autoresearch |
+| wiki | Karpathy's llm-wiki |
+| retro | gstack and pstack |
+
 ## What we did not take
 
 - gstack's role-play reviewers ("CEO review").

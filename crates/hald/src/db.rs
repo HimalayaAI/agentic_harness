@@ -5,8 +5,10 @@
 use crate::tokens;
 use chrono::{DateTime, Utc};
 use hal_proto::Usage;
+use hal_proto::functions::{self, Grant};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// Who a request acts for, resolved from a virtual token.
@@ -25,6 +27,9 @@ pub struct Principal {
     /// The token's team is sealed (the Safety team): its data lives in the
     /// sealed database only (findings/06 §5.6).
     pub team_sealed: bool,
+    /// The role's effective grant for every function (hal_proto::functions):
+    /// its defaults with the org's changes applied.
+    pub grants: BTreeMap<String, Grant>,
 }
 
 /// Guest tokens last this long, with no refresh (findings/00 §9).
@@ -33,18 +38,42 @@ pub const GUEST_TOKEN_HOURS: i32 = 8;
 pub const GUEST_DAYS: i64 = 14;
 
 impl Principal {
-    pub fn is_admin(&self) -> bool {
-        self.role == "admin"
+    /// May use `function` (its grant is `on`).
+    pub fn can(&self, function: &str) -> bool {
+        self.grants.get(function).is_some_and(|g| g.allowed())
     }
+    /// Holds a role with the `admin` function (built in or custom).
+    pub fn is_admin(&self) -> bool {
+        self.can("admin")
+    }
+}
+
+/// The SQL expression for a user's role changes as "function=state" rows;
+/// `u` must be the users row in scope. A macro so queries stay `&'static str`.
+macro_rules! role_overrides {
+    () => {
+        "COALESCE((SELECT array_agg(rf.function || '=' || rf.state)
+                     FROM role_functions rf WHERE rf.role = u.role), '{}')"
+    };
+}
+
+/// Effective grants from a role name and its stored changes.
+pub fn grants_for(role: &str, rows: &[String]) -> BTreeMap<String, Grant> {
+    functions::effective(
+        role,
+        &functions::parse_overrides(rows.iter().map(String::as_str)),
+    )
 }
 
 pub async fn authenticate(db: &PgPool, secret: &str) -> sqlx::Result<Option<Principal>> {
     if !tokens::looks_like_token(secret) {
         return Ok(None);
     }
-    let row = sqlx::query(
+    let row = sqlx::query(concat!(
         "SELECT t.id AS token_id, u.id AS user_id, u.email, u.role, tm.id AS team_id, tm.name AS team,
-                u.claude_access, u.expires_at AS account_expires_at, tm.sealed AS team_sealed
+                u.claude_access, u.expires_at AS account_expires_at, tm.sealed AS team_sealed, ",
+        role_overrides!(),
+        " AS overrides
            FROM tokens t
            JOIN users u ON u.id = t.user_id
            JOIN teams tm ON tm.id = t.team_id
@@ -54,15 +83,18 @@ pub async fn authenticate(db: &PgPool, secret: &str) -> sqlx::Result<Option<Prin
             AND (t.expires_at IS NULL OR t.expires_at > now())
             AND (u.expires_at IS NULL OR u.expires_at > now())
             AND NOT u.disabled",
-    )
+    ))
     .bind(tokens::hash(secret))
     .fetch_optional(db)
     .await?;
     let Some(r) = row else { return Ok(None) };
+    let role: String = r.get("role");
+    let overrides: Vec<String> = r.get("overrides");
     let p = Principal {
+        grants: grants_for(&role, &overrides),
         user_id: r.get("user_id"),
         email: r.get("email"),
-        role: r.get("role"),
+        role,
         team_id: r.get("team_id"),
         team: r.get("team"),
         token_id: r.get("token_id"),
@@ -560,6 +592,13 @@ pub struct ConsoleUser {
     pub email: String,
     pub role: String,
     pub csrf: String,
+    pub grants: BTreeMap<String, Grant>,
+}
+
+impl ConsoleUser {
+    pub fn is_admin(&self) -> bool {
+        self.grants.get("admin").is_some_and(|g| g.allowed())
+    }
 }
 
 /// Returns (cookie secret, csrf token). The session lasts 12 hours.
@@ -583,18 +622,25 @@ pub async fn create_session(db: &PgPool, user: Uuid) -> sqlx::Result<(String, St
 }
 
 pub async fn session_user(db: &PgPool, secret: &str) -> sqlx::Result<Option<ConsoleUser>> {
-    let row = sqlx::query(
-        "SELECT u.id, u.email, u.role, s.csrf FROM console_sessions s JOIN users u ON u.id = s.user_id
+    let row = sqlx::query(concat!(
+        "SELECT u.id, u.email, u.role, s.csrf, ",
+        role_overrides!(),
+        " AS overrides FROM console_sessions s JOIN users u ON u.id = s.user_id
           WHERE s.id_hash = $1 AND s.expires_at > now() AND NOT u.disabled",
-    )
+    ))
     .bind(tokens::hash(secret))
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|r| ConsoleUser {
-        user_id: r.get("id"),
-        email: r.get("email"),
-        role: r.get("role"),
-        csrf: r.get("csrf"),
+    Ok(row.map(|r| {
+        let role: String = r.get("role");
+        let overrides: Vec<String> = r.get("overrides");
+        ConsoleUser {
+            user_id: r.get("id"),
+            email: r.get("email"),
+            grants: grants_for(&role, &overrides),
+            role,
+            csrf: r.get("csrf"),
+        }
     }))
 }
 

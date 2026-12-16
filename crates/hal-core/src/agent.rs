@@ -117,6 +117,8 @@ pub struct Agent {
     pub bridge: Option<crate::bridge::ClaudeBridge>,
     /// The team playbook in the system prompt (findings/00 §8).
     playbook: Vec<String>,
+    /// The skills index in the system prompt (hal_tools::skills).
+    skills_index: Option<String>,
     /// The current task's class, for the outcome record.
     turn_class: Option<TaskClass>,
 }
@@ -171,19 +173,32 @@ impl Agent {
             notes: vec![],
             bridge: None,
             playbook: vec![],
+            skills_index: None,
             turn_class: None,
         }
     }
 
-    /// Use the team's playbook (set before the first turn).
-    pub fn set_playbook(&mut self, lines: Vec<String>) {
-        self.playbook = lines;
+    /// The system prompt from its parts (core, project, skills, playbook).
+    fn rebuild_system(&mut self) {
         self.system = prompt::system_blocks_with(
             &self.ctx.workspace,
             self.provider.kind() == ProviderKind::Anthropic,
             self.cfg.interactive,
             &self.playbook,
+            self.skills_index.as_deref(),
         );
+    }
+
+    /// The skills index for the system prompt (set before the first turn).
+    pub fn set_skills_index(&mut self, index: Option<String>) {
+        self.skills_index = index;
+        self.rebuild_system();
+    }
+
+    /// Use the team's playbook (set before the first turn).
+    pub fn set_playbook(&mut self, lines: Vec<String>) {
+        self.playbook = lines;
+        self.rebuild_system();
     }
 
     /// Turn on hybrid routing from this (local) agent to a Claude lane.
@@ -196,6 +211,28 @@ impl Agent {
             ));
             self.route = Some(r);
         }
+    }
+
+    /// Use another provider and model from the next turn on (the model
+    /// picker). The user chose the model, so hybrid routing stops.
+    pub fn set_provider(&mut self, provider: Arc<dyn Provider>, model: String) {
+        let claude = provider.kind() == ProviderKind::Anthropic;
+        self.provider = provider;
+        self.cfg.model = model;
+        self.lane = if claude { Lane::Claude } else { Lane::Local };
+        self.route = None;
+        self.local_lane = None;
+        self.force_claude = false;
+        self.escalate_session = false;
+        self.rebuild_system();
+        self.journal(Record::Route {
+            class: "picked".into(),
+            lane: format!("{:?}", self.lane).to_lowercase(),
+            model: self.cfg.model.clone(),
+            decision: "user".into(),
+            trigger: None,
+            reset: false,
+        });
     }
 
     /// `/claude`: send the next task to Claude.
@@ -238,12 +275,7 @@ impl Agent {
             }
         }
         self.lane = lane;
-        self.system = prompt::system_blocks_with(
-            &self.ctx.workspace,
-            self.provider.kind() == ProviderKind::Anthropic,
-            self.cfg.interactive,
-            &self.playbook,
-        );
+        self.rebuild_system();
         self.journal(Record::Route {
             class: class.label().into(),
             lane: format!("{lane:?}").to_lowercase(),

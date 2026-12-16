@@ -17,6 +17,7 @@ pub mod gateway;
 pub mod improve;
 pub mod jobs;
 pub mod passkeys;
+pub mod roles;
 pub mod tokens;
 
 use axum::Router;
@@ -168,6 +169,13 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/budgets", put(admin::set_budget))
         .route("/admin/usage", get(admin::usage))
         .route("/admin/invites", post(admin::create_invite))
+        .route(
+            "/admin/roles",
+            get(roles::http_list).post(roles::http_create),
+        )
+        .route("/admin/roles/{name}", delete(roles::http_remove))
+        .route("/admin/roles/{name}/grants", put(roles::http_set_grant))
+        .route("/admin/users/role", put(roles::http_set_user_role))
         .route("/admin/users/claude", put(admin::set_claude_access))
         .route("/auth/invite", post(admin::redeem_invite))
         .route("/auth/device", post(admin::device_start))

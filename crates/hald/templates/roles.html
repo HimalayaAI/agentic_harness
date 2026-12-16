@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Roles · HAL{% endblock %}
+{% block content %}
+<h1>Roles</h1>
+<p class="sub">What each role may use. <b>on</b>: usable. <b>off</b>: shown, but refused with a reason. <b>hidden</b>: not shown at all. Changes apply on each person's next request or session.</p>
+
+<div class="card">
+  <h2>Create a role</h2>
+  <form class="row" hx-post="/console/roles" hx-target="#flash">
+    <input name="name" placeholder="role name, e.g. researcher" required pattern="[a-z][a-z0-9_-]{0,31}" aria-label="Role name">
+    <input name="description" placeholder="what it's for (optional)" aria-label="Description">
+    <label class="muted">starting from
+      <select name="from" aria-label="Copy grants from">
+        {% for r in roles %}<option value="{{ r.name }}"{% if r.name == "member" %} selected{% endif %}>{{ r.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <button class="primary" type="submit">Create</button>
+  </form>
+</div>
+
+<div class="card">
+  <div class="scroll"><table class="grants">
+    <thead>
+      <tr><th>Function</th>
+      {% for r in roles %}
+        <th>
+          <div>{{ r.name }}</div>
+          <div class="muted" style="font-weight:400;white-space:nowrap">{{ r.users }} {% if r.users == 1 %}person{% else %}people{% endif %}{% if r.builtin %} · built in{% endif %}</div>
+          {% if !r.builtin %}
+          <button class="link danger" hx-delete="/console/roles/{{ r.name }}" hx-target="#flash"
+                  hx-confirm="Remove role {{ r.name }}?">remove</button>
+          {% endif %}
+        </th>
+      {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+    {% for row in rows %}
+      {% if row.group_start %}<tr class="group"><td colspan="{{ roles.len() + 1 }}">{{ row.group }}</td></tr>{% endif %}
+      <tr>
+        <td><div>{{ row.label }}</div><div class="muted">{{ row.description }}{% if row.client %} <span class="pill" title="Applied by the hal client on members' machines">client</span>{% endif %}</div></td>
+        {% for c in row.cells %}
+        <td>
+          {% if c.locked %}
+            <span class="pill {{ c.state }}" title="Admins always keep admin access, so the org can't lock itself out">{{ c.state }}</span>
+          {% else %}
+          <form hx-post="/console/roles/{{ c.role }}/grants" hx-trigger="change" hx-target="#flash">
+            <input type="hidden" name="function" value="{{ row.id }}">
+            <select name="state" class="grant {{ c.state }}" aria-label="{{ row.label }} for {{ c.role }}">
+              {% for st in states %}<option value="{{ st }}"{% if c.state == *st %} selected{% endif %}>{{ st }}</option>{% endfor %}
+            </select>
+          </form>
+          {% endif %}
+        </td>
+        {% endfor %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="muted">Some limits no role can lift: guests and runners keep their fixed restrictions, and the org's Claude still needs each person's Claude access to be on.</p>
+</div>
+{% endblock %}

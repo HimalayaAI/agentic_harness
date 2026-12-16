@@ -5,6 +5,7 @@
 pub mod draw;
 mod input;
 pub mod live;
+pub mod models;
 mod palette;
 pub mod showcase;
 
@@ -36,6 +37,8 @@ pub use live::Budget;
 
 enum Cmd {
     Submit(String),
+    /// The model picker chose another provider and model.
+    SetProvider(Arc<dyn hal_providers::Provider>, String),
     Clear,
     Resume(Box<hal_core::SessionLog>, Vec<hal_proto::Message>),
     /// `/claude`: route the next task to Claude.
@@ -66,6 +69,17 @@ pub struct TuiOpts {
     pub connected: Vec<String>,
     /// Status-bar badge on home, e.g. "HAL org" or "local".
     pub badge: String,
+    /// Org functions the user's role hides (hal_proto::functions ids).
+    pub hidden: Vec<String>,
+    /// Where `/model` gets providers and models (None: a preview).
+    pub models: Option<Arc<dyn models::ModelSource>>,
+}
+
+/// Results of the picker's background work.
+enum UiMsg {
+    Groups(Vec<models::Group>),
+    Picked(Result<(models::Pick, Arc<dyn hal_providers::Provider>, String), String>),
+    Added(Result<String, String>),
 }
 
 /// `/home/u/code/x` → `~/code/x`.
@@ -311,6 +325,22 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     app.window = window;
     app.treks = treks;
     app.ws = Some(ws.clone());
+    app.hidden = opts.hidden.clone();
+    app.models_on = opts.models.is_some();
+    let model_source = opts.models.clone();
+    let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel::<UiMsg>();
+    let load_groups = {
+        let src = model_source.clone();
+        let tx = ui_tx.clone();
+        move || {
+            if let Some(src) = src.clone() {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(UiMsg::Groups(src.groups().await));
+                });
+            }
+        }
+    };
     app.current_log = agent.session_path().map(Path::to_path_buf);
     // ~/.hal/org/policy.toml (screen 14), else the example org policy.
     app.policy = std::env::var("HOME")
@@ -363,6 +393,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                     agent.ctx.todos.lock().unwrap().clear();
                 }
                 Cmd::Resume(log, messages) => agent.resume(*log, messages),
+                Cmd::SetProvider(p, m) => agent.set_provider(p, m),
                 Cmd::Claude => {
                     if !agent.request_claude() {
                         let _ = ev_tx.send(AgentEvent::Notice {
@@ -453,7 +484,11 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                 Some(Ok(ev)) = events.next() => {
                     let action = match ev {
                         Event::Key(k) => app.on_key(k),
-                        Event::Paste(s) => { app.input.insert_str(&s.replace("\r\n", "\n").replace('\r', "\n")); Action::None }
+                        Event::Paste(s) => {
+                            if let Some(p) = app.model_picker.as_mut() { p.paste(&s); }
+                            else { app.input.insert_str(&s.replace("\r\n", "\n").replace('\r', "\n")); }
+                            Action::None
+                        }
                         Event::FocusLost => { app.focused = false; Action::None }
                         Event::FocusGained => { app.focused = true; Action::None }
                         _ => Action::None,
@@ -482,9 +517,71 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                             }
                             Err(e) => app.say(format!("couldn't open that trek: {e}")),
                         },
+                        Action::OpenModels => {
+                            if let (Some(src), Some(p)) = (&model_source, app.model_picker.as_mut()) {
+                                p.prefs = src.prefs();
+                                p.can_add = src.can_add();
+                                p.current = Some(models::Pick { provider: String::new(), model: app.s.model.clone() });
+                                if let Some(c) = src.prefs().recent.first().filter(|r| r.model == app.s.model) {
+                                    p.current = Some(c.clone());
+                                }
+                            }
+                            load_groups();
+                        }
+                        Action::PickModel(pick) => {
+                            if let Some(src) = model_source.clone() {
+                                app.say(format!("switching to {} …", pick.model));
+                                let tx = ui_tx.clone();
+                                tokio::spawn(async move {
+                                    let r = src.connect(&pick).await.map(|(p, m)| (pick, p, m));
+                                    let _ = tx.send(UiMsg::Picked(r));
+                                });
+                            }
+                        }
+                        Action::AddProvider(np) => {
+                            if let Some(src) = model_source.clone() {
+                                let tx = ui_tx.clone();
+                                tokio::spawn(async move { let _ = tx.send(UiMsg::Added(src.add(np).await)); });
+                            }
+                        }
+                        Action::SavePrefs(p) => {
+                            if let Some(src) = &model_source { src.save_prefs(&p); }
+                        }
                         Action::None => {}
                     }
                 }
+                Some(m) = ui_rx.recv() => match m {
+                    UiMsg::Groups(g) => {
+                        if let Some(p) = app.model_picker.as_mut() { p.groups = Some(g); }
+                    }
+                    UiMsg::Picked(Ok((pick, p, model))) => {
+                        let _ = cmd_tx.send(Cmd::SetProvider(p, model.clone()));
+                        if let Some(src) = &model_source {
+                            let mut prefs = src.prefs();
+                            prefs.used(&pick);
+                            src.save_prefs(&prefs);
+                        }
+                        app.s.model = model.clone();
+                        app.home.model = model.clone();
+                        app.say(format!("now using {model} ({}) from the next message", pick.provider));
+                    }
+                    UiMsg::Picked(Err(e)) => app.say(format!("couldn't switch models: {e}")),
+                    UiMsg::Added(Ok(name)) => {
+                        if let Some(p) = app.model_picker.as_mut() {
+                            p.form = None;
+                            p.groups = None;
+                            p.query.clear();
+                        }
+                        app.say(format!("connected {name}; its models are listed in /model"));
+                        load_groups();
+                    }
+                    UiMsg::Added(Err(e)) => {
+                        if let Some(f) = app.model_picker.as_mut().and_then(|p| p.form.as_mut()) {
+                            f.busy = false;
+                            f.error = Some(e);
+                        }
+                    }
+                },
                 _ = tick.tick() => app.tick(),
                 // ~30 fps redraws while the stage grows or shrinks.
                 _ = tokio::time::sleep(Duration::from_millis(33)), if app.animating() => {}

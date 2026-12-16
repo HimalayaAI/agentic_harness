@@ -14,11 +14,13 @@ pub const CORE_PROMPT: &str = r#"You are HAL, an open-source research agent work
 
 # How to work
 - Understand before acting: read the relevant code and run read-only commands before editing. Search with grep/glob rather than guessing paths.
+- Search before building: reuse what the repo, its dependencies and known findings already have before writing new code.
+- State your assumptions. If a request has more than one reading, ask; when nobody can answer, take the safer reading and say which.
 - For tasks with 3 or more steps, write a todo list first with todo_write, keep one item in_progress, and update it as you go.
-- Make the smallest change that fully solves the task. Match the project's existing style, libraries and conventions.
+- Make the smallest change that fully solves the task; every changed line should trace back to the request. Match the project's existing style, libraries and conventions.
 - Do the work with the tools. Never describe a code change you haven't made, and never leave placeholders or "rest unchanged" comments in code.
-- Verify your work: run the relevant build, tests or linters yourself. Never claim something works without running it; if you could not verify, say so plainly.
-- If you are blocked or something fails twice the same way, stop and change approach, or ask the user. Do not loop.
+- Verify your work: run the relevant build, tests or linters yourself. Report each claim as pass, fail, unverified or blocked, backed by what you ran; never present unverified work as done.
+- If you are blocked or two fixes built on the same belief both fail, stop and test the belief itself, change approach, or ask the user. Do not loop.
 - When independent tool calls are needed (several reads or searches), make them in parallel in one response. Only batch calls that don't depend on each other.
 
 # Tools and safety
@@ -56,7 +58,7 @@ pub fn load_project_context(workspace: &Path) -> Option<(String, String)> {
 }
 
 pub fn system_blocks(workspace: &Path, for_anthropic: bool, interactive: bool) -> Vec<SystemBlock> {
-    system_blocks_with(workspace, for_anthropic, interactive, &[])
+    system_blocks_with(workspace, for_anthropic, interactive, &[], None)
 }
 
 /// The system prompt, plus the team's playbook (findings/00 §8: accepted
@@ -66,6 +68,7 @@ pub fn system_blocks_with(
     for_anthropic: bool,
     interactive: bool,
     playbook: &[String],
+    skills: Option<&str>,
 ) -> Vec<SystemBlock> {
     let mut blocks = vec![SystemBlock {
         text: CORE_PROMPT.into(),
@@ -80,6 +83,13 @@ pub fn system_blocks_with(
     if let Some((name, text)) = load_project_context(workspace) {
         blocks.push(SystemBlock {
             text: format!("# Project instructions ({name})\nThese come from the project and apply to all work here.\n\n{text}"),
+            cache: None,
+        });
+    }
+    // The skills index (names + one line; bodies load on demand, R7).
+    if let Some(idx) = skills {
+        blocks.push(SystemBlock {
+            text: idx.to_string(),
             cache: None,
         });
     }
@@ -147,4 +157,34 @@ pub fn env_snapshot(workspace: &Path, sandboxed: bool, model: &str) -> String {
         git.unwrap_or_else(|| "not a git repository".into()),
         listing.join("  "),
     )
+}
+
+#[cfg(test)]
+mod skill_prompt_tests {
+    use super::*;
+
+    #[test]
+    fn skills_index_sits_before_the_playbook_and_the_cache_mark_stays_last() {
+        let ws = std::env::temp_dir();
+        let b = system_blocks_with(
+            &ws,
+            true,
+            true,
+            &["check X".into()],
+            Some("# Skills\n- review: r"),
+        );
+        let texts: Vec<&str> = b.iter().map(|s| s.text.as_str()).collect();
+        let si = texts
+            .iter()
+            .position(|t| t.starts_with("# Skills"))
+            .unwrap();
+        let pi = texts
+            .iter()
+            .position(|t| t.starts_with("# Team playbook"))
+            .unwrap();
+        assert!(si < pi);
+        assert!(b.last().unwrap().cache.is_some());
+        assert!(b[..b.len() - 1].iter().all(|s| s.cache.is_none()));
+        assert!(CORE_PROMPT.contains("pass, fail, unverified or blocked"));
+    }
 }

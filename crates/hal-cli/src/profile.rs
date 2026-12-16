@@ -44,6 +44,20 @@ pub fn data_dir(d: &Deployment) -> Option<PathBuf> {
     dirs::data_dir().map(|b| b.join("hal").join(d.data_subdir()))
 }
 
+/// A plan's own config dir (its connections and their keys live here).
+pub fn config_dir(d: &Deployment) -> Option<PathBuf> {
+    dirs::config_dir().map(|b| b.join("hal").join(d.data_subdir()))
+}
+
+/// The current plan (individual when there's no profile yet).
+pub fn current() -> Deployment {
+    load()
+        .ok()
+        .flatten()
+        .map(|p| p.deployment())
+        .unwrap_or(Deployment::Individual)
+}
+
 /// Where an org server's credentials live.
 pub fn org_credentials_path(server: &str) -> Option<PathBuf> {
     let sub = Deployment::Organization {

@@ -347,10 +347,15 @@ fn uuid_like(s: &str) -> bool {
         })
 }
 
-/// What the team has accepted: its playbook and routing switch.
+/// What the team has accepted (its playbook and routing switch), and what
+/// the caller's org role may use.
+#[derive(Debug, Clone, Default)]
 pub struct TeamState {
     pub playbook: Vec<String>,
     pub routine_local: bool,
+    pub role: Option<String>,
+    /// None from servers that predate org roles.
+    pub grants: Option<std::collections::BTreeMap<String, hal_proto::functions::Grant>>,
 }
 
 /// `/v1/hal/me` for the team state (None when not logged in or unreachable
@@ -393,6 +398,8 @@ pub async fn team_state_with(base: &str, token: &str) -> Option<TeamState> {
             })
             .unwrap_or_default(),
         routine_local: v["routine_local"] == true,
+        role: v["role"].as_str().map(str::to_string),
+        grants: serde_json::from_value(v["grants"].clone()).ok(),
     })
 }
 
@@ -609,13 +616,44 @@ pub enum AdminCmd {
     Budget(BudgetCmd),
     /// This month's spend per user and team.
     Usage,
+    /// Roles: what each role may use (every function on, off or hidden).
+    #[command(subcommand)]
+    Role(RoleCmd),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RoleCmd {
+    /// Every role, with how many people hold it.
+    List,
+    /// One role's grant for every function.
+    Show { name: String },
+    /// A new role, starting from another role's grants (default: member).
+    Add {
+        name: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long)]
+        from: Option<String>,
+    },
+    /// Remove a role nobody holds (built-in roles stay).
+    Remove { name: String },
+    /// Turn a function on, off or hidden for a role (`hal admin role functions` lists them).
+    Set {
+        name: String,
+        function: String,
+        #[arg(value_parser = ["on", "off", "hidden"])]
+        state: String,
+    },
+    /// The functions a role can be granted.
+    Functions,
 }
 
 #[derive(Subcommand, Debug)]
 pub enum UserCmd {
     Add {
         email: String,
-        #[arg(long, default_value = "member", value_parser = ["admin", "member", "guest"])]
+        /// Any role the org has (built in: admin, member, guest).
+        #[arg(long, default_value = "member")]
         role: String,
         #[arg(long, default_value = "")]
         name: String,
@@ -624,6 +662,11 @@ pub enum UserCmd {
         days: Option<i64>,
     },
     List,
+    /// Give a user another role (any role `hal admin role list` shows).
+    Role {
+        email: String,
+        role: String,
+    },
     /// Allow or stop a user's use of the org's Claude (guests start without it).
     Claude {
         email: String,
@@ -750,6 +793,16 @@ pub async fn admin(cmd: AdminCmd) -> Result<i32> {
                 println!("added {email} as {role}");
             }
         }
+        AdminCmd::User(UserCmd::Role { email, role }) => {
+            c.call(
+                M::PUT,
+                "/admin/users/role",
+                Some(json!({"email": email, "role": role})),
+            )
+            .await?;
+            println!("{email} is now {role}");
+        }
+        AdminCmd::Role(cmd) => role_cmd(&c, cmd).await?,
         AdminCmd::User(UserCmd::List) => {
             let v = c.call(M::GET, "/admin/users", None).await?;
             println!("{:<32} {:<7} {:>10}  teams", "email", "role", "cap/month");
@@ -880,4 +933,119 @@ pub async fn admin(cmd: AdminCmd) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+fn print_role(r: &Value) {
+    use hal_proto::functions::FUNCTIONS;
+    println!(
+        "{}{}  ({} people){}",
+        r["name"].as_str().unwrap_or("?"),
+        if r["builtin"] == true {
+            " [built in]"
+        } else {
+            ""
+        },
+        r["users"],
+        r["description"]
+            .as_str()
+            .filter(|d| !d.is_empty())
+            .map(|d| format!(" - {d}"))
+            .unwrap_or_default()
+    );
+    let mut group = "";
+    for f in FUNCTIONS {
+        if f.group != group {
+            group = f.group;
+            println!("  {group}");
+        }
+        println!(
+            "    {:<20} {:<7} {}",
+            f.id,
+            r["grants"][f.id].as_str().unwrap_or("?"),
+            f.label
+        );
+    }
+}
+
+async fn role_cmd(c: &Client, cmd: RoleCmd) -> Result<()> {
+    use reqwest::Method as M;
+    // Role names go into URL paths.
+    if let RoleCmd::Remove { name } | RoleCmd::Set { name, .. } = &cmd
+        && !hal_proto::functions::valid_role_name(name)
+    {
+        bail!("{name:?} isn't a role name");
+    }
+    match cmd {
+        RoleCmd::List => {
+            let v = c.call(M::GET, "/admin/roles", None).await?;
+            println!("{:<20} {:>6}  {:<9} description", "role", "people", "");
+            for r in v["roles"].as_array().into_iter().flatten() {
+                println!(
+                    "{:<20} {:>6}  {:<9} {}",
+                    r["name"].as_str().unwrap_or(""),
+                    r["users"],
+                    if r["builtin"] == true { "built in" } else { "" },
+                    r["description"].as_str().unwrap_or("")
+                );
+            }
+        }
+        RoleCmd::Show { name } => {
+            let v = c.call(M::GET, "/admin/roles", None).await?;
+            let r = v["roles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|r| r["name"] == name.as_str())
+                .with_context(|| format!("no role {name} (see `hal admin role list`)"))?;
+            print_role(r);
+        }
+        RoleCmd::Add {
+            name,
+            description,
+            from,
+        } => {
+            let r = c
+                .call(
+                    M::POST,
+                    "/admin/roles",
+                    Some(json!({"name": name, "description": description, "from": from})),
+                )
+                .await?;
+            print_role(&r);
+        }
+        RoleCmd::Remove { name } => {
+            c.call(M::DELETE, &format!("/admin/roles/{name}"), None)
+                .await?;
+            println!("removed role {name}");
+        }
+        RoleCmd::Set {
+            name,
+            function,
+            state,
+        } => {
+            let r = c
+                .call(
+                    M::PUT,
+                    &format!("/admin/roles/{name}/grants"),
+                    Some(json!({"function": function, "state": state})),
+                )
+                .await?;
+            println!(
+                "{name}: {function} is {}",
+                r["grants"][function.as_str()].as_str().unwrap_or("?")
+            );
+        }
+        RoleCmd::Functions => {
+            for f in hal_proto::functions::FUNCTIONS {
+                println!(
+                    "{:<20} {:<9} {} - {}",
+                    f.id,
+                    format!("{:?}", f.enforced).to_lowercase(),
+                    f.label,
+                    f.description
+                );
+            }
+        }
+    }
+    Ok(())
 }

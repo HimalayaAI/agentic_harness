@@ -30,6 +30,14 @@ pub enum Action {
     Claude(Option<String>),
     /// Continue a saved session (picked from the recent treks).
     Resume(std::path::PathBuf),
+    /// `/model`: load the providers and their models.
+    OpenModels,
+    /// A model was chosen in the picker.
+    PickModel(crate::models::Pick),
+    /// Connect a provider from the picker's form.
+    AddProvider(crate::models::NewProvider),
+    /// Recent / favorites changed.
+    SavePrefs(crate::models::Prefs),
 }
 
 struct Pending {
@@ -80,7 +88,6 @@ const PREVIEWS: &[(&str, &str)] = &[
     ("effort", "11_model_settings"),
     ("backend", "08_onboarding"),
     ("commons", "19_commons_browse"),
-    ("claude", "20_claude_bridge"),
     ("mcp", "22_mcp_manager"),
     ("skills", "31_skills"),
     ("batch", "27_batch_schedule"),
@@ -118,6 +125,10 @@ pub struct Live {
     pub reduce: bool,
     /// A full-screen preview opened by a slash command.
     pub view: Option<&'static str>,
+    /// The model picker (`/model`), when open.
+    pub model_picker: Option<crate::models::Picker>,
+    /// Whether there's a model source (else /model shows the preview).
+    pub models_on: bool,
     pub flash: Option<(String, Instant)>,
     pal_sel: usize,
     pal_closed: Option<String>,
@@ -128,6 +139,8 @@ pub struct Live {
     turn_tokens: u64,
     pub window: u64,
     pub admin: bool,
+    /// Org functions the role hides (their slash commands are hidden too).
+    pub hidden: Vec<String>,
     /// Org policy: the one layer that decides what this viewer may see.
     pub policy: hal_ui::policy::Policy,
     pub budget: Option<Budget>,
@@ -363,6 +376,8 @@ impl Live {
             focused: true,
             reduce: crate::showcase::reduce_motion(),
             view: None,
+            model_picker: None,
+            models_on: false,
             flash: None,
             pal_sel: 0,
             pal_closed: None,
@@ -373,6 +388,7 @@ impl Live {
             turn_tokens: 0,
             window: 200_000,
             admin: false,
+            hidden: vec![],
             policy: hal_ui::policy::Policy::default(),
             budget: None,
             budget_warned: 0,
@@ -1063,7 +1079,9 @@ impl Live {
         if self.approval.is_some() || self.pal_closed.as_deref() == Some(self.input.text.as_str()) {
             return None;
         }
-        palette::items_for(&self.input.text, self.admin).filter(|v| !v.is_empty())
+        palette::items_for(&self.input.text, self.admin)
+            .map(|v| palette::without_hidden(v, &self.hidden))
+            .filter(|v| !v.is_empty())
     }
 
     pub fn on_key(&mut self, k: KeyEvent) -> Action {
@@ -1080,6 +1098,23 @@ impl Live {
                 self.view = None;
             }
             return Action::None;
+        }
+        // The model picker has the keyboard.
+        if let Some(p) = self.model_picker.as_mut() {
+            use crate::models::PickerAction as P;
+            return match p.on_key(k) {
+                P::None => Action::None,
+                P::Close => {
+                    self.model_picker = None;
+                    Action::None
+                }
+                P::Choose(pick) => {
+                    self.model_picker = None;
+                    Action::PickModel(pick)
+                }
+                P::Add(np) => Action::AddProvider(np),
+                P::SavePrefs => Action::SavePrefs(p.prefs.clone()),
+            };
         }
         // The trek menu (← on the home screen) has the keyboard.
         if self.picker.is_some() {
@@ -1248,6 +1283,10 @@ impl Live {
         let mut parts = cmd.split_whitespace();
         let name = parts.next().unwrap_or("").trim_start_matches('/');
         let arg = parts.next();
+        if (name == "model" || name == "backend") && self.models_on {
+            self.model_picker = Some(crate::models::Picker::default());
+            return Action::OpenModels;
+        }
         if let Some((_, screen)) = PREVIEWS.iter().find(|(n, _)| *n == name) {
             if name == "admin" && !self.admin {
                 self.notice(
@@ -1575,6 +1614,9 @@ impl Live {
             core::draw_trek_picker(&mut t, y, h, p);
         }
         self.draw_palette(&mut t);
+        if let Some(p) = &self.model_picker {
+            p.draw(&mut t);
+        }
         if let Some((m, at)) = &self.flash
             && at.elapsed() < Duration::from_secs(4)
         {

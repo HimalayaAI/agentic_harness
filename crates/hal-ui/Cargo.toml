@@ -9,6 +9,7 @@ description = "HAL's terminal design system: character grid, widgets, the yeti, 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2.3"
+unicode-width = "0.2.3"
 
 [dev-dependencies]
 flate2 = "1"

@@ -393,16 +393,13 @@ async fn execute(
         gvisor,
         ..Default::default()
     };
-    let mut agent = crate::build_agent_with(&args, true, true, Some((provider, model))).await?;
+    // The job's team playbook and the owner's role grants, fetched as the
+    // job's owner.
+    let team = crate::gateway::team_state_with(&gw.base, c["token"].as_str().unwrap_or("")).await;
+    let mut agent =
+        crate::build_agent_with(&args, true, true, Some((provider, model)), team).await?;
     if !agent.ctx.sandbox.active() {
         bail!("refusing to run a job unsandboxed");
-    }
-    // The job's team playbook, fetched as the job's owner.
-    if let Some(t) =
-        crate::gateway::team_state_with(&gw.base, c["token"].as_str().unwrap_or("")).await
-        && !t.playbook.is_empty()
-    {
-        agent.set_playbook(t.playbook);
     }
 
     // Events → gateway, batched; also the heartbeat.

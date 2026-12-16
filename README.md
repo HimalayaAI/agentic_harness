@@ -57,6 +57,57 @@ hal setup --mode organization --invite https://hal.acme.internal/join/ABCD-EFGH-
 hal setup --theme light --accent violet
 ```
 
+## Findings, skills and roles
+
+**Findings** are what HAL has established and checked: measurements, analyses, decisions. The agent searches them before redoing work (`commons_search`) and offers to save new ones (`commons_save`; you approve the exact text). Both plans use the same identity and reuse rules (`crates/hal-findings`). An answer is reused without re-checking only when the question and context match exactly, it was verified, and the files it depends on haven't changed.
+
+- *Individual*: a local SQLite store (`~/.local/share/hal/individual/findings.db`) with full-text search, plus optional embeddings from any OpenAI-compatible endpoint:
+
+  ```toml
+  # ~/.config/hal/config.toml (user config only)
+  [findings]
+  embed_url = "http://127.0.0.1:11434/v1"   # e.g. Ollama
+  embed_model = "nomic-embed-text"
+  ```
+
+  ```bash
+  hal findings list | search "question" | show ID
+  hal findings verify ID --how "re-ran the benchmark"   # trust t3, pinned to this commit
+  hal findings invalidate ID --because "dataset was wrong"
+  hal findings lint     # contradictions, changed/missing sources, expired, never verified; changes nothing
+  hal findings log      # the append-only ledger of every change
+  ```
+- *Organization*: the org server's Commons (shared, team-scoped, reviewed in the console).
+
+**Connections** (`hal eco`) are the rest of your ecosystem: model servers (OpenAI-compatible, Anthropic, Ollama), other agent harnesses (Claude Code and Codex, run read-only), HTTP agents (OpenAI-chat or plain JSON) and read-only data services. Each plan keeps its own list in its config folder, with keys in a separate `eco.keys` (mode 0600, hidden from the sandbox).
+
+```bash
+hal eco add tarka --kind openai --url https://tarka.example/v1 --key - <<< "$KEY"
+hal eco add laptop --kind ollama --note "GPU box"
+hal eco add himmy --kind agent --url http://himmy.local/chat --protocol json --request-field message --response-field reply
+hal eco add evals --kind data --url http://evals.local/api
+hal eco test tarka        # verdict + what was learned (models, latency), pinned to the config's hash
+hal eco list | models NAME | ask NAME "question" | remove NAME
+hal --provider tarka --model some-model     # run HAL itself on a connection
+```
+
+In the TUI, `/model` opens the model picker: search, a Recent list, your favorites (`ctrl+f`), and every model grouped by provider (Claude when you have access, your local server, and each model-server connection). `ctrl+a` connects a new provider: you give it a name, the kind (OpenAI-compatible, Anthropic or Ollama), a URL and an API key. The key is masked on screen and stored like `hal eco add`. HAL keeps the provider only if it answers. The model you choose is used from the next message on.
+
+A test's verdict holds only for the config it tested: change the URL, model or key and it becomes *unverified* until you test again. On the individual plan, what a test learned is also saved as a finding (checked by script, t2), so the agent knows how to use each connection. The agent gets `eco_list`, `eco_ask` and `eco_fetch`. Every answer from another system comes back fenced and labelled as a claim to check, not proof, and each call asks for your approval.
+
+**Skills** are short playbooks the agent loads when a task calls for one. The built-in set comes from several open agent "stacks" ([findings/10](findings/10-agent-stack-principles.md)): investigate, plan-review, review, prove-it, research, wiki and retro. Add your own as `~/.config/hal/skills/<name>/SKILL.md` or `<repo>/.hal/skills/<name>/SKILL.md`. A skill can carry a `check:` command; its exit code is the verdict (0 pass, 77 unverified, 126/127 blocked, anything else fail), and it runs only in the sandbox. `hal skills` lists what's loaded.
+
+**Roles** (organization plan). Admins decide what each role may use: every function is *on*, *off* (shown but refused, with the reason) or *hidden*. The built-in roles are admin, member, guest and runner, and admins can add their own:
+
+```bash
+hal admin role list | show NAME | functions
+hal admin role add researcher --from member --description "no shell"
+hal admin role set researcher tools.shell off
+hal admin user role sita@example.org researcher
+```
+
+They can also do this on the console's **Roles** page. The server enforces its own functions on every request. The hal client drops tools a role can't use before the agent ever sees them, and keeps the role's last known grants so the limits still apply offline.
+
 ## Build and run
 
 ```bash
@@ -71,7 +122,9 @@ hal                                  # TUI
 hal -p "fix the failing test"        # headless; answer on stdout, progress on stderr
 hal -p "..." --json                  # one JSON event per line
 
-# Local models
+# Local models (Ollama must have the model pulled first; --model takes an
+# exact `ollama list` name, and is optional if only one model is pulled)
+ollama pull qwen3:8b                    # once
 hal --backend local --model qwen3:8b   # default URL http://localhost:11434/v1
 
 hal --resume                          # continue the latest session here
@@ -151,7 +204,7 @@ Who may see what (roles, teams, sealed teams, guests) is decided in one place, `
 
 ## TUI keys
 
-`enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
+`enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `/model` picks the model (`ctrl+f` favorite, `ctrl+a` connect a provider). `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
 
 Approvals: `1` (or `enter`) allows once. `2` allows for this session, and the dialog shows the exact pattern being granted. `3` or `esc` declines; type first to tell HAL what to do instead.
 
@@ -166,7 +219,8 @@ crates/
   hal-policy     allow/ask/deny decisions, hard denies, grants, modes
   hal-core       agent loop, session log, prompts, events
   hal-tui        terminal UI
-  hal-cli        `hal` binary: CLI, headless, eval runner, config, login/admin
+  hal-findings   what a finding is: identity hashes, reuse rules, secret/injection scan
+  hal-cli        `hal` binary: CLI, headless, eval runner, config, login/admin, local findings store
   hald           control plane: tokens, budgets, ledger, gateway (axum + sqlx/Postgres)
 deploy/          docker compose for hald (postgres, caddy)
 evals/tasks/     eval tasks (task.toml + repo/ + hidden checks)
@@ -176,8 +230,8 @@ findings/        research and the execution playbook
 ## Tests
 
 ```bash
-cargo test --workspace        # 111 tests: SSE, replay fidelity, policy, sandbox + egress, tools, agent loop, TUI, gateway
-# Gateway tests need Postgres (they skip without it):
+cargo test --workspace        # ~250 tests: SSE, replay, policy, sandbox + egress, tools, skills, findings, agent loop, TUI, gateway, roles
+# Gateway tests need Postgres (they skip when HALD_TEST_DATABASE_URL is unset, and fail if it's set but down):
 docker run -d --name hald-dev-pg -e POSTGRES_USER=hald -e POSTGRES_PASSWORD=hald -p 127.0.0.1:55432:5432 pgvector/pgvector:pg16
 HALD_TEST_DATABASE_URL=postgres://hald:hald@127.0.0.1:55432/hald cargo test -p hald
 cargo clippy --workspace --all-targets

@@ -189,6 +189,36 @@ pub struct Item {
     pub runnable: bool,
 }
 
+/// The org function (hal_proto::functions) a command belongs to; hidden
+/// functions hide their commands.
+pub fn function_for(cmd: &str) -> Option<&'static str> {
+    match cmd {
+        "commons" => Some("commons.read"),
+        "claude" => Some("claude"),
+        "mcp" => Some("mcp"),
+        "batch" => Some("jobs"),
+        "admin" => Some("admin"),
+        _ => None,
+    }
+}
+
+/// Drop items whose command's function is in `hidden`.
+pub fn without_hidden(mut v: Vec<Item>, hidden: &[String]) -> Vec<Item> {
+    if hidden.is_empty() {
+        return v;
+    }
+    v.retain(|i| {
+        let name = i
+            .label
+            .trim_start_matches('/')
+            .split(' ')
+            .next()
+            .unwrap_or("");
+        !function_for(name).is_some_and(|f| hidden.iter().any(|h| h == f))
+    });
+    v
+}
+
 /// Palette items for the current input, or None when it shouldn't show.
 #[cfg(test)]
 pub fn items(input: &str) -> Option<Vec<Item>> {
@@ -297,5 +327,9 @@ mod tests {
         assert_eq!(m.completion, "/mode ");
         assert!(!m.runnable);
         assert!(items("/status x").is_none());
+        let all = items("/").unwrap();
+        let v = without_hidden(all.clone(), &["mcp".into(), "admin".into()]);
+        assert_eq!(v.len(), all.len() - 2);
+        assert!(!v.iter().any(|i| i.label == "/mcp" || i.label == "/admin"));
     }
 }

@@ -22,21 +22,29 @@ pub trait CommonsApi: Send + Sync {
     async fn confirm(&self, id: &str) -> Result<Value, String>;
     /// Provenance for saves: session id, model, harness version.
     fn provenance(&self) -> Value;
+    /// Where saves go, for messages: the org's shared store or this machine.
+    fn scope(&self) -> &'static str {
+        "the team Commons"
+    }
 }
 
 /// What the workspace is, for context keys: the git origin (or the
 /// directory name when there's no remote).
 pub fn repo_key(ctx: &ToolCtx) -> String {
+    repo_key_at(&ctx.workspace)
+}
+
+/// `repo_key` for a directory.
+pub fn repo_key_at(workspace: &std::path::Path) -> String {
     let out = std::process::Command::new("git")
         .args(["config", "--get", "remote.origin.url"])
-        .current_dir(&ctx.workspace)
+        .current_dir(workspace)
         .output();
     match out {
         Ok(o) if o.status.success() && !o.stdout.is_empty() => {
             String::from_utf8_lossy(&o.stdout).trim().to_string()
         }
-        _ => ctx
-            .workspace
+        _ => workspace
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
@@ -96,7 +104,7 @@ fn spec(name: &str, description: &str, schema: Value, effects: Effects) -> ToolS
 fn no_commons() -> ToolOutput {
     ToolOutput::err(
         "COMMONS_UNAVAILABLE",
-        "this session isn't connected to a HAL gateway",
+        "this session has no findings store (not signed in to the org, or the role can't read findings)",
         "continue without the Commons",
     )
 }
@@ -169,8 +177,8 @@ impl CommonsSearch {
     pub fn new() -> Self {
         Self(spec(
             "commons_search",
-            "Search your team's Commons (verified findings from teammates: measurements, analyses, \
-             decisions) before redoing expensive work. Put the question as you'd ask a teammate. \
+            "Search the Commons (findings: measurements, analyses, decisions; your team's on an org \
+             plan, your own on this machine otherwise) before redoing expensive work. Put the question as you'd ask a teammate. \
              Add `context` for what the answer depends on (e.g. {\"dataset\": \"ne-wiki@3\"}). \
              Results say REUSE (use it, cite the id), VERIFY (check it against the workspace, then cite) \
              or MISS (compute it yourself).",
@@ -311,7 +319,7 @@ impl CommonsSave {
     pub fn new() -> Self {
         Self(spec(
             "commons_save",
-            "Save a verified finding to your team's Commons so teammates can reuse it: a measurement, \
+            "Save a verified finding to the Commons so later sessions (and teammates, on an org plan) can reuse it: a measurement, \
              analysis, fact or decision you established and checked in this session. The user sees the \
              full text and approves it. Never include secrets. List what it depends on in `files` \
              (workspace files; HAL pins their current content) and `context` (dataset, model, parameters). \
@@ -427,13 +435,14 @@ impl Tool for CommonsSave {
                     })
                     .collect();
                 format!(
-                    "\nSimilar findings already in the Commons: {}. Mention them to the user.",
+                    "\nSimilar findings already saved: {}. Mention them to the user.",
                     t.join("; ")
                 )
             })
             .unwrap_or_default();
         ToolOutput::ok(format!(
-            "Saved to the team Commons as {id}{} (trust t0 until a teammate verifies it).{similar}",
+            "Saved to {} as {id}{} (trust t0 until someone verifies it).{similar}",
+            api.scope(),
             if saved["created"] == false {
                 " (it was already there)"
             } else {

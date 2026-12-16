@@ -7,12 +7,10 @@
 <div class="card">
   <h2>Add a user</h2>
   <form class="row" hx-post="/console/users" hx-target="#flash">
-    <input name="email" type="email" placeholder="email@lab" required aria-label="Email">
+    <input name="email" type="email" placeholder="name@example.org" required aria-label="Email">
     <input name="name" placeholder="Name (optional)" aria-label="Name">
     <select name="role" aria-label="Role">
-      <option value="member">member</option>
-      <option value="guest">guest</option>
-      <option value="admin">admin</option>
+      {% for r in roles %}<option value="{{ r }}"{% if r == "member" %} selected{% endif %}>{{ r }}</option>{% endfor %}
     </select>
     <select name="team" aria-label="Team">
       <option value="">no team yet</option>
@@ -32,7 +30,14 @@
         <div>{{ u.email }}{% if u.disabled %} <span class="pill bad">disabled</span>{% endif %}</div>
         {% if !u.name.is_empty() %}<div class="muted">{{ u.name }}</div>{% endif %}
       </td>
-      <td><span class="pill {{ u.role }}">{{ u.role }}</span></td>
+      <td>
+        {% if u.email == nav.email %}<span class="pill {{ u.role }}">{{ u.role }}</span>{% else %}
+        <form hx-post="/console/users/{{ u.email|urlencode }}/role" hx-trigger="change" hx-target="#flash">
+          <select name="role" aria-label="Role for {{ u.email }}">
+            {% for r in roles %}<option value="{{ r }}"{% if **r == u.role %} selected{% endif %}>{{ r }}</option>{% endfor %}
+          </select>
+        </form>{% endif %}
+      </td>
       <td>{% if u.teams.is_empty() %}<span class="muted">none</span>{% else %}{{ u.teams }}{% endif %}</td>
       <td style="white-space:nowrap">
         {% if u.has_cap %}<span class="meter{% if u.over %} over{% endif %}" title="{{ u.pct }}% of {{ u.cap }}"><i style="width: {{ u.pct }}%"></i></span>{% endif %}{{ u.spent }}

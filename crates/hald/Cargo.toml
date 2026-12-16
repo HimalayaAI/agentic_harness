@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+hal-findings = { version = "0.1.0", path = "../hal-findings" }
 anyhow = "1.0.105"
 askama = "0.16"
 axum = "0.8"
