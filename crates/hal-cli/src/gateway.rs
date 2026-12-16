@@ -121,6 +121,13 @@ impl Client {
     }
 }
 
+/// GET an admin endpoint with your login (for the TUI's /admin panel).
+pub async fn admin_get(path: &str) -> Result<Value> {
+    Client::from_env()?
+        .call(reqwest::Method::GET, path, None)
+        .await
+}
+
 /// Upload a session log's new lines to the gateway's session store
 /// (findings/00 §9). The count already sent is kept next to the log in
 /// `<log>.synced`; the server's reply is authoritative, so a lost sidecar or

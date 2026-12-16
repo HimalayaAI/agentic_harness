@@ -108,6 +108,13 @@ impl Gw {
     }
 }
 
+/// Your team's jobs with their latest run (the TUI's /chiya panel).
+pub async fn list() -> Result<Vec<Value>> {
+    let gw = Gw::from_login()?;
+    let v = gw.ok(reqwest::Method::GET, "/v1/hal/jobs", None).await?;
+    Ok(v.as_array().cloned().unwrap_or_default())
+}
+
 pub async fn jobs(cmd: JobsCmd) -> Result<i32> {
     use reqwest::Method as M;
     let gw = Gw::from_login()?;

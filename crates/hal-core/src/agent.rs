@@ -213,6 +213,12 @@ impl Agent {
         }
     }
 
+    /// `/effort`: how hard Claude thinks, from the next request on (None:
+    /// the model's default). Local models ignore it.
+    pub fn set_effort(&mut self, effort: Option<String>) {
+        self.cfg.effort = effort;
+    }
+
     /// Use another provider and model from the next turn on (the model
     /// picker). The user chose the model, so hybrid routing stops.
     pub fn set_provider(&mut self, provider: Arc<dyn Provider>, model: String) {

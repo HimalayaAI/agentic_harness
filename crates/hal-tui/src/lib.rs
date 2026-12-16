@@ -7,6 +7,7 @@ mod input;
 pub mod live;
 pub mod models;
 mod palette;
+pub mod panels;
 pub mod showcase;
 
 use anyhow::Result;
@@ -39,6 +40,7 @@ enum Cmd {
     Submit(String),
     /// The model picker chose another provider and model.
     SetProvider(Arc<dyn hal_providers::Provider>, String),
+    SetEffort(Option<String>),
     Clear,
     Resume(Box<hal_core::SessionLog>, Vec<hal_proto::Message>),
     /// `/claude`: route the next task to Claude.
@@ -73,6 +75,8 @@ pub struct TuiOpts {
     pub hidden: Vec<String>,
     /// Where `/model` gets providers and models (None: a preview).
     pub models: Option<Arc<dyn models::ModelSource>>,
+    /// Live panels for slash commands (None: previews).
+    pub panels: Option<Arc<dyn panels::PanelSource>>,
 }
 
 /// Results of the picker's background work.
@@ -80,6 +84,7 @@ enum UiMsg {
     Groups(Vec<models::Group>),
     Picked(Result<(models::Pick, Arc<dyn hal_providers::Provider>, String), String>),
     Added(Result<String, String>),
+    Panel(String, panels::Panel),
 }
 
 /// `/home/u/code/x` → `~/code/x`.
@@ -327,6 +332,12 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     app.ws = Some(ws.clone());
     app.hidden = opts.hidden.clone();
     app.models_on = opts.models.is_some();
+    let panel_source = opts.panels.clone();
+    app.panel_names = ["skills", "settings", "commons", "mcp", "chiya", "admin"]
+        .into_iter()
+        .filter(|n| panel_source.as_ref().is_some_and(|p| p.has(n)))
+        .map(str::to_string)
+        .collect();
     let model_source = opts.models.clone();
     let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel::<UiMsg>();
     let load_groups = {
@@ -394,6 +405,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                 }
                 Cmd::Resume(log, messages) => agent.resume(*log, messages),
                 Cmd::SetProvider(p, m) => agent.set_provider(p, m),
+                Cmd::SetEffort(e) => agent.set_effort(e),
                 Cmd::Claude => {
                     if !agent.request_claude() {
                         let _ = ev_tx.send(AgentEvent::Notice {
@@ -544,6 +556,16 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                                 tokio::spawn(async move { let _ = tx.send(UiMsg::Added(src.add(np).await)); });
                             }
                         }
+                        Action::OpenPanel(name, arg) => {
+                            if let Some(src) = panel_source.clone() {
+                                let tx = ui_tx.clone();
+                                tokio::spawn(async move {
+                                    let p = src.panel(&name, arg).await;
+                                    let _ = tx.send(UiMsg::Panel(name, p));
+                                });
+                            }
+                        }
+                        Action::Effort(e) => { let _ = cmd_tx.send(Cmd::SetEffort(e)); }
                         Action::SavePrefs(p) => {
                             if let Some(src) = &model_source { src.save_prefs(&p); }
                         }
@@ -574,6 +596,11 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                         }
                         app.say(format!("connected {name}; its models are listed in /model"));
                         load_groups();
+                    }
+                    UiMsg::Panel(name, p) => {
+                        if let Some(v) = app.panel.as_mut().filter(|v| v.name == name) {
+                            v.panel = Some(p);
+                        }
                     }
                     UiMsg::Added(Err(e)) => {
                         if let Some(f) = app.model_picker.as_mut().and_then(|p| p.form.as_mut()) {

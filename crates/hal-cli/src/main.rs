@@ -11,6 +11,7 @@ mod headless;
 mod jobs;
 mod mcp_cmd;
 mod models;
+mod panels;
 mod profile;
 mod update;
 
@@ -459,6 +460,11 @@ async fn run(cli: Cli) -> Result<i32> {
                             .unwrap_or_default(),
                         badge: plan.badge(),
                         hidden: agent_hidden.clone(),
+                        panels: Some(Arc::new(panels::CliPanels::new(
+                            workspace(&cli.run.cwd)?,
+                            config::load(&workspace(&cli.run.cwd)?)?,
+                            access::last().unwrap_or_else(access::Access::individual),
+                        ))),
                         models: Some(Arc::new(models::CliModels::new(
                             config::load(&workspace(&cli.run.cwd)?)?,
                             access::last().unwrap_or_else(access::Access::individual),
