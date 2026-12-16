@@ -30,10 +30,13 @@ tokio-util = "0.7.20"
 toml = "1.2.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+hal-findings = { version = "0.1.0", path = "../hal-findings" }
+# The individual plan's findings store (SQLite, bundled: nothing to install).
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
+uuid = { version = "1.29.3", features = ["v4", "v7"] }
 
 [dev-dependencies]
 minisign = "0.10.0"
 axum = "0.8"
 hald = { version = "0.1.0", path = "../hald" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "migrate"] }
-uuid = "1.29.3"

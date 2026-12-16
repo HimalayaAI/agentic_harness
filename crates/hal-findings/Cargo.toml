@@ -1,0 +1,17 @@
+[package]
+name = "hal-findings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What a finding is, independent of where it's stored: its identity
+# (question normalisation, context and content hashes) and the reuse rules.
+# Shared by hald (Postgres) and the hal client's local store (SQLite), so a
+# finding means the same thing on either plan.
+
+[dependencies]
+chrono = { version = "0.4.45", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.3"
+unicode-normalization = "0.1"

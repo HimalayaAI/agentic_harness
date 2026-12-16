@@ -24,6 +24,18 @@ pub struct FileConfig {
     pub sync: SyncCfg,
     pub mcp: McpCfg,
     pub update: UpdateCfg,
+    pub findings: FindingsCfg,
+}
+
+/// The local findings store (individual plan). User config only: a
+/// repository must not choose where your findings' text is sent.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct FindingsCfg {
+    /// An OpenAI-compatible base URL for `/embeddings`, e.g. a local
+    /// Ollama at http://127.0.0.1:11434/v1. Unset: full-text search only.
+    pub embed_url: Option<String>,
+    pub embed_model: Option<String>,
 }
 
 /// Self-update (user config only: a repo must not pick your release key).
@@ -137,6 +149,12 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
                 ws_path.display()
             );
         }
+        if w.findings.embed_url.take().is_some() | w.findings.embed_model.take().is_some() {
+            eprintln!(
+                "hal: ignoring [findings] in {} (only your user config picks where findings are embedded)",
+                ws_path.display()
+            );
+        }
         if w.network.allow.take().is_some() {
             eprintln!(
                 "hal: ignoring network.allow in {} (only your user config or --allow-domain can grant network access)",
@@ -167,6 +185,8 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(mcp.servers);
         take!(update.url);
         take!(update.pubkey);
+        take!(findings.embed_url);
+        take!(findings.embed_model);
         take!(anthropic.base_url);
         take!(anthropic.model);
         take!(anthropic.effort);

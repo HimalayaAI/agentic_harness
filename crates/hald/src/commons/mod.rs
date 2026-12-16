@@ -8,9 +8,8 @@
 //! counts) are made by hald itself, only after an RLS read proved the caller
 //! may see the finding.
 
-pub mod ident;
+pub use hal_findings::{ident, rules};
 pub mod judge;
-pub mod rules;
 
 use crate::db::Principal;
 use crate::{AppState, api_error};
@@ -34,12 +33,7 @@ pub const DAILY_SAVES: i64 = 50;
 const RRF_K: f64 = 60.0;
 /// Bodies returned inline with search results (the rest via GET).
 const BODIES_INLINE: usize = 3;
-const TRUST: [&str; 4] = [
-    "t0_unverified",
-    "t1_agent_checked",
-    "t2_test_or_rubric",
-    "t3_human_verified",
-];
+use hal_findings::TRUST;
 
 // ------------------------------------------------------------- embeddings
 

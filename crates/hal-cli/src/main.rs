@@ -3,6 +3,7 @@
 mod access;
 mod config;
 mod eval;
+mod findings;
 mod gateway;
 mod headless;
 mod jobs;
@@ -168,6 +169,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<SkillsCmd>,
     },
+    /// Your findings (individual plan): list, search, verify, invalidate, lint, log.
+    Findings {
+        #[command(subcommand)]
+        cmd: findings::FindingsCmd,
+    },
     /// Update hal from the signed release (verified against your pinned key).
     Update {
         /// Only say whether a newer release exists.
@@ -242,6 +248,7 @@ async fn run(cli: Cli) -> Result<i32> {
     match cli.cmd {
         Some(Cmd::Setup(a)) => profile::setup(a).await,
         Some(Cmd::Skills { cmd }) => skills_cmd(cmd).await.map(|()| 0),
+        Some(Cmd::Findings { cmd }) => findings::cli(cmd).await,
         Some(Cmd::Eval {
             dir,
             filter,
@@ -727,6 +734,19 @@ pub async fn build_agent_with(
     // The Commons, when logged in to a gateway: search and read for everyone
     // the policy allows (guests: the org-wide shelf), saving for members.
     let commons = gateway::CommonsClient::from_login(&model).map(std::sync::Arc::new);
+    // Individual plan: findings live in a local SQLite store with the same
+    // API and rules as the org's Commons.
+    let local_findings = if commons.is_none() && !access.org {
+        match findings::open_default(&cfg, &model).await {
+            Ok(s) => Some(std::sync::Arc::new(s)),
+            Err(e) => {
+                eprintln!("hal: local findings store unavailable: {e:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut extra: Vec<std::sync::Arc<dyn hal_tools::Tool>> = vec![];
     // MCP servers from the user's config; only tools whose pins hold.
     let mut notes = vec![];
@@ -747,6 +767,11 @@ pub async fn build_agent_with(
         if !gateway::is_guest() && access.can("commons.write") {
             extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSave::new()));
         }
+    } else if let Some(l) = &local_findings {
+        ctx.commons = Some(l.clone());
+        extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSearch::new()));
+        extra.push(std::sync::Arc::new(hal_tools::commons::CommonsGet::new()));
+        extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSave::new()));
     }
     // Skills (findings/10 R7): built in, the user's, the project's; those
     // needing a function the role lacks are left out.
@@ -912,8 +937,13 @@ pub async fn build_agent_with(
         }
         o => bail!("unknown engine '{o}' (hal | claude-code)"),
     }
-    if let (Some(c), Some(id)) = (&commons, agent.session_id()) {
-        *c.session.lock().unwrap() = Some(id.to_string());
+    if let Some(id) = agent.session_id() {
+        if let Some(c) = &commons {
+            *c.session.lock().unwrap() = Some(id.to_string());
+        }
+        if let Some(l) = &local_findings {
+            *l.session.lock().unwrap() = Some(id.to_string());
+        }
     }
     Ok(agent)
 }
