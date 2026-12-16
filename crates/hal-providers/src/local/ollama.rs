@@ -64,6 +64,41 @@ pub async fn detect(base: &str) -> bool {
     }
 }
 
+/// Model names the server has pulled (`GET /api/tags`); empty if unreachable.
+async fn available_models(http: &reqwest::Client, root: &str) -> Vec<String> {
+    let Ok(tags) = http.get(format!("{root}/api/tags")).send().await else {
+        return vec![];
+    };
+    let Ok(tags) = tags.json::<Value>().await else {
+        return vec![];
+    };
+    tags["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            m["name"]
+                .as_str()
+                .or_else(|| m["model"].as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// "Not found" that says what to do instead: Ollama never downloads a model
+/// named in a request, so the fix is a pull (or pick an installed model).
+fn missing_model_message(model: &str, root: &str, available: &[String]) -> String {
+    let have = if available.is_empty() {
+        "no models pulled yet".to_owned()
+    } else {
+        format!("pulled: {}", available.join(", "))
+    };
+    format!(
+        "model '{model}' not found on the Ollama server at {root} ({have}); \
+         pull it with `ollama pull {model}`, or pass --model <pulled model>"
+    )
+}
+
 pub async fn profile(
     http: &reqwest::Client,
     root: &str,
@@ -80,9 +115,17 @@ pub async fn profile(
         .await
         .map_err(net)?;
     if let Some(e) = show.get("error") {
+        let msg = e.as_str().unwrap_or_default();
+        if msg.contains("not found") {
+            let available = available_models(http, root).await;
+            return Err(ProviderError::new(
+                ErrorKind::InvalidRequest,
+                missing_model_message(model, root, &available),
+            ));
+        }
         return Err(ProviderError::new(
             ErrorKind::InvalidRequest,
-            format!("{model}: {e}"),
+            format!("{model}: {msg}"),
         ));
     }
     let mi = &show["model_info"];
@@ -705,6 +748,22 @@ mod tests {
         assert_eq!(t.message.tool_calls()[0].input, json!({"path":"a.py"}));
         assert_eq!(t.usage.input_tokens, 3100);
         assert_eq!(t.message.text(), "Checking.");
+    }
+
+    #[test]
+    fn missing_model_message_lists_pulled_models_and_pull_command() {
+        let m = missing_model_message(
+            "qwen3:8b",
+            "http://localhost:11434",
+            &["llama3.2:1b".into()],
+        );
+        assert!(m.contains("model 'qwen3:8b' not found"), "{m}");
+        assert!(m.contains("pulled: llama3.2:1b"), "{m}");
+        assert!(m.contains("ollama pull qwen3:8b"), "{m}");
+
+        let m = missing_model_message("qwen3:4b", "http://localhost:11434", &[]);
+        assert!(m.contains("no models pulled yet"), "{m}");
+        assert!(m.contains("ollama pull qwen3:4b"), "{m}");
     }
 
     #[test]

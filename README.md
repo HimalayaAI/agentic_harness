@@ -71,7 +71,9 @@ hal                                  # TUI
 hal -p "fix the failing test"        # headless; answer on stdout, progress on stderr
 hal -p "..." --json                  # one JSON event per line
 
-# Local models
+# Local models (Ollama must have the model pulled first; --model takes an
+# exact `ollama list` name, and is optional if only one model is pulled)
+ollama pull qwen3:8b                    # once
 hal --backend local --model qwen3:8b   # default URL http://localhost:11434/v1
 
 hal --resume                          # continue the latest session here
