@@ -66,6 +66,8 @@ pub struct TuiOpts {
     pub connected: Vec<String>,
     /// Status-bar badge on home, e.g. "HAL org" or "local".
     pub badge: String,
+    /// Org functions the user's role hides (hal_proto::functions ids).
+    pub hidden: Vec<String>,
 }
 
 /// `/home/u/code/x` → `~/code/x`.
@@ -311,6 +313,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     app.window = window;
     app.treks = treks;
     app.ws = Some(ws.clone());
+    app.hidden = opts.hidden.clone();
     app.current_log = agent.session_path().map(Path::to_path_buf);
     // ~/.hal/org/policy.toml (screen 14), else the example org policy.
     app.policy = std::env::var("HOME")

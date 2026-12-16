@@ -117,6 +117,8 @@ pub struct Agent {
     pub bridge: Option<crate::bridge::ClaudeBridge>,
     /// The team playbook in the system prompt (findings/00 §8).
     playbook: Vec<String>,
+    /// The skills index in the system prompt (hal_tools::skills).
+    skills_index: Option<String>,
     /// The current task's class, for the outcome record.
     turn_class: Option<TaskClass>,
 }
@@ -171,19 +173,32 @@ impl Agent {
             notes: vec![],
             bridge: None,
             playbook: vec![],
+            skills_index: None,
             turn_class: None,
         }
     }
 
-    /// Use the team's playbook (set before the first turn).
-    pub fn set_playbook(&mut self, lines: Vec<String>) {
-        self.playbook = lines;
+    /// The system prompt from its parts (core, project, skills, playbook).
+    fn rebuild_system(&mut self) {
         self.system = prompt::system_blocks_with(
             &self.ctx.workspace,
             self.provider.kind() == ProviderKind::Anthropic,
             self.cfg.interactive,
             &self.playbook,
+            self.skills_index.as_deref(),
         );
+    }
+
+    /// The skills index for the system prompt (set before the first turn).
+    pub fn set_skills_index(&mut self, index: Option<String>) {
+        self.skills_index = index;
+        self.rebuild_system();
+    }
+
+    /// Use the team's playbook (set before the first turn).
+    pub fn set_playbook(&mut self, lines: Vec<String>) {
+        self.playbook = lines;
+        self.rebuild_system();
     }
 
     /// Turn on hybrid routing from this (local) agent to a Claude lane.
@@ -238,12 +253,7 @@ impl Agent {
             }
         }
         self.lane = lane;
-        self.system = prompt::system_blocks_with(
-            &self.ctx.workspace,
-            self.provider.kind() == ProviderKind::Anthropic,
-            self.cfg.interactive,
-            &self.playbook,
-        );
+        self.rebuild_system();
         self.journal(Record::Route {
             class: class.label().into(),
             lane: format!("{lane:?}").to_lowercase(),

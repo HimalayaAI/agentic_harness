@@ -128,6 +128,8 @@ pub struct Live {
     turn_tokens: u64,
     pub window: u64,
     pub admin: bool,
+    /// Org functions the role hides (their slash commands are hidden too).
+    pub hidden: Vec<String>,
     /// Org policy: the one layer that decides what this viewer may see.
     pub policy: hal_ui::policy::Policy,
     pub budget: Option<Budget>,
@@ -373,6 +375,7 @@ impl Live {
             turn_tokens: 0,
             window: 200_000,
             admin: false,
+            hidden: vec![],
             policy: hal_ui::policy::Policy::default(),
             budget: None,
             budget_warned: 0,
@@ -1063,7 +1066,9 @@ impl Live {
         if self.approval.is_some() || self.pal_closed.as_deref() == Some(self.input.text.as_str()) {
             return None;
         }
-        palette::items_for(&self.input.text, self.admin).filter(|v| !v.is_empty())
+        palette::items_for(&self.input.text, self.admin)
+            .map(|v| palette::without_hidden(v, &self.hidden))
+            .filter(|v| !v.is_empty())
     }
 
     pub fn on_key(&mut self, k: KeyEvent) -> Action {

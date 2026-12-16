@@ -1,5 +1,6 @@
 //! `hal`: an open-source research agent for your terminal.
 
+mod access;
 mod config;
 mod eval;
 mod gateway;
@@ -161,6 +162,12 @@ enum Cmd {
     ///   hal setup --mode individual
     ///   hal setup --mode organization --invite https://hal.acme.internal/join/CODE
     Setup(profile::SetupArgs),
+    /// Skills: playbooks the agent loads on demand (built in, ~/.config/hal/skills,
+    /// <workspace>/.hal/skills).
+    Skills {
+        #[command(subcommand)]
+        cmd: Option<SkillsCmd>,
+    },
     /// Update hal from the signed release (verified against your pinned key).
     Update {
         /// Only say whether a newer release exists.
@@ -234,12 +241,16 @@ async fn run(cli: Cli) -> Result<i32> {
     profile::apply_theme();
     match cli.cmd {
         Some(Cmd::Setup(a)) => profile::setup(a).await,
+        Some(Cmd::Skills { cmd }) => skills_cmd(cmd).await.map(|()| 0),
         Some(Cmd::Eval {
             dir,
             filter,
             trials,
             run,
-        }) => eval::run(&dir, filter.as_deref(), trials, &run).await,
+        }) => {
+            access::resolve(None).await?.require("eval", "hal eval")?;
+            eval::run(&dir, filter.as_deref(), trials, &run).await
+        }
         Some(Cmd::Login {
             gateway_url,
             token,
@@ -376,6 +387,7 @@ async fn run(cli: Cli) -> Result<i32> {
                 intro_done = true;
             }
             let agent = build_agent(&cli.run, headless, true).await?;
+            let agent_hidden = access::last().map(|a| a.hidden()).unwrap_or_default();
             match cli.print {
                 Some(prompt) => {
                     let log = agent.session_path().map(|p| p.to_path_buf());
@@ -401,6 +413,7 @@ async fn run(cli: Cli) -> Result<i32> {
                             .map(|c| vec![c.gateway_url.clone()])
                             .unwrap_or_default(),
                         badge: plan.badge(),
+                        hidden: agent_hidden.clone(),
                         budget: gateway::budget_source(),
                         sync: gateway::sync_source(
                             config::load(&workspace(&cli.run.cwd)?)?
@@ -639,7 +652,7 @@ async fn first_local_model(base: &str) -> Result<String> {
 }
 
 pub async fn build_agent(args: &RunArgs, headless: bool, with_log: bool) -> Result<Agent> {
-    build_agent_with(args, headless, with_log, None).await
+    build_agent_with(args, headless, with_log, None, None).await
 }
 
 /// `build_agent`, optionally with a given provider (job runs use a token
@@ -649,16 +662,28 @@ pub async fn build_agent_with(
     headless: bool,
     with_log: bool,
     provider: Option<(Arc<dyn Provider>, String)>,
+    team: Option<gateway::TeamState>,
 ) -> Result<Agent> {
     let ws = workspace(&args.cwd)?;
     let cfg = config::load(&ws)?;
     // A given provider means someone else's identity (a job run): the
-    // caller sets the team state for that identity.
+    // caller passes the team state fetched for that identity.
     let own_identity = provider.is_none();
+    let team = match team {
+        Some(t) => Some(t),
+        None if own_identity => gateway::team_state().await,
+        None => None,
+    };
+    // What this session may use: everything alone; the role's grants in an
+    // org (findings/10 R2: unusable tools are never registered).
+    let access = access::resolve(team.as_ref()).await?;
     let (provider, model) = match provider {
         Some(p) => p,
         None => build_provider(args, &cfg, !args.json).await?,
     };
+    if provider.kind() == hal_providers::ProviderKind::OpenAiCompat {
+        access.require("local_models", "running local models")?;
+    }
 
     let mut sandbox = SandboxConfig::new(&ws);
     sandbox.enabled = !args.no_sandbox && cfg.sandbox.unwrap_or(true);
@@ -688,6 +713,10 @@ pub async fn build_agent_with(
     }
     let mut domains = cfg.network.allow.clone().unwrap_or_default();
     domains.extend(args.allow_domains.iter().cloned());
+    if !access.can("tools.web") {
+        sandbox.allow_network = false;
+        domains.clear();
+    }
     if guest {
         domains.clear();
     }
@@ -701,18 +730,62 @@ pub async fn build_agent_with(
     let mut extra: Vec<std::sync::Arc<dyn hal_tools::Tool>> = vec![];
     // MCP servers from the user's config; only tools whose pins hold.
     let mut notes = vec![];
-    if let Some(servers) = cfg.mcp.servers.as_ref().filter(|s| !s.is_empty()) {
+    if let Some(servers) = cfg
+        .mcp
+        .servers
+        .as_ref()
+        .filter(|s| !s.is_empty() && access.can("mcp"))
+    {
         let (tools, n) = hal_tools::mcp::load(servers, &hal_tools::mcp::Pins::load()).await;
         extra.extend(tools);
         notes = n;
     }
-    if let Some(c) = &commons {
+    if let Some(c) = commons.as_ref().filter(|_| access.can("commons.read")) {
         ctx.commons = Some(c.clone());
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSearch::new()));
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsGet::new()));
-        if !gateway::is_guest() {
+        if !gateway::is_guest() && access.can("commons.write") {
             extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSave::new()));
         }
+    }
+    // Skills (findings/10 R7): built in, the user's, the project's; those
+    // needing a function the role lacks are left out.
+    let (skills, bad) = hal_tools::skills::discover(&ws, hal_tools::skills::user_dir().as_deref());
+    for b in bad {
+        notes.push(format!("skipped a skill: {b}"));
+    }
+    let skills = hal_tools::skills::visible(skills, |f| access.can(f));
+    let skills_index = hal_tools::skills::index_prompt(&skills);
+    if !skills.is_empty() {
+        let skills = std::sync::Arc::new(skills);
+        extra.push(std::sync::Arc::new(hal_tools::skills::SkillTool::new(
+            skills.clone(),
+        )));
+        if hal_tools::skills::SkillCheck::needed(&skills) && access.can("tools.shell") {
+            extra.push(std::sync::Arc::new(hal_tools::skills::SkillCheck::new(
+                skills,
+            )));
+        }
+    }
+    if access.org {
+        let off = access.off_list();
+        if !off.is_empty() {
+            notes.push(format!(
+                "your org role ({}) has these turned off: {}",
+                access.role.as_deref().unwrap_or("?"),
+                off.join(", ")
+            ));
+        }
+        if access.source == "cache" {
+            notes.push("org server unreachable: using your role's last known permissions".into());
+        }
+    }
+    let mut builtin_off = vec![];
+    if !access.can("tools.shell") {
+        builtin_off.push("bash");
+    }
+    if !access.can("tools.edit") {
+        builtin_off.extend(["write_file", "edit_file"]);
     }
     let mut policy = Policy::new(sandbox.masked.clone());
     policy.headless = headless && !args.yes;
@@ -759,7 +832,7 @@ pub async fn build_agent_with(
 
     let mut agent = Agent::new(
         provider,
-        Registry::builtin().with(extra),
+        Registry::builtin().without(&builtin_off).with(extra),
         ctx,
         policy,
         acfg,
@@ -781,9 +854,10 @@ pub async fn build_agent_with(
         agent.set_route(r);
     }
     agent.notes = notes;
+    agent.set_skills_index(skills_index);
     // The team's playbook and routing switch, accepted in the console
     // (findings/00 §8). Fetched once, so the prompt cache holds all session.
-    if own_identity && let Some(team) = gateway::team_state().await {
+    if let Some(team) = team {
         if !team.playbook.is_empty() {
             agent.set_playbook(team.playbook);
         }
@@ -800,6 +874,7 @@ pub async fn build_agent_with(
     match engine.as_str() {
         "hal" => {}
         "claude-code" | "claude_code" | "cc" => {
+            access.require("bridge.claude_code", "the Claude Code engine")?;
             let claude = which("claude").context(
                 "--engine claude-code needs the `claude` CLI on PATH (https://claude.com/claude-code)",
             )?;
@@ -920,4 +995,64 @@ fn which(name: &str) -> Option<PathBuf> {
                 .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
                 .unwrap_or(false)
         })
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SkillsCmd {
+    /// List the skills this workspace loads (the default).
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print one skill's playbook.
+    Show { name: String },
+}
+
+async fn skills_cmd(cmd: Option<SkillsCmd>) -> Result<()> {
+    use hal_tools::skills;
+    let ws = workspace(&None)?;
+    let (all, bad) = skills::discover(&ws, skills::user_dir().as_deref());
+    let access = access::resolve(None).await?;
+    let (shown, gated): (Vec<_>, Vec<_>) = all
+        .into_iter()
+        .partition(|s| s.functions.iter().all(|f| access.can(f)));
+    match cmd.unwrap_or(SkillsCmd::List { json: false }) {
+        SkillsCmd::List { json: true } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "skills": shown, "not_allowed": gated, "errors": bad,
+                }))?
+            );
+        }
+        SkillsCmd::List { json: false } => {
+            for s in &shown {
+                let src = format!("{:?}", s.source).to_lowercase();
+                let chk = if s.check.is_some() { "  [check]" } else { "" };
+                println!("{:<14} {:<8} {}{chk}", s.name, src, s.description);
+            }
+            for s in &gated {
+                println!(
+                    "{:<14} {:<8} (not allowed for your org role: needs {})",
+                    s.name,
+                    "",
+                    s.functions.join(", ")
+                );
+            }
+            for b in &bad {
+                eprintln!("hal: skipped {b}");
+            }
+        }
+        SkillsCmd::Show { name } => {
+            let s = shown
+                .iter()
+                .find(|s| s.name == name)
+                .with_context(|| format!("no skill {name} (see `hal skills`)"))?;
+            if let Some(c) = &s.credit {
+                println!("<!-- from {c} -->");
+            }
+            println!("{}", s.body);
+        }
+    }
+    Ok(())
 }

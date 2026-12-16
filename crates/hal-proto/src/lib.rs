@@ -7,6 +7,7 @@
 //! unchanged, which preserved thinking and compaction require.
 
 pub mod functions;
+pub mod verdict;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

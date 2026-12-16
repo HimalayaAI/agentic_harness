@@ -11,6 +11,7 @@ pub mod bash;
 pub mod commons;
 pub mod fs;
 pub mod mcp;
+pub mod skills;
 pub mod todo;
 
 use async_trait::async_trait;
@@ -222,6 +223,14 @@ impl Registry {
         self.tools.extend(extra);
         self.tools
             .sort_by(|a, b| a.spec().def.name.cmp(&b.spec().def.name));
+        self
+    }
+
+    /// Drop tools by name (what an org role can't use). Call before the
+    /// session starts, like `with`.
+    pub fn without(mut self, names: &[&str]) -> Self {
+        self.tools
+            .retain(|t| !names.contains(&t.spec().def.name.as_str()));
         self
     }
 

@@ -347,10 +347,15 @@ fn uuid_like(s: &str) -> bool {
         })
 }
 
-/// What the team has accepted: its playbook and routing switch.
+/// What the team has accepted (its playbook and routing switch), and what
+/// the caller's org role may use.
+#[derive(Debug, Clone, Default)]
 pub struct TeamState {
     pub playbook: Vec<String>,
     pub routine_local: bool,
+    pub role: Option<String>,
+    /// None from servers that predate org roles.
+    pub grants: Option<std::collections::BTreeMap<String, hal_proto::functions::Grant>>,
 }
 
 /// `/v1/hal/me` for the team state (None when not logged in or unreachable
@@ -393,6 +398,8 @@ pub async fn team_state_with(base: &str, token: &str) -> Option<TeamState> {
             })
             .unwrap_or_default(),
         routine_local: v["routine_local"] == true,
+        role: v["role"].as_str().map(str::to_string),
+        grants: serde_json::from_value(v["grants"].clone()).ok(),
     })
 }
 
