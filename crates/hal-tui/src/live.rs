@@ -40,6 +40,8 @@ pub enum Action {
     SavePrefs(crate::models::Prefs),
     /// Load a live panel (`/skills`, `/settings`, …).
     OpenPanel(String, Option<String>),
+    /// Make a change from a panel row: (panel, key, values).
+    ApplyPanel(String, String, Vec<String>),
     /// `/effort LEVEL` (None: the model's default).
     Effort(Option<String>),
 }
@@ -1125,10 +1127,16 @@ impl Live {
         }
         // A live panel has the keyboard.
         if let Some(v) = self.panel.as_mut() {
-            if v.on_key(k) {
-                self.panel = None;
-            }
-            return Action::None;
+            return match v.on_key(k) {
+                crate::panels::PanelKey::Close => {
+                    self.panel = None;
+                    Action::None
+                }
+                crate::panels::PanelKey::Apply { key, values } => {
+                    Action::ApplyPanel(v.name.clone(), key, values)
+                }
+                crate::panels::PanelKey::None => Action::None,
+            };
         }
         // The model picker has the keyboard.
         if let Some(p) = self.model_picker.as_mut() {
@@ -1352,7 +1360,7 @@ impl Live {
             return Action::Effort(Some(level));
         }
         if self.panel_names.iter().any(|n| n == name) {
-            self.panel = Some(crate::panels::View::new(name));
+            self.panel = Some(crate::panels::View::new(name).with_arg(rest.clone()));
             return Action::OpenPanel(name.to_string(), rest);
         }
         if let Some(what) = NOT_BUILT.iter().find(|(n, _)| *n == name).map(|(_, w)| *w) {
@@ -1871,7 +1879,26 @@ mod tests {
             Action::OpenPanel("commons".into(), Some("tokenizer eval".into()))
         );
         assert_eq!(l.panel.as_ref().map(|v| v.name.as_str()), Some("commons"));
-        // Keys go to the panel; esc closes it.
+        assert_eq!(
+            l.panel.as_ref().and_then(|v| v.arg.as_deref()),
+            Some("tokenizer eval")
+        );
+        // Keys go to the panel: a row's change becomes an ApplyPanel for
+        // the app to save; esc closes it.
+        l.panel.as_mut().unwrap().loaded(crate::panels::Panel {
+            sections: vec![crate::panels::Section::new("Look").choice(
+                "theme",
+                "theme",
+                &["dark", "light"],
+                "dark",
+                "",
+            )],
+            ..Default::default()
+        });
+        assert_eq!(
+            l.on_key(key(KeyCode::Right)),
+            Action::ApplyPanel("commons".into(), "theme".into(), vec!["light".into()])
+        );
         assert_eq!(l.on_key(key(KeyCode::Esc)), Action::None);
         assert!(l.panel.is_none());
         assert_eq!(l.slash("/effort high"), Action::Effort(Some("high".into())));

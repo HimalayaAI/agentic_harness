@@ -1,7 +1,7 @@
 //! `hal verify`: set up and run a repo's verification pyramid by hand, the
 //! same checks HAL runs before a turn that changed files may end.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use hal_tools::verify::{self, Layer, Pipeline, Rule};
 use hal_tools::{Tool, ToolCtx};
@@ -85,12 +85,14 @@ fn toml_list(v: &[String]) -> String {
     )
 }
 
-fn init(ws: &Path) -> Result<i32> {
+/// Write the starter files (never overwrites); what happened, line by line.
+pub fn init(ws: &Path) -> Result<Vec<String>> {
+    let mut out = vec![];
     let dir = Pipeline::dir(ws);
     std::fs::create_dir_all(&dir)?;
     let vp = dir.join("verify.toml");
     if vp.exists() {
-        println!("kept {} (already there)", vp.display());
+        out.push(format!("kept {} (already there)", vp.display()));
     } else {
         let (st, tests) = verify::detect(ws);
         let s = format!(
@@ -105,12 +107,14 @@ fn init(ws: &Path) -> Result<i32> {
             toml_list(&tests)
         );
         std::fs::write(&vp, s)?;
-        println!("wrote {}", vp.display());
+        out.push(format!("wrote {}", vp.display()));
         if st.is_empty() && tests.is_empty() {
-            println!("  found no lint or test setup: add the commands that prove a change works");
+            out.push(
+                "  found no lint or test setup: add the commands that prove a change works".into(),
+            );
         } else {
             for c in st.iter().chain(&tests) {
-                println!("  {c}");
+                out.push(format!("  {c}"));
             }
         }
     }
@@ -120,14 +124,161 @@ fn init(ws: &Path) -> Result<i32> {
     ] {
         let p = dir.join(name);
         if p.exists() {
-            println!("kept {}", p.display());
+            out.push(format!("kept {}", p.display()));
         } else {
             std::fs::write(&p, body)?;
-            println!("wrote {}", p.display());
+            out.push(format!("wrote {}", p.display()));
         }
     }
-    println!("commit .hal/ so everyone (and every agent) gets the same checks");
-    Ok(0)
+    Ok(out)
+}
+
+/// Edits to a repo's `.hal/` files from the TUI. Each keeps the file's
+/// comments and is checked by loading the pipeline again.
+pub mod edit {
+    use super::*;
+    use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
+
+    fn open(ws: &Path, file: &str) -> Result<(std::path::PathBuf, DocumentMut)> {
+        let p = Pipeline::dir(ws).join(file);
+        let s = std::fs::read_to_string(&p).unwrap_or_default();
+        let d = s
+            .parse::<DocumentMut>()
+            .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+        Ok((p, d))
+    }
+
+    fn save(ws: &Path, p: &Path, d: &DocumentMut) -> Result<()> {
+        std::fs::create_dir_all(p.parent().unwrap())?;
+        let before = std::fs::read_to_string(p).ok();
+        std::fs::write(p, d.to_string())?;
+        let check = Pipeline::load(ws, None);
+        if let Some(e) = check.problems.first() {
+            match before {
+                Some(b) => std::fs::write(p, b)?,
+                None => std::fs::remove_file(p)?,
+            }
+            bail!("not saved: {e}");
+        }
+        Ok(())
+    }
+
+    fn layer_key(layer: &str) -> Result<&'static str> {
+        Ok(match layer {
+            "static" | "static analysis" => "static",
+            "tests" => "tests",
+            "runtime" | "runtime checks" => "runtime",
+            o => bail!("no layer {o} (static, tests or runtime)"),
+        })
+    }
+
+    pub fn add_check(ws: &Path, layer: &str, cmd: &str) -> Result<()> {
+        let cmd = cmd.trim();
+        if cmd.is_empty() {
+            bail!("type the command that runs the check");
+        }
+        let (p, mut d) = open(ws, "verify.toml")?;
+        let t = d
+            .entry(layer_key(layer)?)
+            .or_insert_with(|| Item::Table(Table::new()))
+            .as_table_mut()
+            .context("not a table")?;
+        let arr = t
+            .entry("commands")
+            .or_insert_with(|| value(Array::new()))
+            .as_array_mut()
+            .context("commands isn't a list")?;
+        if arr.iter().any(|v| v.as_str() == Some(cmd)) {
+            bail!("that check is already there");
+        }
+        arr.push(cmd);
+        save(ws, &p, &d)
+    }
+
+    pub fn remove_check(ws: &Path, layer: &str, cmd: &str) -> Result<()> {
+        let (p, mut d) = open(ws, "verify.toml")?;
+        let arr = d
+            .get_mut(layer_key(layer)?)
+            .and_then(|t| t.get_mut("commands"))
+            .and_then(Item::as_array_mut)
+            .context("no such check in .hal/verify.toml (test_cmd comes from config)")?;
+        let before = arr.len();
+        arr.retain(|v| v.as_str() != Some(cmd));
+        if arr.len() == before {
+            bail!("no such check in .hal/verify.toml (test_cmd comes from config)");
+        }
+        save(ws, &p, &d)
+    }
+
+    pub fn set_attempts(ws: &Path, n: i64) -> Result<()> {
+        let (p, mut d) = open(ws, "verify.toml")?;
+        d["max_attempts"] = value(n.clamp(1, 10));
+        save(ws, &p, &d)
+    }
+
+    fn remove_from(ws: &Path, file: &str, list: &str, key: &str, id: &str) -> Result<()> {
+        let (p, mut d) = open(ws, file)?;
+        let arr = d
+            .get_mut(list)
+            .and_then(Item::as_array_of_tables_mut)
+            .with_context(|| format!("nothing to remove in .hal/{file}"))?;
+        let before = arr.len();
+        arr.retain(|t| t.get(key).and_then(|v| v.as_str()) != Some(id));
+        if arr.len() == before {
+            bail!("no {id} in .hal/{file}");
+        }
+        save(ws, &p, &d)
+    }
+
+    pub fn remove_rule(ws: &Path, id: &str) -> Result<()> {
+        remove_from(ws, "rules.toml", "rule", "id", id)
+    }
+
+    pub fn remove_feature(ws: &Path, name: &str) -> Result<()> {
+        remove_from(ws, "features.toml", "feature", "name", name)
+    }
+
+    pub fn globs(s: &str) -> Vec<String> {
+        s.split([',', ' '])
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    pub fn add_feature(ws: &Path, name: &str, how: &str, paths: &str, proof: &str) -> Result<()> {
+        let (name, proof) = (name.trim(), proof.trim());
+        if name.is_empty() || proof.is_empty() {
+            bail!("a feature needs a name and a proof command");
+        }
+        let paths = globs(paths);
+        if paths.is_empty() {
+            bail!("list the paths (globs) the feature lives in, e.g. src/auth/**");
+        }
+        let (p, mut d) = open(ws, "features.toml")?;
+        let arr = d
+            .entry("feature")
+            .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+            .as_array_of_tables_mut()
+            .context("feature isn't a list of tables")?;
+        if arr
+            .iter()
+            .any(|t| t.get("name").and_then(|v| v.as_str()) == Some(name))
+        {
+            bail!("there's already a feature named {name}");
+        }
+        let mut t = Table::new();
+        t.insert("name", value(name));
+        t.insert("how", value(how.trim()));
+        let mut a = Array::new();
+        for g in &paths {
+            a.push(g.as_str());
+        }
+        t.insert("paths", value(a));
+        t.insert("proof", value(proof));
+        arr.push(t);
+        save(ws, &p, &d)
+    }
 }
 
 fn show(p: &Pipeline) {
@@ -299,7 +450,13 @@ pub async fn verify_cmd(cmd: Option<VerifyCmd>) -> Result<i32> {
     let test_cmd = crate::config::load(&ws)?.test_cmd;
     let p = Pipeline::load(&ws, test_cmd.as_deref());
     match cmd.unwrap_or(VerifyCmd::Run { all: false }) {
-        VerifyCmd::Init => init(&ws),
+        VerifyCmd::Init => {
+            for l in init(&ws)? {
+                println!("{l}");
+            }
+            println!("commit .hal/ so everyone (and every agent) gets the same checks");
+            Ok(0)
+        }
         VerifyCmd::Show => {
             show(&p);
             Ok(0)

@@ -85,6 +85,7 @@ enum UiMsg {
     Picked(Result<(models::Pick, Arc<dyn hal_providers::Provider>, String), String>),
     Added(Result<String, String>),
     Panel(String, panels::Panel),
+    Applied(String, Result<panels::Applied, String>),
 }
 
 /// `/home/u/code/x` → `~/code/x`.
@@ -567,6 +568,20 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                                 });
                             }
                         }
+                        Action::ApplyPanel(name, key, values) => {
+                            if let Some(src) = panel_source.clone() {
+                                let tx = ui_tx.clone();
+                                let arg = app.panel.as_ref().and_then(|v| v.arg.clone());
+                                tokio::spawn(async move {
+                                    let r = src.apply(&name, &key, values).await;
+                                    let _ = tx.send(UiMsg::Applied(name.clone(), r));
+                                    // Reload: shows what was saved (or puts a
+                                    // refused change back).
+                                    let p = src.panel(&name, arg).await;
+                                    let _ = tx.send(UiMsg::Panel(name, p));
+                                });
+                            }
+                        }
                         Action::Effort(e) => { let _ = cmd_tx.send(Cmd::SetEffort(e)); }
                         Action::SavePrefs(p) => {
                             if let Some(src) = &model_source { src.save_prefs(&p); }
@@ -601,7 +616,17 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                     }
                     UiMsg::Panel(name, p) => {
                         if let Some(v) = app.panel.as_mut().filter(|v| v.name == name) {
-                            v.panel = Some(p);
+                            v.loaded(p);
+                        }
+                    }
+                    UiMsg::Applied(name, r) => {
+                        if let Ok(a) = &r
+                            && let Some(e) = a.effort.clone()
+                        {
+                            let _ = cmd_tx.send(Cmd::SetEffort(e));
+                        }
+                        if let Some(v) = app.panel.as_mut().filter(|v| v.name == name) {
+                            v.applied(&r);
                         }
                     }
                     UiMsg::Added(Err(e)) => {

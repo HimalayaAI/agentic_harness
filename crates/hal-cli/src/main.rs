@@ -2,6 +2,7 @@
 
 mod access;
 mod config;
+mod config_edit;
 mod eco;
 mod eco_tools;
 mod eval;

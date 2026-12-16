@@ -228,6 +228,16 @@ Who may see what (roles, teams, sealed teams, guests) is decided in one place, `
 
 Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/summit`, `/pack` and `/batch` aren't built yet and say so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
 
+The panels are editable in place. `↑↓` selects a row, `←→` changes a choice (it saves at once), and `enter` edits a value, opens a row's actions or opens a form. Each change is written to your config, keeping your comments, and checked before it's saved. Then the panel reloads to show it. What you can change:
+- `/settings`: theme and accent (applied at once), backend, effort (applies to the running session), local server URL, escalation to Claude, the session budget, the mode HAL starts in, sandbox, network, embeddings, and on the org plan session sync and switching plans.
+- `/mcp`: add a server, trust its tools, remove it.
+- `/verify`: set up checks, add or remove checks, rules and features, and set the attempt count.
+- `/commons`: mark a finding verified, or retire it.
+- `/chiya`: run a job now, or stop its schedule.
+- `/admin`: change someone's role.
+
+Changes HAL can't apply to a running session (backend, sandbox, new MCP servers) say "from your next session".
+
 Approvals: `1` (or `enter`) allows once. `2` allows for this session, and the dialog shows the exact pattern being granted. `3` or `esc` declines; type first to tell HAL what to do instead.
 
 ## Layout

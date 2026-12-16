@@ -54,6 +54,24 @@ pub async fn status(cfg: &crate::config::FileConfig) -> Vec<ServerStatus> {
     out
 }
 
+/// Pin a server's current tool definitions without printing (the TUI).
+/// Returns how many tools are now trusted.
+pub async fn trust(cfg: &crate::config::FileConfig, server: &str) -> Result<usize> {
+    let servers = cfg.mcp.servers.clone().unwrap_or_default();
+    let s = servers
+        .get(server)
+        .with_context(|| format!("no MCP server named {server} in your config"))?;
+    let conn = mcp::connect(server, s).await.map_err(anyhow::Error::msg)?;
+    let tools = mcp::list_tools(&conn).await.map_err(anyhow::Error::msg)?;
+    if tools.is_empty() {
+        bail!("{server} lists no tools");
+    }
+    let mut pins = Pins::load();
+    pins.trust(server, &tools);
+    pins.save()?;
+    Ok(tools.len())
+}
+
 pub async fn run(cmd: McpCmd) -> Result<i32> {
     let ws = crate::workspace(&None)?;
     let cfg = crate::config::load(&ws)?;

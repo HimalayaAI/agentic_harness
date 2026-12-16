@@ -122,6 +122,18 @@ impl Client {
 }
 
 /// GET an admin endpoint with your login (for the TUI's /admin panel).
+/// Give someone a different role (admins only).
+pub async fn admin_set_role(email: &str, role: &str) -> Result<()> {
+    Client::from_env()?
+        .call(
+            reqwest::Method::PUT,
+            "/admin/users/role",
+            Some(serde_json::json!({"email": email, "role": role})),
+        )
+        .await?;
+    Ok(())
+}
+
 pub async fn admin_get(path: &str) -> Result<Value> {
     Client::from_env()?
         .call(reqwest::Method::GET, path, None)
