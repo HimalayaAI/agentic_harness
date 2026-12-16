@@ -79,6 +79,20 @@ hal setup --theme light --accent violet
   ```
 - *Organization*: the org server's Commons (shared, team-scoped, reviewed in the console).
 
+**Connections** (`hal eco`) are the rest of your ecosystem: model servers (OpenAI-compatible, Anthropic, Ollama), other agent harnesses (Claude Code and Codex, run read-only), HTTP agents (OpenAI-chat or plain JSON) and read-only data services. Each plan keeps its own list in its config folder, with keys in a separate `eco.keys` (mode 0600, hidden from the sandbox).
+
+```bash
+hal eco add tarka --kind openai --url https://tarka.example/v1 --key - <<< "$KEY"
+hal eco add laptop --kind ollama --note "GPU box"
+hal eco add himmy --kind agent --url http://himmy.local/chat --protocol json --request-field message --response-field reply
+hal eco add evals --kind data --url http://evals.local/api
+hal eco test tarka        # verdict + what was learned (models, latency), pinned to the config's hash
+hal eco list | models NAME | ask NAME "question" | remove NAME
+hal --provider tarka --model some-model     # run HAL itself on a connection
+```
+
+A test's verdict holds only for the config it tested: change the URL, model or key and it becomes *unverified* until you test again. On the individual plan, what a test learned is also saved as a finding (checked by script, t2), so the agent knows how to use each connection. The agent gets `eco_list`, `eco_ask` and `eco_fetch`. Every answer from another system comes back fenced and labelled as a claim to check, not proof, and each call asks for your approval.
+
 **Skills** are short playbooks the agent loads when a task calls for one. The built-in set comes from several open agent "stacks" ([findings/10](findings/10-agent-stack-principles.md)): investigate, plan-review, review, prove-it, research, wiki and retro. Add your own as `~/.config/hal/skills/<name>/SKILL.md` or `<repo>/.hal/skills/<name>/SKILL.md`. A skill can carry a `check:` command; its exit code is the verdict (0 pass, 77 unverified, 126/127 blocked, anything else fail), and it runs only in the sandbox. `hal skills` lists what's loaded.
 
 **Roles** (organization plan). Admins decide what each role may use: every function is *on*, *off* (shown but refused, with the reason) or *hidden*. The built-in roles are admin, member, guest and runner, and admins can add their own:

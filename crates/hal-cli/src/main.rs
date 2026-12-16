@@ -2,6 +2,8 @@
 
 mod access;
 mod config;
+mod eco;
+mod eco_tools;
 mod eval;
 mod findings;
 mod gateway;
@@ -47,6 +49,9 @@ pub struct RunArgs {
     pub backend: Option<String>,
     #[arg(long, short = 'm', env = "HAL_MODEL", global = true)]
     pub model: Option<String>,
+    /// Run on a model-server connection from `hal eco` (openai, anthropic or ollama kind).
+    #[arg(long, env = "HAL_PROVIDER", global = true)]
+    pub provider: Option<String>,
     /// Override the backend URL (Anthropic API / HAL gateway, or local server `/v1` URL).
     #[arg(long, global = true)]
     pub base_url: Option<String>,
@@ -169,6 +174,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<SkillsCmd>,
     },
+    /// Connections to your ecosystem: model servers, agent harnesses, HTTP agents, data services.
+    Eco {
+        #[command(subcommand)]
+        cmd: eco::EcoCmd,
+    },
     /// Your findings (individual plan): list, search, verify, invalidate, lint, log.
     Findings {
         #[command(subcommand)]
@@ -249,6 +259,7 @@ async fn run(cli: Cli) -> Result<i32> {
         Some(Cmd::Setup(a)) => profile::setup(a).await,
         Some(Cmd::Skills { cmd }) => skills_cmd(cmd).await.map(|()| 0),
         Some(Cmd::Findings { cmd }) => findings::cli(cmd).await,
+        Some(Cmd::Eco { cmd }) => eco::cli(cmd).await,
         Some(Cmd::Eval {
             dir,
             filter,
@@ -463,6 +474,10 @@ pub async fn build_provider(
     cfg: &config::FileConfig,
     verbose: bool,
 ) -> Result<(Arc<dyn Provider>, String)> {
+    if let Some(name) = &args.provider {
+        let eco = eco::Eco::load()?;
+        return eco::provider(&eco, name, args.model.clone(), cfg, verbose).await;
+    }
     let creds = gateway::load_credentials();
     let own_key = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
         .iter()
@@ -508,51 +523,64 @@ pub async fn build_provider(
                 })?,
             };
             let key = std::env::var("HAL_LOCAL_API_KEY").ok();
-            // Ollama: native API with an auto-tuned context window.
-            if key.is_none() && hal_providers::local::ollama::detect(&base).await {
-                use hal_providers::local::ollama::{Ollama, OllamaOpts};
-                use hal_providers::local::tune::{KvType, TuneOpts};
-                let mut tune = TuneOpts {
-                    override_ctx: cfg.local.num_ctx,
-                    ..TuneOpts::default()
-                };
-                if let Some(m) = cfg.local.max_ctx {
-                    tune.max_ctx = m;
-                }
-                if let Some(k) = cfg.local.kv_cache_type.as_deref() {
-                    tune.kv_type = KvType::parse(k).with_context(|| {
-                        format!("local.kv_cache_type '{k}' (f16 | q8_0 | q4_0)")
-                    })?;
-                }
-                let p = Ollama::connect(
-                    &base,
-                    &model,
-                    OllamaOpts {
-                        tune,
-                        think: cfg.local.think,
-                    },
-                )
-                .await
-                .map_err(|e| anyhow::anyhow!("{}", e.message))?;
-                if verbose {
-                    eprintln!("hal: local {model}: {}", p.plan.summary());
-                    for w in &p.plan.warnings {
-                        eprintln!("hal: note: {w}");
-                    }
-                }
-                return Ok((Arc::new(p), model));
-            }
-            let ctx = cfg
-                .local
-                .num_ctx
-                .or(hal_providers::local::discover_context(&base).await);
-            Ok((
-                Arc::new(OpenAiCompat::new(&base, key, format!("local@{base}")).with_context(ctx)),
-                model,
-            ))
+            local_provider(&base, key, model, cfg, verbose, "local").await
         }
         o => bail!("unknown backend '{o}' (anthropic | local)"),
     }
+}
+
+/// A provider for an OpenAI-compatible server at `base` (`.../v1`): Ollama's
+/// native API with an auto-tuned context window when it's Ollama and there's
+/// no key, else plain OpenAI-compatible.
+pub async fn local_provider(
+    base: &str,
+    key: Option<String>,
+    model: String,
+    cfg: &config::FileConfig,
+    verbose: bool,
+    label: &str,
+) -> Result<(Arc<dyn Provider>, String)> {
+    // Ollama: native API with an auto-tuned context window.
+    if key.is_none() && hal_providers::local::ollama::detect(base).await {
+        use hal_providers::local::ollama::{Ollama, OllamaOpts};
+        use hal_providers::local::tune::{KvType, TuneOpts};
+        let mut tune = TuneOpts {
+            override_ctx: cfg.local.num_ctx,
+            ..TuneOpts::default()
+        };
+        if let Some(m) = cfg.local.max_ctx {
+            tune.max_ctx = m;
+        }
+        if let Some(k) = cfg.local.kv_cache_type.as_deref() {
+            tune.kv_type = KvType::parse(k)
+                .with_context(|| format!("local.kv_cache_type '{k}' (f16 | q8_0 | q4_0)"))?;
+        }
+        let p = Ollama::connect(
+            base,
+            &model,
+            OllamaOpts {
+                tune,
+                think: cfg.local.think,
+            },
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        if verbose {
+            eprintln!("hal: local {model}: {}", p.plan.summary());
+            for w in &p.plan.warnings {
+                eprintln!("hal: note: {w}");
+            }
+        }
+        return Ok((Arc::new(p), model));
+    }
+    let ctx = cfg
+        .local
+        .num_ctx
+        .or(hal_providers::local::discover_context(base).await);
+    Ok((
+        Arc::new(OpenAiCompat::new(base, key, format!("{label}@{base}")).with_context(ctx)),
+        model,
+    ))
 }
 
 /// The Claude provider from the user's credentials: a HAL gateway login,
@@ -688,7 +716,9 @@ pub async fn build_agent_with(
         Some(p) => p,
         None => build_provider(args, &cfg, !args.json).await?,
     };
-    if provider.kind() == hal_providers::ProviderKind::OpenAiCompat {
+    if args.provider.is_some() {
+        access.require("eco", "running on a connection (--provider)")?;
+    } else if provider.kind() == hal_providers::ProviderKind::OpenAiCompat {
         access.require("local_models", "running local models")?;
     }
 
@@ -772,6 +802,16 @@ pub async fn build_agent_with(
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSearch::new()));
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsGet::new()));
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSave::new()));
+    }
+    // The user's connections (hal eco): list / ask / fetch.
+    if access.can("eco") {
+        match eco::Eco::load() {
+            Ok(e) => extra.extend(eco_tools::tools(
+                std::sync::Arc::new(e),
+                access.can("bridge.claude_code"),
+            )),
+            Err(e) => notes.push(format!("connections unavailable: {e:#}")),
+        }
     }
     // Skills (findings/10 R7): built in, the user's, the project's; those
     // needing a function the role lacks are left out.

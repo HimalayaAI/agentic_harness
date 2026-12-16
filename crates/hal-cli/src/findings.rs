@@ -583,6 +583,66 @@ impl LocalStore {
         Ok(n > 0)
     }
 
+    /// What `hal eco test` learned about a connection, as a finding: checked
+    /// by a script (t2) when the probe passed, pinned to the connection's
+    /// config hash. Earlier findings about the same connection go stale.
+    pub async fn record_adapter(&self, name: &str, l: &crate::eco::Learned) -> Result<String> {
+        let body = format!(
+            "{}\n\nVerdict: {} ({}).\nEvidence: {}",
+            l.usage,
+            l.check.verdict.as_str(),
+            l.check.pinned.as_deref().unwrap_or(""),
+            l.check.evidence
+        );
+        let saved = self
+            .save_json(&json!({
+                "title": format!("Using the {name} connection"),
+                "question": format!("How do I use the {name} connection?"),
+                "body": body,
+                "kind": "fact",
+                "fresh": "fast",
+                "tags": ["eco", name],
+                "context_key": {"adapter": name, "config": l.config_hash},
+                "sources": [{"kind": "adapter", "ref": name, "pinned": l.config_hash}],
+                "provenance": {"harness": format!("hal {}", env!("CARGO_PKG_VERSION")), "by": "hal eco test"},
+            }))
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let id = saved["id"].as_str().unwrap_or("").to_string();
+        self.confirm(&id).await?;
+        let (trust, verdict) = (
+            if l.check.verdict.is_pass() { 2 } else { 0 },
+            l.check.verdict.as_str(),
+        );
+        sqlx::query(
+            "UPDATE findings SET trust = MAX(trust, ?), verdict = ?, pinned = ?, verify_method = 'hal eco test',
+                    last_verified_at = ? WHERE id = ?",
+        )
+        .bind(trust)
+        .bind(verdict)
+        .bind(&l.check.pinned)
+        .bind(now())
+        .bind(&id)
+        .execute(&self.pool)
+        .await?;
+        let stale = sqlx::query(
+            "UPDATE findings SET status = 'stale'
+              WHERE id <> ? AND status = 'active' AND json_extract(context_key, '$.adapter') = ?",
+        )
+        .bind(&id)
+        .bind(name)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        self.log(
+            "check",
+            Some(&id),
+            json!({"check": l.check, "superseded": stale}),
+        )
+        .await?;
+        Ok(id)
+    }
+
     pub async fn list(&self, all: bool) -> Result<Vec<Value>> {
         let rows = sqlx::query(if all {
             "SELECT * FROM findings ORDER BY recorded_at DESC"

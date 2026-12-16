@@ -87,6 +87,7 @@ pub fn default_masked() -> Vec<PathBuf> {
         ".claude",
         ".config/hal/credentials",
         ".config/hal/orgs",
+        ".config/hal/individual",
         ".local/share/keyrings",
     ]
     .iter()
