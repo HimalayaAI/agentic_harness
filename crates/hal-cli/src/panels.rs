@@ -1,0 +1,1396 @@
+//! The TUI's live panels: `/skills`, `/settings`, `/commons`, `/mcp`,
+//! `/chiya` and `/admin`, filled from the same places the `hal` commands
+//! read. Org-only data says so on the individual plan instead of showing
+//! anything made up.
+
+use crate::access::Access;
+use crate::config::FileConfig;
+use async_trait::async_trait;
+use hal_tui::panels::{Applied, Panel, PanelSource, Section, Tone, cell, field, item};
+use serde_json::Value;
+use std::path::PathBuf;
+
+pub struct CliPanels {
+    ws: PathBuf,
+    cfg: FileConfig,
+    access: Access,
+}
+
+impl CliPanels {
+    pub fn new(ws: PathBuf, cfg: FileConfig, access: Access) -> Self {
+        Self { ws, cfg, access }
+    }
+
+    /// The config as it is now (panels change it).
+    fn cfg(&self) -> FileConfig {
+        crate::config::load(&self.ws).unwrap_or_else(|_| self.cfg.clone())
+    }
+}
+
+const NEXT: &str = "from your next session";
+
+fn hint(cmd: &str, what: &str) -> (String, String) {
+    (cmd.into(), what.into())
+}
+
+fn path(p: Option<PathBuf>) -> String {
+    p.map(|p| {
+        let s = p.display().to_string();
+        match dirs::home_dir() {
+            Some(h) => s.replacen(&h.display().to_string(), "~", 1),
+            None => s,
+        }
+    })
+    .unwrap_or_else(|| "?".into())
+}
+
+fn org_only(what: &str) -> Section {
+    Section::new("Organization plan only").note(format!(
+        "{what} live on your organization's HAL server. You're on the individual plan, so there's nothing to show. To join an org: `hal setup --mode organization --invite <link>`, or `hal login <server>`."
+    ))
+}
+
+#[async_trait]
+impl PanelSource for CliPanels {
+    fn has(&self, name: &str) -> bool {
+        match name {
+            "skills" | "settings" | "commons" | "verify" => true,
+            "mcp" => self.access.can("mcp"),
+            "chiya" => self.access.can("jobs"),
+            "admin" => true,
+            _ => false,
+        }
+    }
+
+    async fn panel(&self, name: &str, arg: Option<String>) -> Panel {
+        match name {
+            "skills" => self.skills(),
+            "settings" => self.settings(),
+            "commons" => self.commons(arg).await,
+            "mcp" => self.mcp().await,
+            "chiya" => self.chiya().await,
+            "admin" => self.admin().await,
+            "verify" => self.verify(),
+            _ => Panel::default(),
+        }
+    }
+
+    async fn apply(&self, name: &str, key: &str, values: Vec<String>) -> Result<Applied, String> {
+        let v0 = values.first().cloned().unwrap_or_default();
+        let r = match name {
+            "settings" => self.apply_settings(key, &v0),
+            "mcp" => self.apply_mcp(key, &values).await,
+            "verify" => self.apply_verify(key, &values),
+            "commons" => self.apply_commons(key, &v0).await,
+            "chiya" => self.apply_chiya(key, &v0).await,
+            "admin" => self.apply_admin(key, &v0).await,
+            _ => Err(anyhow::anyhow!("this panel can't change anything")),
+        };
+        r.map_err(|e| format!("{e:#}"))
+    }
+}
+
+impl CliPanels {
+    fn verify(&self) -> Panel {
+        use hal_tools::verify::Pipeline;
+        use hal_tui::panels::Control;
+        let cfg = self.cfg();
+        let p = Pipeline::load(&self.ws, cfg.test_cmd.as_deref());
+        let mut sections = vec![];
+        if !p.problems.is_empty() {
+            let mut s = Section::new("Couldn't read");
+            for e in &p.problems {
+                s = s.row(vec![cell(e, Tone::Bad)]);
+            }
+            sections.push(s);
+        }
+        let rm = |what: &str, key: String| Control::Action {
+            key,
+            confirm: Some(format!("Remove {what}?")),
+        };
+        if p.is_empty() {
+            sections.push(
+                Section::new("No checks yet")
+                    .note("Nothing verifies what HAL changes in this repo, so unattended runs are refused.")
+                    .action(
+                        "+ set up checks from this repo's lint and test setup",
+                        "init",
+                        None,
+                    ),
+            );
+        } else {
+            let attempts: Vec<String> = (1..=5).map(|n| n.to_string()).collect();
+            let attempts: Vec<&str> = attempts.iter().map(String::as_str).collect();
+            sections.push(Section::new("How hard HAL tries").choice(
+                "attempts",
+                "attempts",
+                &attempts,
+                &p.max_attempts.min(5).to_string(),
+                "fixes per turn before it stops and asks you to review",
+            ));
+            let mut layers = Section::new("Checks, cheapest first")
+                .cols(&["layer", "check"])
+                .empty("none");
+            for r in &p.rules.rule {
+                layers = layers.row_with(
+                    vec![
+                        cell("rule", Tone::Accent),
+                        cell(
+                            format!("{} · /{}/ · {}", r.id, r.pattern, r.message),
+                            Tone::Normal,
+                        ),
+                    ],
+                    rm(&format!("the rule {}", r.id), format!("rm_rule\t{}", r.id)),
+                );
+            }
+            for b in &p.rules.ban_import {
+                layers = layers.row(vec![
+                    cell("rule", Tone::Accent),
+                    cell(
+                        format!("{} may not import /{}/ · {}", b.from, b.pattern, b.message),
+                        Tone::Normal,
+                    ),
+                ]);
+            }
+            if p.rules.comments.added.as_deref() == Some("deny") {
+                layers = layers.row(vec![
+                    cell("rule", Tone::Accent),
+                    cell("no new comment lines", Tone::Normal),
+                ]);
+            }
+            for (layer, cmds) in [
+                ("static", &p.static_),
+                ("tests", &p.tests),
+                ("runtime", &p.runtime),
+            ] {
+                for c in cmds.iter() {
+                    if layer == "tests" && cfg.test_cmd.as_deref() == Some(c.as_str()) {
+                        layers = layers.row(vec![
+                            cell(layer, Tone::Accent),
+                            cell(format!("{c}  (test_cmd in config)"), Tone::Normal),
+                        ]);
+                        continue;
+                    }
+                    layers = layers.row_with(
+                        vec![cell(layer, Tone::Accent), cell(c, Tone::Normal)],
+                        rm(
+                            &format!("the check `{c}`"),
+                            format!("rm_check\t{layer}\t{c}"),
+                        ),
+                    );
+                }
+            }
+            for f in &p.features {
+                layers = layers.row_with(
+                    vec![
+                        cell("feature", Tone::Accent),
+                        cell(
+                            format!(
+                                "{} · {} · when {} changes",
+                                f.name,
+                                f.proof,
+                                f.paths.join(", ")
+                            ),
+                            Tone::Normal,
+                        ),
+                    ],
+                    rm(
+                        &format!("the feature {}", f.name),
+                        format!("rm_feature\t{}", f.name),
+                    ),
+                );
+            }
+            layers = layers.row(vec![
+                cell("you", Tone::Accent),
+                cell(
+                    "review, when a layer still fails after the attempts",
+                    Tone::Dim,
+                ),
+            ]);
+            sections.push(layers);
+        }
+        sections.push(
+            Section::new("Add")
+                .form(
+                    "+ add a check",
+                    "add_check",
+                    "add a check",
+                    vec![
+                        field(
+                            "layer",
+                            "static: lints, types · tests · runtime: drive the real thing",
+                        )
+                        .options(&["static", "tests", "runtime"]),
+                        field("command", "runs in the sandbox; exit 0 means it passed"),
+                    ],
+                )
+                .form(
+                    "+ add a rule (correct once, lint forever)",
+                    "add_rule",
+                    "add a repo rule",
+                    vec![
+                        field("id", "short-kebab-id"),
+                        field("pattern", "a regex added lines must not match"),
+                        field("message", "what to do instead"),
+                        field("bad example", "a line it must catch"),
+                        field("paths", "globs, comma separated; empty: every file"),
+                    ],
+                )
+                .form(
+                    "+ add a feature to the map",
+                    "add_feature",
+                    "add a feature",
+                    vec![
+                        field("name", "e.g. login"),
+                        field("how", "how people reach it, e.g. POST /login"),
+                        field("paths", "where it lives, e.g. src/auth/**"),
+                        field("proof", "the command that proves it works"),
+                    ],
+                ),
+        );
+        Panel {
+            title: "verification".into(),
+            subtitle: ".hal/ in this repo · applies from your next session".into(),
+            sections,
+            hints: vec![hint(
+                "hal verify run",
+                "run the checks on your uncommitted changes",
+            )],
+        }
+    }
+
+    fn apply_verify(&self, key: &str, values: &[String]) -> anyhow::Result<Applied> {
+        use crate::verify_cmd::edit;
+        let get = |i: usize| {
+            values
+                .get(i)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default()
+        };
+        let ws = &self.ws;
+        let parts: Vec<&str> = key.split('\t').collect();
+        let done = |m: String| Ok(Applied::msg(m));
+        match parts.as_slice() {
+            ["init"] => {
+                let lines = crate::verify_cmd::init(ws)?;
+                done(format!("set up .hal/ ({}); commit it", lines.len()))
+            }
+            ["attempts"] => {
+                edit::set_attempts(ws, get(0).parse().unwrap_or(3))?;
+                done(format!("up to {} attempt(s) a turn", get(0)))
+            }
+            ["rm_rule", id] => {
+                edit::remove_rule(ws, id)?;
+                done(format!("removed the rule {id}"))
+            }
+            ["rm_feature", name] => {
+                edit::remove_feature(ws, name)?;
+                done(format!("removed the feature {name}"))
+            }
+            ["rm_check", layer, cmd] => {
+                edit::remove_check(ws, layer, cmd)?;
+                done(format!("removed `{cmd}`"))
+            }
+            ["add_check"] => {
+                edit::add_check(ws, &get(0), &get(1))?;
+                done(format!("added a {} check", get(0)))
+            }
+            ["add_feature"] => {
+                edit::add_feature(ws, &get(0), &get(1), &get(2), &get(3))?;
+                done(format!("added the feature {}", get(0)))
+            }
+            ["add_rule"] => {
+                let (id, pattern, message, bad) = (get(0), get(1), get(2), get(3));
+                let re = regex::Regex::new(&pattern)
+                    .map_err(|e| anyhow::anyhow!("the pattern isn't a valid regex: {e}"))?;
+                if bad.is_empty() {
+                    anyhow::bail!("give a line the rule must catch");
+                }
+                if !re.is_match(&bad) {
+                    anyhow::bail!(
+                        "the pattern doesn't match your bad example, so it wouldn't catch it"
+                    );
+                }
+                if message.is_empty() {
+                    anyhow::bail!("say what to do instead");
+                }
+                hal_tools::verify::append_rule(
+                    ws,
+                    &hal_tools::verify::Rule {
+                        id: id.clone(),
+                        message,
+                        pattern,
+                        paths: edit::globs(&get(4)),
+                        exclude: vec![],
+                    },
+                )
+                .map_err(anyhow::Error::msg)?;
+                done(format!("added the rule {id}"))
+            }
+            _ => anyhow::bail!("unknown change {key}"),
+        }
+    }
+
+    fn skills(&self) -> Panel {
+        use hal_tools::skills::{self, Source};
+        let user = skills::user_dir();
+        let (all, problems) = skills::discover(&self.ws, user.as_deref());
+        let total = all.len();
+        let shown = skills::visible(all, |f| self.access.can(f));
+        let hidden = total - shown.len();
+        let mut s = Section::new("Loaded")
+            .note("HAL loads a skill when a task calls for it; only this index is in the prompt.")
+            .cols(&["skill", "from", "needs", "what it does"]);
+        for k in &shown {
+            let from = match k.source {
+                Source::Builtin => ("built in", Tone::Accent),
+                Source::User => ("yours", Tone::Good),
+                Source::Project => ("this repo", Tone::Warn),
+            };
+            let mut needs = k.functions.join(", ");
+            if k.check.is_some() {
+                needs = if needs.is_empty() {
+                    "check".into()
+                } else {
+                    format!("{needs}, check")
+                };
+            }
+            s = s.row(vec![
+                cell(&k.name, Tone::Strong),
+                cell(from.0, from.1),
+                cell(needs, Tone::Dim),
+                cell(&k.description, Tone::Normal),
+            ]);
+        }
+        let mut sections = vec![s];
+        if hidden > 0 {
+            sections.push(Section::new("Hidden by your role").note(format!(
+                "{hidden} skill(s) need functions your org role doesn't have."
+            )));
+        }
+        if !problems.is_empty() {
+            let mut p = Section::new("Couldn't load");
+            for e in problems {
+                p = p.row(vec![cell(e, Tone::Bad)]);
+            }
+            sections.push(p);
+        }
+        Panel {
+            title: "skills".into(),
+            subtitle: format!("{} loaded", shown.len()),
+            sections,
+            hints: vec![
+                hint("hal skills show NAME", "read a skill"),
+                hint(
+                    &format!("{}/NAME/SKILL.md", path(user)),
+                    "add your own (name, description, when, check)",
+                ),
+                hint(
+                    "<repo>/.hal/skills/NAME/SKILL.md",
+                    "a skill for everyone working in this repo",
+                ),
+            ],
+        }
+    }
+
+    fn settings(&self) -> Panel {
+        let cfg = self.cfg();
+        let prof = crate::profile::load().ok().flatten().unwrap_or_default();
+        let dep = crate::profile::current();
+        let org = dep.is_org();
+        let mut plan = Section::new("Plan");
+        plan = if prof.org_server.is_some() {
+            plan.choice(
+                "plan",
+                "plan",
+                &["individual", "organization"],
+                if org { "organization" } else { "individual" },
+                "each keeps its own data; restart hal after switching",
+            )
+        } else {
+            plan.kv(
+                "plan",
+                "individual · no restrictions, data on this machine",
+                Tone::Strong,
+            )
+        };
+        if org {
+            plan = plan
+                .kv(
+                    "server",
+                    prof.org_server
+                        .clone()
+                        .unwrap_or_else(|| "not joined yet".into()),
+                    Tone::Accent,
+                )
+                .kv(
+                    "role",
+                    self.access.role.clone().unwrap_or_else(|| "?".into()),
+                    Tone::Accent,
+                )
+                .kv("grants from", self.access.source, Tone::Dim);
+            let off = self.access.off_list();
+            if !off.is_empty() {
+                plan = plan.kv("off for you", off.join(", "), Tone::Warn);
+            }
+            let hidden = self.access.hidden();
+            if !hidden.is_empty() {
+                plan = plan.kv("hidden", hidden.join(", "), Tone::Dim);
+            }
+        }
+        let accent = hal_ui::theme::accent_label(prof.theme.accent);
+        let mut accents: Vec<&str> = hal_ui::theme::ACCENTS.iter().map(|(n, _)| *n).collect();
+        if !accents.contains(&accent.as_str()) {
+            accents.push(&accent);
+        }
+        let look = Section::new("Appearance")
+            .choice(
+                "theme",
+                "theme",
+                &["dark", "light"],
+                prof.theme.shade.label(),
+                "",
+            )
+            .choice("accent", "accent", &accents, &accent, "");
+        let claude = if crate::claude_available() {
+            ("available", Tone::Good)
+        } else {
+            (
+                "not set up · add a key in /model (ctrl+a, kind anthropic) or set ANTHROPIC_API_KEY",
+                Tone::Dim,
+            )
+        };
+        let backend = match cfg.backend.as_deref() {
+            None => "auto",
+            Some("claude" | "anthropic") => "anthropic",
+            Some(_) => "local",
+        };
+        let local = cfg.local.base_url.clone().unwrap_or_default();
+        let budget = cfg.budget_usd.map(|b| format!("{b}")).unwrap_or_default();
+        let mut models = Section::new("Models")
+            .choice(
+                "backend",
+                "backend",
+                &["auto", "anthropic", "local"],
+                backend,
+                "auto: Claude when it's set up, else local",
+            )
+            .kv("Claude", claude.0, claude.1)
+            .choice(
+                "effort",
+                "effort",
+                &["default", "low", "medium", "high", "max"],
+                cfg.anthropic.effort.as_deref().unwrap_or("default"),
+                "how hard Claude thinks; applies now",
+            )
+            .text(
+                "local server",
+                "local_url",
+                &local,
+                if local.is_empty() {
+                    "http://localhost:11434/v1 (Ollama default)"
+                } else {
+                    &local
+                },
+                "an OpenAI-compatible /v1 URL; empty: the Ollama default",
+            )
+            .choice(
+                "escalation",
+                "routing",
+                &["on", "off"],
+                if cfg.routing.enabled == Some(false) {
+                    "off"
+                } else {
+                    "on"
+                },
+                "a local model hands hard tasks to Claude",
+            )
+            .choice(
+                "escalate",
+                "routing_auto",
+                &["ask first", "automatically"],
+                if cfg.routing.auto == Some(true) {
+                    "automatically"
+                } else {
+                    "ask first"
+                },
+                "",
+            )
+            .text(
+                "session budget",
+                "budget",
+                &budget,
+                &if budget.is_empty() {
+                    "none".to_string()
+                } else {
+                    format!("${budget}")
+                },
+                "USD a session may spend on Claude; empty: no limit",
+            );
+        if let Ok(eco) = crate::eco::Eco::load() {
+            models = models.kv(
+                "connections",
+                format!("{} (/model, ctrl+a adds one)", eco.file.adapter.len()),
+                Tone::Normal,
+            );
+        }
+        let mode = cfg.mode.as_deref().unwrap_or("ask");
+        let mode = match mode {
+            "default" => "ask",
+            "acceptEdits" | "edits" => "accept-edits",
+            m => m,
+        };
+        let mut data = Section::new("Safety, data and privacy")
+            .choice(
+                "start in mode",
+                "mode",
+                &["ask", "accept-edits", "plan", "auto"],
+                mode,
+                "what HAL may do without asking (shift+tab switches it in a session)",
+            )
+            .choice(
+                "sandbox",
+                "sandbox",
+                &["on", "off"],
+                if cfg.sandbox.unwrap_or(true) {
+                    "on"
+                } else {
+                    "off"
+                },
+                "commands run in bubblewrap",
+            )
+            .choice(
+                "network in sandbox",
+                "network",
+                &["off", "allowed"],
+                if cfg.allow_network.unwrap_or(false) {
+                    "allowed"
+                } else {
+                    "off"
+                },
+                "off: only domains you approve, through HAL's proxy",
+            );
+        if org {
+            data = data.choice(
+                "session sync",
+                "sync",
+                &["on", "off"],
+                if cfg.sync.sessions.unwrap_or(true) {
+                    "on"
+                } else {
+                    "off"
+                },
+                "logs go to your org server",
+            );
+        } else {
+            let embed = cfg.findings.embed_url.clone().unwrap_or_default();
+            data = data
+                .kv("sessions", "stay on this machine", Tone::Good)
+                .kv(
+                    "findings",
+                    path(
+                        std::env::var_os("HAL_FINDINGS_DB")
+                            .map(PathBuf::from)
+                            .or_else(|| {
+                                crate::profile::data_dir(&dep).map(|d| d.join("findings.db"))
+                            }),
+                    ),
+                    Tone::Normal,
+                )
+                .text(
+                    "embeddings",
+                    "embed_url",
+                    &embed,
+                    if embed.is_empty() {
+                        "off (full-text search only)"
+                    } else {
+                        &embed
+                    },
+                    "an OpenAI-compatible /v1 URL for /embeddings, e.g. a local Ollama; empty: off",
+                );
+        }
+        let files = Section::new("Files")
+            .kv("profile", path(crate::profile::path()), Tone::Normal)
+            .kv(
+                "config",
+                path(crate::config::user_config_path()),
+                Tone::Normal,
+            )
+            .kv(
+                "this repo",
+                path(Some(self.ws.join(".hal/config.toml"))),
+                Tone::Dim,
+            )
+            .kv(
+                "plan config",
+                path(crate::profile::config_dir(&dep)),
+                Tone::Normal,
+            )
+            .kv(
+                "plan data",
+                path(crate::profile::data_dir(&dep)),
+                Tone::Normal,
+            );
+        Panel {
+            title: "settings".into(),
+            subtitle: format!(
+                "{} · changes save to your config",
+                if org {
+                    "organization plan"
+                } else {
+                    "individual plan"
+                }
+            ),
+            sections: vec![plan, look, models, data, files],
+            hints: vec![
+                hint("/model", "pick a model or connect a provider"),
+                hint(
+                    "hal setup --mode organization --invite LINK",
+                    "join an organization",
+                ),
+            ],
+        }
+    }
+
+    fn apply_settings(&self, key: &str, v: &str) -> anyhow::Result<Applied> {
+        use crate::config_edit::{set_bool, set_str};
+        let on = v == "on";
+        let saved = |what: &str| Ok(Applied::msg(format!("{what} {NEXT}")));
+        match key {
+            "theme" | "accent" => {
+                let mut prof = crate::profile::load()?.unwrap_or_default();
+                if key == "theme" {
+                    prof.theme.shade = hal_ui::theme::Shade::parse(v)
+                        .ok_or_else(|| anyhow::anyhow!("dark or light"))?;
+                } else {
+                    prof.theme.accent = hal_ui::theme::parse_accent(v)
+                        .ok_or_else(|| anyhow::anyhow!("unknown accent {v}"))?;
+                }
+                crate::profile::save(&prof)?;
+                hal_ui::theme::set(prof.theme);
+                Ok(Applied::msg(format!("{key}: {v}")))
+            }
+            "plan" => {
+                let mut prof = crate::profile::load()?.unwrap_or_default();
+                prof.plan = if v == "organization" {
+                    hal_ui::profile::Plan::Organization
+                } else {
+                    hal_ui::profile::Plan::Individual
+                };
+                crate::profile::save(&prof)?;
+                Ok(Applied::msg(format!(
+                    "switched to the {v} plan: restart hal to use it"
+                )))
+            }
+            "backend" => {
+                set_str(&["backend"], (v != "auto").then_some(v))?;
+                saved(&format!("backend {v}"))
+            }
+            "effort" => {
+                let e = (v != "default").then(|| v.to_string());
+                set_str(&["anthropic", "effort"], e.as_deref())?;
+                Ok(Applied {
+                    message: format!("effort {v}, from this message on"),
+                    effort: Some(e),
+                })
+            }
+            "local_url" => {
+                if !v.is_empty() && !v.starts_with("http://") && !v.starts_with("https://") {
+                    anyhow::bail!("a URL starting with http:// or https://");
+                }
+                set_str(&["local", "base_url"], (!v.is_empty()).then_some(v))?;
+                saved("local server saved,")
+            }
+            "routing" => {
+                set_bool(&["routing", "enabled"], on)?;
+                saved(&format!("escalation {v}"))
+            }
+            "routing_auto" => {
+                set_bool(&["routing", "auto"], v == "automatically")?;
+                saved(&format!("escalate {v}"))
+            }
+            "budget" => {
+                if v.is_empty() {
+                    crate::config_edit::set(&["budget_usd"], None)?;
+                    return saved("no session budget");
+                }
+                let b: f64 = v
+                    .trim_start_matches('$')
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("a number of dollars, e.g. 5"))?;
+                if b <= 0.0 {
+                    anyhow::bail!("more than 0, or empty for no limit");
+                }
+                crate::config_edit::set(&["budget_usd"], Some(toml_edit::value(b)))?;
+                saved(&format!("budget ${b} a session"))
+            }
+            "mode" => {
+                crate::parse_mode(v)?;
+                set_str(&["mode"], Some(v))?;
+                saved(&format!("start in {v}"))
+            }
+            "sandbox" => {
+                set_bool(&["sandbox"], on)?;
+                if on {
+                    saved("sandbox on")
+                } else {
+                    Ok(Applied::msg(format!(
+                        "sandbox off {NEXT}: commands will run directly on this machine"
+                    )))
+                }
+            }
+            "network" => {
+                set_bool(&["allow_network"], v == "allowed")?;
+                saved(&format!("network {v}"))
+            }
+            "sync" => {
+                set_bool(&["sync", "sessions"], on)?;
+                saved(&format!("session sync {v}"))
+            }
+            "embed_url" => {
+                if !v.is_empty() && !v.starts_with("http://") && !v.starts_with("https://") {
+                    anyhow::bail!("a URL starting with http:// or https://");
+                }
+                set_str(&["findings", "embed_url"], (!v.is_empty()).then_some(v))?;
+                saved(if v.is_empty() {
+                    "embeddings off"
+                } else {
+                    "embeddings on"
+                })
+            }
+            k => anyhow::bail!("unknown setting {k}"),
+        }
+    }
+
+    async fn commons(&self, query: Option<String>) -> Panel {
+        let q = query.unwrap_or_default().trim().to_string();
+        if crate::profile::current().is_org() {
+            return self.org_commons(&q).await;
+        }
+        let st = match crate::findings::open_default(&self.cfg, "").await {
+            Ok(s) => s,
+            Err(e) => {
+                return Panel {
+                    title: "your findings".into(),
+                    sections: vec![
+                        Section::new("Couldn't open the findings store").note(format!("{e:#}")),
+                    ],
+                    ..Default::default()
+                };
+            }
+        };
+        let all = st.list(false).await.unwrap_or_default();
+        let words: Vec<String> = q
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let hits: Vec<&Value> = all
+            .iter()
+            .filter(|f| {
+                let hay = format!(
+                    "{} {} {}",
+                    f["title"].as_str().unwrap_or(""),
+                    f["summary"].as_str().unwrap_or(""),
+                    f["tags"]
+                )
+                .to_lowercase();
+                words.iter().all(|w| hay.contains(w))
+            })
+            .collect();
+        let mut s = Section::new(if q.is_empty() {
+            "Findings".to_string()
+        } else {
+            format!("Matching \"{q}\"")
+        })
+        .cols(&["finding", "status", "trust", "saved", "id"])
+        .empty(if q.is_empty() {
+            "No findings yet. When HAL establishes something worth keeping, it offers to save it (you approve each save)."
+        } else {
+            "Nothing matches. Try fewer words."
+        });
+        for f in &hits {
+            let status = f["status"].as_str().unwrap_or("");
+            let tone = match status {
+                "verified" | "fresh" => Tone::Good,
+                "stale" | "unverified" => Tone::Warn,
+                "conflict" | "invalidated" => Tone::Bad,
+                _ => Tone::Normal,
+            };
+            let id = f["id"].as_str().unwrap_or("").to_string();
+            let mut items = vec![];
+            if status != "invalidated" {
+                items.push(item("mark verified: I checked it", None));
+                items.push(item(
+                    "retire it: it's wrong or out of date",
+                    Some(format!(
+                        "Retire \"{}\"? HAL stops using it; the ledger keeps the history.",
+                        f["title"].as_str().unwrap_or("")
+                    )),
+                ));
+            }
+            let control = (!items.is_empty()).then(|| hal_tui::panels::Control::Menu {
+                key: format!("finding\t{id}"),
+                items,
+            });
+            let cells = vec![
+                cell(f["title"].as_str().unwrap_or(""), Tone::Strong),
+                cell(status, tone),
+                cell(f["trust_label"].as_str().unwrap_or(""), Tone::Dim),
+                cell(
+                    f["recorded_at"]
+                        .as_str()
+                        .unwrap_or("")
+                        .chars()
+                        .take(10)
+                        .collect::<String>(),
+                    Tone::Dim,
+                ),
+                cell(id, Tone::Dim),
+            ];
+            s = match control {
+                Some(c) => s.row_with(cells, c),
+                None => s.row(cells),
+            };
+        }
+        let mut sections = vec![s];
+        if q.is_empty() {
+            let log = st.ledger(8).await.unwrap_or_default();
+            let mut l = Section::new("Recent activity").cols(&["when", "what", "finding"]);
+            for e in log {
+                l = l.row(vec![
+                    cell(
+                        e["at"]
+                            .as_str()
+                            .unwrap_or("")
+                            .replace('T', " ")
+                            .chars()
+                            .take(16)
+                            .collect::<String>(),
+                        Tone::Dim,
+                    ),
+                    cell(e["action"].as_str().unwrap_or(""), Tone::Accent),
+                    cell(e["finding"].as_str().unwrap_or(""), Tone::Dim),
+                ]);
+            }
+            sections.push(l.empty("nothing yet"));
+        }
+        Panel {
+            title: "your findings".into(),
+            subtitle: format!("{} on this machine", all.len()),
+            sections,
+            hints: vec![
+                hint(
+                    "/commons WORDS",
+                    "filter by words in the title, summary or tags",
+                ),
+                hint("hal findings show ID", "read one in full"),
+                hint(
+                    "hal findings verify ID | invalidate ID",
+                    "re-check or retire one",
+                ),
+                hint("hal findings lint", "find stale or conflicting findings"),
+            ],
+        }
+    }
+
+    async fn org_commons(&self, q: &str) -> Panel {
+        let hints = vec![
+            hint("/commons WORDS", "search the org Commons"),
+            hint("hal findings", "(individual plan) your local findings"),
+        ];
+        if q.is_empty() {
+            return Panel {
+                title: "org Commons".into(),
+                subtitle: "search".into(),
+                sections: vec![Section::new("Search the Commons").note(
+                    "Type /commons followed by what you're looking for, e.g. /commons tokenizer eval. The org server ranks findings by meaning and by repo.",
+                )],
+                hints,
+            };
+        }
+        let Some(client) = crate::gateway::CommonsClient::from_login("") else {
+            return Panel {
+                title: "org Commons".into(),
+                sections: vec![
+                    Section::new("Not logged in")
+                        .note("Run `hal login` to reach your org's server."),
+                ],
+                hints,
+                ..Default::default()
+            };
+        };
+        use hal_tools::commons::CommonsApi;
+        let r = client
+            .search(serde_json::json!({"query": q, "limit": 20}))
+            .await;
+        let mut s = Section::new(format!("Matching \"{q}\""))
+            .cols(&["finding", "status", "trust", "match"])
+            .empty("Nothing matches.");
+        match r {
+            Err(e) => s = s.note(format!("couldn't search: {e}")),
+            Ok(v) => {
+                for f in v["candidates"].as_array().into_iter().flatten() {
+                    s = s.row(vec![
+                        cell(f["title"].as_str().unwrap_or(""), Tone::Strong),
+                        cell(f["status"].as_str().unwrap_or(""), Tone::Normal),
+                        cell(f["trust_label"].as_str().unwrap_or(""), Tone::Dim),
+                        cell(f["match"].as_str().unwrap_or(""), Tone::Dim),
+                    ]);
+                }
+            }
+        }
+        Panel {
+            title: "org Commons".into(),
+            subtitle: String::new(),
+            sections: vec![s],
+            hints,
+        }
+    }
+
+    async fn mcp(&self) -> Panel {
+        let servers = crate::mcp_cmd::status(&self.cfg()).await;
+        let mut sections = vec![];
+        if servers.is_empty() {
+            sections.push(Section::new("No MCP servers yet").note(
+                "An MCP server gives HAL more tools. Add one below, then trust it once you've read what its tools do: HAL blocks any tool whose definition changes after that.",
+            ));
+        }
+        for s in servers {
+            let mut sec = Section::new(s.name.clone()).note(s.command.clone());
+            let mut items = vec![];
+            match s.tools {
+                Err(e) => sec = sec.row(vec![cell(format!("✗ can't start: {e}"), Tone::Bad)]),
+                Ok(tools) => {
+                    let untrusted = tools.iter().filter(|(_, st)| *st != "trusted").count();
+                    if untrusted > 0 {
+                        items.push(item(
+                            "trust its tools",
+                            Some(format!(
+                                "Trust the {} tool(s) {} offers now? HAL pins their definitions and blocks any that later change.",
+                                tools.len(),
+                                s.name
+                            )),
+                        ));
+                    }
+                    sec = sec.cols(&["tool", "state"]).empty("lists no tools");
+                    for (t, st) in tools {
+                        let tone = match st {
+                            "trusted" => Tone::Good,
+                            "not trusted yet" => Tone::Warn,
+                            _ => Tone::Bad,
+                        };
+                        sec = sec.row(vec![cell(t, Tone::Strong), cell(st, tone)]);
+                    }
+                }
+            }
+            items.push(item(
+                "remove it from your config",
+                Some(format!(
+                    "Remove the MCP server {} from your config?",
+                    s.name
+                )),
+            ));
+            sec = sec.row_with(
+                vec![cell("› actions", Tone::Accent)],
+                hal_tui::panels::Control::Menu {
+                    key: format!("server\t{}", s.name),
+                    items,
+                },
+            );
+            sections.push(sec);
+        }
+        sections.push(Section::new("Add").form(
+            "+ add a server",
+            "add",
+            "add an MCP server",
+            vec![
+                field("name", "what to call it, e.g. docs"),
+                field(
+                    "command",
+                    "the command that starts it, e.g. npx -y @modelcontextprotocol/server-filesystem ~/notes",
+                ),
+            ],
+        ));
+        Panel {
+            title: "MCP servers".into(),
+            subtitle: format!("your config · new servers load {NEXT}"),
+            sections,
+            hints: vec![hint(
+                "hal mcp list",
+                "each tool's description, before you trust it",
+            )],
+        }
+    }
+
+    async fn apply_mcp(&self, key: &str, values: &[String]) -> anyhow::Result<Applied> {
+        let get = |i: usize| {
+            values
+                .get(i)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default()
+        };
+        if key == "add" {
+            let (name, line) = (get(0), get(1));
+            let mut parts = crate::config_edit::split_args(&line);
+            if parts.is_empty() {
+                anyhow::bail!("the command that starts the server is required");
+            }
+            let command = parts.remove(0);
+            crate::config_edit::add_mcp_server(&name, &command, &parts)?;
+            return Ok(Applied::msg(format!(
+                "added {name}: trust it here once you've read its tools; it loads {NEXT}"
+            )));
+        }
+        let Some(server) = key.strip_prefix("server\t") else {
+            anyhow::bail!("unknown change {key}");
+        };
+        match get(0).as_str() {
+            "trust its tools" => {
+                let n = crate::mcp_cmd::trust(&self.cfg(), server).await?;
+                Ok(Applied::msg(format!("trusted {n} tool(s) from {server}")))
+            }
+            "remove it from your config" => {
+                crate::config_edit::remove_mcp_server(server)?;
+                Ok(Applied::msg(format!("removed {server}")))
+            }
+            o => anyhow::bail!("unknown action {o}"),
+        }
+    }
+
+    async fn chiya(&self) -> Panel {
+        let hints = vec![
+            hint(
+                "hal jobs add NAME --prompt … --repo …",
+                "define a job (add --cron for a schedule)",
+            ),
+            hint("hal jobs run NAME", "queue a run now"),
+            hint("hal attach RUN", "follow a run as it happens"),
+            hint("hal jobs inbox", "results since you last looked"),
+        ];
+        if !crate::profile::current().is_org() {
+            return Panel {
+                title: "background jobs".into(),
+                subtitle: String::new(),
+                sections: vec![org_only("Unattended jobs and their runners")],
+                hints,
+            };
+        }
+        let mut s = Section::new("Your team's jobs")
+            .cols(&["job", "schedule", "budget", "last run"])
+            .empty("No jobs yet.");
+        match crate::jobs::list().await {
+            Err(e) => s = s.note(format!("couldn't reach the server: {e:#}")),
+            Ok(rows) => {
+                for j in rows {
+                    let last = &j["last_run"];
+                    let (txt, tone) = if last.is_null() {
+                        ("never run".to_string(), Tone::Dim)
+                    } else {
+                        let st = last["status"].as_str().unwrap_or("").to_string();
+                        let tone = match st.as_str() {
+                            "succeeded" | "done" | "pass" => Tone::Good,
+                            "failed" | "error" => Tone::Bad,
+                            _ => Tone::Accent,
+                        };
+                        (st, tone)
+                    };
+                    let name = format!(
+                        "{}{}",
+                        j["name"].as_str().unwrap_or(""),
+                        if j["enabled"] == false {
+                            " (disabled)"
+                        } else {
+                            ""
+                        }
+                    );
+                    let job = j["name"].as_str().unwrap_or("").to_string();
+                    let mut items = vec![item("run it now", None)];
+                    if j["enabled"] != false && !j["cron"].is_null() {
+                        items.push(item(
+                            "stop its schedule",
+                            Some(format!("Stop {job} running on its schedule?")),
+                        ));
+                    }
+                    s = s.row_with(
+                        vec![
+                            cell(name, Tone::Strong),
+                            cell(j["cron"].as_str().unwrap_or("on demand"), Tone::Normal),
+                            cell(
+                                format!("${:.2}", j["budget_usd"].as_f64().unwrap_or(0.0)),
+                                Tone::Dim,
+                            ),
+                            cell(txt, tone),
+                        ],
+                        hal_tui::panels::Control::Menu {
+                            key: format!("job\t{job}"),
+                            items,
+                        },
+                    );
+                }
+            }
+        }
+        Panel {
+            title: "background jobs".into(),
+            subtitle: String::new(),
+            sections: vec![s],
+            hints,
+        }
+    }
+
+    async fn admin(&self) -> Panel {
+        if !crate::profile::current().is_org() {
+            return Panel {
+                title: "admin".into(),
+                subtitle: String::new(),
+                sections: vec![org_only("Users, roles and budgets")],
+                hints: vec![],
+            };
+        }
+        let hints = vec![
+            hint("hal admin user add EMAIL --role ROLE", "add someone"),
+            hint(
+                "hal admin role set ROLE FUNCTION on|off|hidden",
+                "change what a role may use",
+            ),
+            hint(
+                "the web console",
+                "the same, in a browser: /console on your server",
+            ),
+        ];
+        let roles_v = crate::gateway::admin_get("/admin/roles").await.ok();
+        let role_names: Vec<String> = roles_v
+            .as_ref()
+            .and_then(|v| v["roles"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r["name"].as_str().map(str::to_string))
+            .collect();
+        let mut users = Section::new("Users")
+            .note("Select someone and press ←→ to change their role.")
+            .cols(&["email", "role", "teams", ""])
+            .empty("No users.");
+        match crate::gateway::admin_get("/admin/users").await {
+            Err(e) => {
+                return Panel {
+                    title: "admin".into(),
+                    subtitle: String::new(),
+                    sections: vec![Section::new("Can't open admin").note(format!(
+                        "{e:#}\nOnly admins can; others see their role in /settings."
+                    ))],
+                    hints,
+                };
+            }
+            Ok(v) => {
+                for u in v.as_array().into_iter().flatten() {
+                    let email = u["email"].as_str().unwrap_or("").to_string();
+                    let role = u["role"].as_str().unwrap_or("").to_string();
+                    let control =
+                        (!role_names.is_empty()).then(|| hal_tui::panels::Control::Choice {
+                            key: format!("role\t{email}"),
+                            options: role_names.clone(),
+                            current: role_names.iter().position(|r| *r == role).unwrap_or(0),
+                        });
+                    users.rows.push(hal_tui::panels::Row {
+                        control,
+                        cells: vec![
+                            cell(&email, Tone::Strong),
+                            cell(&role, Tone::Accent),
+                            cell(u["teams"].as_str().unwrap_or(""), Tone::Normal),
+                            cell(
+                                if u["disabled"].as_bool() == Some(true) {
+                                    "disabled"
+                                } else {
+                                    ""
+                                },
+                                Tone::Warn,
+                            ),
+                        ],
+                    });
+                }
+            }
+        }
+        let mut roles = Section::new("Roles").cols(&["role", "people", "", "description"]);
+        if let Some(v) = roles_v {
+            for r in v["roles"].as_array().into_iter().flatten() {
+                roles = roles.row(vec![
+                    cell(r["name"].as_str().unwrap_or(""), Tone::Strong),
+                    cell(r["users"].to_string(), Tone::Normal),
+                    cell(
+                        if r["builtin"] == true { "built in" } else { "" },
+                        Tone::Dim,
+                    ),
+                    cell(r["description"].as_str().unwrap_or(""), Tone::Normal),
+                ]);
+            }
+        }
+        Panel {
+            title: "admin".into(),
+            subtitle: String::new(),
+            sections: vec![users, roles],
+            hints,
+        }
+    }
+}
+
+impl CliPanels {
+    async fn apply_commons(&self, key: &str, what: &str) -> anyhow::Result<Applied> {
+        let Some(id) = key.strip_prefix("finding\t") else {
+            anyhow::bail!("unknown change {key}");
+        };
+        let st = crate::findings::open_default(&self.cfg(), "").await?;
+        let ok = if what.starts_with("mark verified") {
+            st.verify(id, "checked by you in /commons", None).await?
+        } else {
+            st.invalidate(id, "retired by you in /commons").await?
+        };
+        if !ok {
+            anyhow::bail!("that finding can't be changed that way (already retired?)");
+        }
+        Ok(Applied::msg(if what.starts_with("mark") {
+            "marked verified".to_string()
+        } else {
+            "retired".to_string()
+        }))
+    }
+
+    async fn apply_chiya(&self, key: &str, what: &str) -> anyhow::Result<Applied> {
+        let Some(job) = key.strip_prefix("job\t") else {
+            anyhow::bail!("unknown change {key}");
+        };
+        if what == "run it now" {
+            let run = crate::jobs::run_now(job).await?;
+            Ok(Applied::msg(format!("queued {job}: hal attach {run}")))
+        } else {
+            crate::jobs::disable(job).await?;
+            Ok(Applied::msg(format!(
+                "{job} won't run on its schedule any more"
+            )))
+        }
+    }
+
+    async fn apply_admin(&self, key: &str, role: &str) -> anyhow::Result<Applied> {
+        let Some(email) = key.strip_prefix("role\t") else {
+            anyhow::bail!("unknown change {key}");
+        };
+        crate::gateway::admin_set_role(email, role).await?;
+        Ok(Applied::msg(format!("{email} is now {role}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn verify_panel_sets_up_and_edits_a_repos_checks() {
+        let ws = tempfile::tempdir().unwrap();
+        std::fs::write(
+            ws.path().join("pyproject.toml"),
+            "[tool.pytest.ini_options]\n",
+        )
+        .unwrap();
+        let p = CliPanels::new(
+            ws.path().to_path_buf(),
+            FileConfig::default(),
+            Access::individual(),
+        );
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let panel = p.panel("verify", None).await;
+        assert!(panel.sections.iter().any(|s| s.heading == "No checks yet"));
+        p.apply("verify", "init", vec![]).await.unwrap();
+        p.apply("verify", "add_check", v(&["runtime", "./smoke.sh"]))
+            .await
+            .unwrap();
+        assert!(
+            p.apply("verify", "add_check", v(&["runtime", "./smoke.sh"]))
+                .await
+                .is_err()
+        );
+        p.apply("verify", "attempts", v(&["2"])).await.unwrap();
+        // A rule that wouldn't catch its own example is refused.
+        let e = p
+            .apply(
+                "verify",
+                "add_rule",
+                v(&["no-print", "print\\(", "use logging", "log(x)", ""]),
+            )
+            .await
+            .unwrap_err();
+        assert!(e.contains("doesn't match"), "{e}");
+        p.apply(
+            "verify",
+            "add_rule",
+            v(&["no-print", "print\\(", "use logging", "print(x)", "src/**"]),
+        )
+        .await
+        .unwrap();
+        p.apply(
+            "verify",
+            "add_feature",
+            v(&[
+                "login",
+                "POST /login",
+                "src/auth/**",
+                "pytest -q tests/test_login.py",
+            ]),
+        )
+        .await
+        .unwrap();
+        let pl = hal_tools::verify::Pipeline::load(ws.path(), None);
+        assert!(pl.problems.is_empty(), "{:?}", pl.problems);
+        assert_eq!(pl.runtime, ["./smoke.sh"]);
+        assert_eq!(pl.max_attempts, 2);
+        assert_eq!(pl.rules.rule[0].paths, ["src/**"]);
+        assert_eq!(pl.features[0].name, "login");
+        // The starter comments survive the edits.
+        let vt = std::fs::read_to_string(ws.path().join(".hal/verify.toml")).unwrap();
+        assert!(vt.contains("# HAL runs these"), "{vt}");
+        // Every row with a check can remove it.
+        let panel = p.panel("verify", None).await;
+        let removable = panel
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .filter(|r| matches!(&r.control, Some(hal_tui::panels::Control::Action { key, .. }) if key.starts_with("rm_")))
+            .count();
+        assert_eq!(removable, 4, "pytest -q, ./smoke.sh, the rule, the feature");
+        p.apply("verify", "rm_check\truntime\t./smoke.sh", vec![])
+            .await
+            .unwrap();
+        p.apply("verify", "rm_rule\tno-print", vec![])
+            .await
+            .unwrap();
+        p.apply("verify", "rm_feature\tlogin", vec![])
+            .await
+            .unwrap();
+        let pl = hal_tools::verify::Pipeline::load(ws.path(), None);
+        assert!(pl.runtime.is_empty() && pl.rules.rule.is_empty() && pl.features.is_empty());
+        assert!(p.apply("verify", "rm_rule\tnope", vec![]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn every_panel_renders_without_panicking() {
+        let ws = tempfile::tempdir().unwrap();
+        let p = CliPanels::new(
+            ws.path().to_path_buf(),
+            FileConfig::default(),
+            Access::individual(),
+        );
+        for name in [
+            "skills", "settings", "commons", "mcp", "chiya", "admin", "verify",
+        ] {
+            let panel = p.panel(name, None).await;
+            assert!(!panel.sections.is_empty(), "{name} is empty");
+            let mut v = hal_tui::panels::View::new(name);
+            v.panel = Some(panel);
+            let mut t = hal_ui::term::Term::new(110, 40);
+            v.draw(&mut t);
+            if std::env::var_os("SHOW_PANELS").is_some() {
+                for y in 0..40 {
+                    println!("{}", t.row_text(y));
+                }
+            }
+        }
+    }
+}

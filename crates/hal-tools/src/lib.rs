@@ -13,6 +13,7 @@ pub mod fs;
 pub mod mcp;
 pub mod skills;
 pub mod todo;
+pub mod verify;
 
 use async_trait::async_trait;
 use hal_proto::{Effects, ToolDef};

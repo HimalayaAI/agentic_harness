@@ -119,6 +119,13 @@ async fn a_scheduled_job_runs_unattended_and_reports() {
     let repo = tmp.path().join("evals");
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::write(repo.join("README.md"), "evals\n").unwrap();
+    // Unattended jobs need a repo with checks.
+    std::fs::create_dir_all(repo.join(".hal")).unwrap();
+    std::fs::write(
+        repo.join(".hal/verify.toml"),
+        "[tests]\ncommands = [\"test -f README.md\"]\n",
+    )
+    .unwrap();
     let git = |args: &[&str]| {
         assert!(
             Command::new("git")
@@ -299,6 +306,13 @@ async fn a_job_runs_under_gvisor() {
     let repo = tmp.path().join("r");
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::write(repo.join("README.md"), "r\n").unwrap();
+    // Unattended jobs need a repo with checks.
+    std::fs::create_dir_all(repo.join(".hal")).unwrap();
+    std::fs::write(
+        repo.join(".hal/verify.toml"),
+        "[tests]\ncommands = [\"test -f README.md\"]\n",
+    )
+    .unwrap();
     for args in [
         vec!["init", "-q"],
         vec!["add", "."],

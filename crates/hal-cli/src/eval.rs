@@ -179,6 +179,8 @@ async fn run_trial(
     a.mode = Some(a.mode.unwrap_or_else(|| "auto".into()));
     a.budget = a.budget.or(spec.budget_usd);
     a.resume = None;
+    // An eval task is checked by its own grader, not by repo checks.
+    a.unverified = true;
     let mut agent = crate::build_agent(&a, true, true).await?;
     let started = Instant::now();
     let fut = crate::headless::drive(&mut agent, &spec.prompt, false, true, false);

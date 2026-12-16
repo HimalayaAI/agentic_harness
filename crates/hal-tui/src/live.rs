@@ -38,6 +38,12 @@ pub enum Action {
     AddProvider(crate::models::NewProvider),
     /// Recent / favorites changed.
     SavePrefs(crate::models::Prefs),
+    /// Load a live panel (`/skills`, `/settings`, …).
+    OpenPanel(String, Option<String>),
+    /// Make a change from a panel row: (panel, key, values).
+    ApplyPanel(String, String, Vec<String>),
+    /// `/effort LEVEL` (None: the model's default).
+    Effort(Option<String>),
 }
 
 struct Pending {
@@ -90,12 +96,26 @@ const PREVIEWS: &[(&str, &str)] = &[
     ("commons", "19_commons_browse"),
     ("mcp", "22_mcp_manager"),
     ("skills", "31_skills"),
-    ("batch", "27_batch_schedule"),
     ("chiya", "27_batch_schedule"),
-    ("summit", "05_summit_subagents"),
-    ("pack", "24_context_cache"),
     ("settings", "39_settings_sharing"),
     ("admin", "12_admin_users"),
+];
+
+/// Commands from the design that don't exist yet: they say so instead of
+/// showing sample data.
+const NOT_BUILT: &[(&str, &str)] = &[
+    (
+        "summit",
+        "Parallel sub-agents (sherpas) aren't in HAL yet.\nFor now, split the work into separate tasks, or run several `hal -p` sessions side by side.",
+    ),
+    (
+        "pack",
+        "Compacting the context on demand isn't in HAL yet.\nClaude models compact automatically near the limit; /clear starts fresh.",
+    ),
+    (
+        "batch",
+        "Half-price batch runs aren't in HAL yet.\n`hal eval` runs a task suite; on an org server, `hal jobs` runs work unattended.",
+    ),
 ];
 
 pub const HELP: &str = "commands
@@ -129,6 +149,10 @@ pub struct Live {
     pub model_picker: Option<crate::models::Picker>,
     /// Whether there's a model source (else /model shows the preview).
     pub models_on: bool,
+    /// The open live panel.
+    pub panel: Option<crate::panels::View>,
+    /// Slash commands that are live panels.
+    pub panel_names: Vec<String>,
     pub flash: Option<(String, Instant)>,
     pal_sel: usize,
     pal_closed: Option<String>,
@@ -378,6 +402,8 @@ impl Live {
             view: None,
             model_picker: None,
             models_on: false,
+            panel: None,
+            panel_names: vec![],
             flash: None,
             pal_sel: 0,
             pal_closed: None,
@@ -1099,6 +1125,19 @@ impl Live {
             }
             return Action::None;
         }
+        // A live panel has the keyboard.
+        if let Some(v) = self.panel.as_mut() {
+            return match v.on_key(k) {
+                crate::panels::PanelKey::Close => {
+                    self.panel = None;
+                    Action::None
+                }
+                crate::panels::PanelKey::Apply { key, values } => {
+                    Action::ApplyPanel(v.name.clone(), key, values)
+                }
+                crate::panels::PanelKey::None => Action::None,
+            };
+        }
         // The model picker has the keyboard.
         if let Some(p) = self.model_picker.as_mut() {
             use crate::models::PickerAction as P;
@@ -1222,7 +1261,13 @@ impl Live {
             KeyCode::Char('d') if ctrl && self.input.text.is_empty() => return Action::Quit,
             KeyCode::Char('o') if ctrl => self.s.expand = !self.s.expand,
             KeyCode::Char('t') if ctrl => self.s.show_plan = !self.s.show_plan,
-            KeyCode::Char('g') if ctrl => self.view = Some("38_member_teams"),
+            KeyCode::Char('g') if ctrl => {
+                if self.panel_names.iter().any(|n| n == "settings") {
+                    self.panel = Some(crate::panels::View::new("settings"));
+                    return Action::OpenPanel("settings".into(), None);
+                }
+                self.view = Some("38_member_teams");
+            }
             KeyCode::Char('j') if ctrl => self.input.insert('\n'),
             KeyCode::Char('u') if ctrl => self.input.clear(),
             KeyCode::Char('w') if ctrl => self.input.delete_word(),
@@ -1283,9 +1328,44 @@ impl Live {
         let mut parts = cmd.split_whitespace();
         let name = parts.next().unwrap_or("").trim_start_matches('/');
         let arg = parts.next();
+        // Everything after the command (a search can be several words).
+        let rest = cmd
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .map(|(_, r)| r.trim().to_string())
+            .filter(|r| !r.is_empty());
         if (name == "model" || name == "backend") && self.models_on {
             self.model_picker = Some(crate::models::Picker::default());
             return Action::OpenModels;
+        }
+        if name == "effort" && arg.is_none() && !self.panel_names.is_empty() {
+            self.say("/effort low|medium|high|max, or default: how hard Claude thinks (local models ignore it)");
+            return Action::None;
+        }
+        if name == "effort"
+            && let Some(level) = arg
+        {
+            let level = level.trim().to_lowercase();
+            if level == "default" || level == "auto" {
+                self.say("effort: the model's default, from the next request");
+                return Action::Effort(None);
+            }
+            if !["low", "medium", "high", "max"].contains(&level.as_str()) {
+                self.say("effort is low, medium, high, max or default");
+                return Action::None;
+            }
+            self.say(format!(
+                "effort: {level}, from the next request (Claude models; local models ignore it)"
+            ));
+            return Action::Effort(Some(level));
+        }
+        if self.panel_names.iter().any(|n| n == name) {
+            self.panel = Some(crate::panels::View::new(name).with_arg(rest.clone()));
+            return Action::OpenPanel(name.to_string(), rest);
+        }
+        if let Some(what) = NOT_BUILT.iter().find(|(n, _)| *n == name).map(|(_, w)| *w) {
+            self.notice(Tone::Info, format!("/{name} isn't built yet"), what);
+            return Action::None;
         }
         if let Some((_, screen)) = PREVIEWS.iter().find(|(n, _)| *n == name) {
             if name == "admin" && !self.admin {
@@ -1294,12 +1374,6 @@ impl Live {
                     "Needs admin approval",
                     "Your role can't open the admin console. Ask an admin, or use the web console if you are one.",
                 );
-                return Action::None;
-            }
-            if name == "effort"
-                && let Some(level) = arg
-            {
-                self.say(format!("effort: {level} (applies to the next request)"));
                 return Action::None;
             }
             self.view = Some(screen);
@@ -1563,6 +1637,11 @@ impl Live {
     /// Draw the whole screen.
     pub fn render(&self, cols: i32, rows: i32) -> Term {
         let frame = self.frame;
+        if let Some(v) = &self.panel {
+            let mut t = Term::new(cols, rows);
+            v.draw(&mut t);
+            return t;
+        }
         if let Some(id) = self.view {
             let mut t = hal_ui::demo::render(id, frame).unwrap_or_else(|| Term::new(112, rows));
             let y = (rows - 1).min(t.rows - 1);
@@ -1789,6 +1868,51 @@ mod tests {
             hal_ui::demo::home_view(),
             true,
         )
+    }
+
+    #[test]
+    fn slash_commands_open_live_panels_set_effort_and_never_show_sample_data() {
+        let mut l = live();
+        l.panel_names = vec!["skills".into(), "commons".into()];
+        assert_eq!(
+            l.slash("/commons tokenizer eval"),
+            Action::OpenPanel("commons".into(), Some("tokenizer eval".into()))
+        );
+        assert_eq!(l.panel.as_ref().map(|v| v.name.as_str()), Some("commons"));
+        assert_eq!(
+            l.panel.as_ref().and_then(|v| v.arg.as_deref()),
+            Some("tokenizer eval")
+        );
+        // Keys go to the panel: a row's change becomes an ApplyPanel for
+        // the app to save; esc closes it.
+        l.panel.as_mut().unwrap().loaded(crate::panels::Panel {
+            sections: vec![crate::panels::Section::new("Look").choice(
+                "theme",
+                "theme",
+                &["dark", "light"],
+                "dark",
+                "",
+            )],
+            ..Default::default()
+        });
+        assert_eq!(
+            l.on_key(key(KeyCode::Right)),
+            Action::ApplyPanel("commons".into(), "theme".into(), vec!["light".into()])
+        );
+        assert_eq!(l.on_key(key(KeyCode::Esc)), Action::None);
+        assert!(l.panel.is_none());
+        assert_eq!(l.slash("/effort high"), Action::Effort(Some("high".into())));
+        assert!(l.flash.as_ref().is_some_and(|(m, _)| m.contains("high")));
+        assert_eq!(l.slash("/effort default"), Action::Effort(None));
+        assert_eq!(l.slash("/effort turbo"), Action::None);
+        // Unbuilt commands say so instead of opening a mockup.
+        for c in ["/summit", "/pack", "/batch"] {
+            assert_eq!(l.slash(c), Action::None);
+            assert!(l.view.is_none(), "{c} opened a preview");
+        }
+        // /claude is a real command, not a preview.
+        assert!(matches!(l.slash("/claude"), Action::Claude(None)));
+        assert!(l.view.is_none());
     }
 
     #[test]

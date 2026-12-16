@@ -29,7 +29,7 @@ The table lists what exists; what each part deferred is in the playbook's status
 | MCP | `[mcp.servers.<name>]` in your user config (a repo can't add servers). `hal mcp trust <name>` pins each tool's name, description and schema; a tool whose definition later changes is blocked. Calls ask, and results are fenced as data |
 | Claude Code bridge | `hal --engine claude-code` runs turns on the `claude` CLI: `--bare`, an empty strict MCP config, a per-session config dir, routed through the gateway (key from `apiKeyHelper` = `hal token`), with HAL's policy answering Claude Code's permission requests and the stream mirrored into HAL's UI and log. See playbook §24 |
 | Self-improving loop | Sessions record structured outcomes; each team's nightly dream proposes playbook lines (checks that confirmed work in 3+ sessions), routing changes (routine tasks local at ≥80% over ≥30 tasks, automatic rollback under 70%) and Commons re-verifications. Admins accept them on the console's Review page; accepted lines go into the team's next sessions' cached system prompt |
-| Releases | CI on every push (fmt, clippy as errors, the full suite on Postgres + bubblewrap); nightly capability evals when an API key secret is set; tagged releases build and minisign-sign `hal`/`hald` with a `latest.json` you can mirror; `install.sh` and `hal update` install only from the manifest URL you configure (there is no built-in release server), and only binaries whose sha256 and signature match the key pinned in your config |
+| Releases | CI on every push (fmt, clippy as errors, the full suite on Postgres + bubblewrap); nightly capability evals when an API key secret is set; tagged releases build and minisign-sign `hal`/`hald` with a `latest.json` you can mirror; `install.sh` builds from source in a checkout, otherwise it and `hal update` install only from the manifest URL you configure (there is no built-in release server), and only binaries whose sha256 and signature match the key pinned in your config |
 
 ## First boot: plan, theme, accent
 
@@ -108,10 +108,30 @@ hal admin user role sita@example.org researcher
 
 They can also do this on the console's **Roles** page. The server enforces its own functions on every request. The hal client drops tools a role can't use before the agent ever sees them, and keeps the role's last known grants so the limits still apply offline.
 
+## Verification: what "done" means
+
+HAL doesn't take the agent's word that a change works. After any turn that changed files, it runs the repo's own checks, cheapest first, and sends the first failure back to the agent:
+
+1. **repo rules** (`.hal/rules.toml`): corrections made permanent, checked against the lines the change adds. This includes import bans per folder and, optionally, no new comments.
+2. **static analysis** and 3. **tests** (`.hal/verify.toml`, plus `test_cmd`).
+4. **feature proofs** (`.hal/features.toml`): for each feature the change touches, the command that proves it still works.
+5. **runtime checks**: drive the real thing.
+
+After `max_attempts` (default 3) the turn ends with "Not verified: … needs your review" instead of claiming success. The commands run only in the sandbox. Unattended runs (`-p` with `--yes` or auto mode, and org jobs) are refused in a repo with no checks unless you pass `--unverified`.
+
+```bash
+hal verify init          # writes .hal/verify.toml from the lint/test setup it finds
+hal verify show          # the checks, in the order HAL runs them
+hal verify run           # run them on your uncommitted changes
+hal verify rule no-print --pattern 'print\(' --message "use logging" --path 'src/**'
+```
+
+When you correct how the agent writes code, it offers to save the correction as a rule (`rule_add`). The rule is kept only if it catches the example. In the TUI, `/verify` shows all of this. The details are in [findings/12](findings/12-verification-pyramid.md).
+
 ## Build and run
 
 ```bash
-cargo build --release                # target/release/hal
+./install.sh                         # from a checkout: builds hal + hald, installs to ~/.local/bin
 hal doctor                           # backends, sandbox, paths
 
 # Claude through your org's gateway (token from your admin)
@@ -204,7 +224,19 @@ Who may see what (roles, teams, sealed teams, guests) is decided in one place, `
 
 ## TUI keys
 
-`enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `/model` picks the model (`ctrl+f` favorite, `ctrl+a` connect a provider). `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
+`enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `/model` picks the model (`ctrl+f` favorite, `ctrl+a` connect a provider).
+
+Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/summit`, `/pack` and `/batch` aren't built yet and say so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
+
+The panels are editable in place. `↑↓` selects a row, `←→` changes a choice (it saves at once), and `enter` edits a value, opens a row's actions or opens a form. Each change is written to your config, keeping your comments, and checked before it's saved. Then the panel reloads to show it. What you can change:
+- `/settings`: theme and accent (applied at once), backend, effort (applies to the running session), local server URL, escalation to Claude, the session budget, the mode HAL starts in, sandbox, network, embeddings, and on the org plan session sync and switching plans.
+- `/mcp`: add a server, trust its tools, remove it.
+- `/verify`: set up checks, add or remove checks, rules and features, and set the attempt count.
+- `/commons`: mark a finding verified, or retire it.
+- `/chiya`: run a job now, or stop its schedule.
+- `/admin`: change someone's role.
+
+Changes HAL can't apply to a running session (backend, sandbox, new MCP servers) say "from your next session".
 
 Approvals: `1` (or `enter`) allows once. `2` allows for this session, and the dialog shows the exact pattern being granted. `3` or `esc` declines; type first to tell HAL what to do instead.
 

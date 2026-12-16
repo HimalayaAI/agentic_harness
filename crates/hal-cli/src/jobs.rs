@@ -108,6 +108,38 @@ impl Gw {
     }
 }
 
+/// Your team's jobs with their latest run (the TUI's /chiya panel).
+pub async fn list() -> Result<Vec<Value>> {
+    let gw = Gw::from_login()?;
+    let v = gw.ok(reqwest::Method::GET, "/v1/hal/jobs", None).await?;
+    Ok(v.as_array().cloned().unwrap_or_default())
+}
+
+/// Queue a run of a job now (the TUI's /chiya panel); the run's id.
+pub async fn run_now(name: &str) -> Result<String> {
+    let gw = Gw::from_login()?;
+    let v = gw
+        .ok(
+            reqwest::Method::POST,
+            &format!("/v1/hal/jobs/{name}/run"),
+            None,
+        )
+        .await?;
+    Ok(v["run_id"].as_str().unwrap_or("").to_string())
+}
+
+/// Stop a job's schedule.
+pub async fn disable(name: &str) -> Result<()> {
+    let gw = Gw::from_login()?;
+    gw.ok(
+        reqwest::Method::POST,
+        &format!("/v1/hal/jobs/{name}/disable"),
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn jobs(cmd: JobsCmd) -> Result<i32> {
     use reqwest::Method as M;
     let gw = Gw::from_login()?;

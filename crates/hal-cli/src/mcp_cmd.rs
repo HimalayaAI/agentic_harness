@@ -13,6 +13,65 @@ pub enum McpCmd {
     Trust { server: String },
 }
 
+/// One configured server: its command line, and its tools with their pin
+/// state ("trusted" / "not trusted yet" / "blocked: changed"), or why it
+/// couldn't be reached.
+pub struct ServerStatus {
+    pub name: String,
+    pub command: String,
+    pub tools: std::result::Result<Vec<(String, &'static str)>, String>,
+}
+
+pub async fn status(cfg: &crate::config::FileConfig) -> Vec<ServerStatus> {
+    let pins = Pins::load();
+    let mut out = vec![];
+    for (name, s) in cfg.mcp.servers.clone().unwrap_or_default() {
+        let command = format!("{} {}", s.command, s.args.join(" "))
+            .trim()
+            .to_string();
+        let tools = match mcp::connect(&name, &s).await {
+            Err(e) => Err(e.to_string()),
+            Ok(conn) => Ok(mcp::list_tools(&conn)
+                .await
+                .unwrap_or_default()
+                .iter()
+                .map(|t| {
+                    let state = match mcp::pin_state(&pins, &name, t) {
+                        PinState::Trusted => "trusted",
+                        PinState::New => "not trusted yet",
+                        PinState::Changed => "blocked: changed since trusted",
+                    };
+                    (t["name"].as_str().unwrap_or("?").to_string(), state)
+                })
+                .collect()),
+        };
+        out.push(ServerStatus {
+            name,
+            command,
+            tools,
+        });
+    }
+    out
+}
+
+/// Pin a server's current tool definitions without printing (the TUI).
+/// Returns how many tools are now trusted.
+pub async fn trust(cfg: &crate::config::FileConfig, server: &str) -> Result<usize> {
+    let servers = cfg.mcp.servers.clone().unwrap_or_default();
+    let s = servers
+        .get(server)
+        .with_context(|| format!("no MCP server named {server} in your config"))?;
+    let conn = mcp::connect(server, s).await.map_err(anyhow::Error::msg)?;
+    let tools = mcp::list_tools(&conn).await.map_err(anyhow::Error::msg)?;
+    if tools.is_empty() {
+        bail!("{server} lists no tools");
+    }
+    let mut pins = Pins::load();
+    pins.trust(server, &tools);
+    pins.save()?;
+    Ok(tools.len())
+}
+
 pub async fn run(cmd: McpCmd) -> Result<i32> {
     let ws = crate::workspace(&None)?;
     let cfg = crate::config::load(&ws)?;
