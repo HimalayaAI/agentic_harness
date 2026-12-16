@@ -4,9 +4,30 @@
 #                   your org's mirror. Required: HAL has no built-in server.
 #   HAL_PUBKEY=RW…  the release signer's minisign public key; makes this
 #                   verify the signature too (otherwise only the sha256).
-# Building from source works without any of this: cargo install --path crates/hal-cli
+# Without HAL_UPDATE_URL, run from a checkout of the repo, this builds hal and
+# hald from source (needs cargo) and installs them the same way.
 set -eu
-URL="${HAL_UPDATE_URL:?set HAL_UPDATE_URL to a release manifest (latest.json), or build from source}"
+DEST="$HOME/.local/bin"
+path_note() {
+  case ":$PATH:" in *":$DEST:"*) ;; *) echo "add $DEST to your PATH, e.g.: export PATH=\"$DEST:\$PATH\"" ;; esac
+}
+if [ -z "${HAL_UPDATE_URL:-}" ]; then
+  SRC="$(cd "$(dirname "$0")" && pwd)"
+  if [ ! -f "$SRC/Cargo.toml" ] || [ ! -d "$SRC/crates/hal-cli" ]; then
+    echo "set HAL_UPDATE_URL to a release manifest (latest.json), or run this from a checkout of the HAL repo to build from source" >&2
+    exit 1
+  fi
+  command -v cargo >/dev/null || { echo "building from source needs Rust (cargo): https://rustup.rs" >&2; exit 1; }
+  echo "building hal and hald from source in $SRC (release; the first build takes a few minutes)…"
+  (cd "$SRC" && cargo build --release --locked --bin hal --bin hald)
+  mkdir -p "$DEST"
+  install -m 0755 "$SRC/target/release/hal" "$DEST/hal"
+  install -m 0755 "$SRC/target/release/hald" "$DEST/hald"
+  echo "installed $("$DEST/hal" --version 2>/dev/null || echo hal) and hald to $DEST"
+  path_note
+  exit 0
+fi
+URL="$HAL_UPDATE_URL"
 ARCH="$(uname -m)"; OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$ARCH" in arm64) ARCH=aarch64 ;; esac
 case "$OS" in darwin) OS=macos ;; esac
@@ -24,6 +45,7 @@ if [ -n "${HAL_PUBKEY:-}" ]; then
   field minisig > "$TMP/hal.minisig"
   minisign -Vm "$TMP/hal" -x "$TMP/hal.minisig" -P "$HAL_PUBKEY" >/dev/null || { echo "signature check failed" >&2; exit 1; }
 fi
-mkdir -p "$HOME/.local/bin"
-install -m 0755 "$TMP/hal" "$HOME/.local/bin/hal"
-echo "installed $("$HOME/.local/bin/hal" --version 2>/dev/null || echo hal) to ~/.local/bin/hal"
+mkdir -p "$DEST"
+install -m 0755 "$TMP/hal" "$DEST/hal"
+echo "installed $("$DEST/hal" --version 2>/dev/null || echo hal) to $DEST/hal"
+path_note
