@@ -34,6 +34,7 @@ hal-findings = { version = "0.1.0", path = "../hal-findings" }
 # The individual plan's findings store (SQLite, bundled: nothing to install).
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 uuid = { version = "1.29.3", features = ["v4", "v7"] }
+regex = "1"
 
 [dev-dependencies]
 minisign = "0.10.0"

@@ -14,6 +14,7 @@ mod models;
 mod panels;
 mod profile;
 mod update;
+mod verify_cmd;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -87,6 +88,11 @@ pub struct RunArgs {
     /// Headless: approve anything that would ask (once each). Hard denies still apply.
     #[arg(long)]
     pub yes: bool,
+    /// Let an unattended run change files even though the repo has no checks
+    /// (.hal/verify.toml, features.toml, rules.toml or test_cmd). Without
+    /// this, HAL refuses: don't automate a loop nothing verifies.
+    #[arg(long)]
+    pub unverified: bool,
     /// Workspace directory (default: current directory).
     #[arg(long, short = 'C', global = true)]
     pub cwd: Option<PathBuf>,
@@ -178,6 +184,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<SkillsCmd>,
     },
+    /// The repo's verification pyramid: what HAL checks, cheapest first, before
+    /// a turn that changed files may end (init, show, run, rule).
+    Verify {
+        #[command(subcommand)]
+        cmd: Option<verify_cmd::VerifyCmd>,
+    },
     /// Connections to your ecosystem: model servers, agent harnesses, HTTP agents, data services.
     Eco {
         #[command(subcommand)]
@@ -262,6 +274,7 @@ async fn run(cli: Cli) -> Result<i32> {
     match cli.cmd {
         Some(Cmd::Setup(a)) => profile::setup(a).await,
         Some(Cmd::Skills { cmd }) => skills_cmd(cmd).await.map(|()| 0),
+        Some(Cmd::Verify { cmd }) => verify_cmd::verify_cmd(cmd).await,
         Some(Cmd::Findings { cmd }) => findings::cli(cmd).await,
         Some(Cmd::Eco { cmd }) => eco::cli(cmd).await,
         Some(Cmd::Eval {
@@ -887,6 +900,10 @@ pub async fn build_agent_with(
             notes.push("org server unreachable: using your role's last known permissions".into());
         }
     }
+    // Correct once, lint forever: corrections become repo rules.
+    if access.can("tools.edit") {
+        extra.push(std::sync::Arc::new(hal_tools::verify::RuleAdd::new()));
+    }
     let mut builtin_off = vec![];
     if !access.can("tools.shell") {
         builtin_off.push("bash");
@@ -907,6 +924,12 @@ pub async fn build_agent_with(
     // Headless runs (-p, evals, jobs) have nobody to answer questions.
     acfg.interactive = !headless;
     acfg.test_cmd = args.test_cmd.clone().or(cfg.test_cmd.clone());
+    // The repo's checks, loaded once: a turn can't loosen its own gate.
+    let pipeline = hal_tools::verify::Pipeline::load(&ws, acfg.test_cmd.as_deref());
+    for p in &pipeline.problems {
+        notes.push(format!("verification config: {p}"));
+    }
+    acfg.verify = Some(std::sync::Arc::new(pipeline));
     if guest {
         acfg.denial_limit = Some((3, 20));
     }
@@ -953,6 +976,20 @@ pub async fn build_agent_with(
         .map(|m| parse_mode(&m))
         .transpose()?
         .unwrap_or(Mode::Ask);
+    // Improve the loop, then automate it: nobody reviews an unattended run
+    // that changes files, so the repo's own checks have to.
+    let unattended_edits = headless && (args.yes || matches!(mode, Mode::Auto | Mode::AcceptEdits));
+    if unattended_edits
+        && !args.unverified
+        && agent.cfg.verify.as_ref().is_none_or(|p| p.is_empty())
+        && agent.cfg.test_cmd.is_none()
+    {
+        bail!(
+            "refusing to run unattended: this repo has no checks, so nothing would verify what HAL changes.\n\
+             Add them first (`hal verify init` writes .hal/verify.toml from what it finds), or pass --unverified \
+             to run anyway and review the result yourself."
+        );
+    }
     agent.mode.set(mode);
     // A local primary with Claude credentials gets the hybrid route.
     if agent.provider.kind() == hal_providers::ProviderKind::OpenAiCompat

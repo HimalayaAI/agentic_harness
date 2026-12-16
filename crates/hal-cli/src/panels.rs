@@ -47,7 +47,7 @@ fn org_only(what: &str) -> Section {
 impl PanelSource for CliPanels {
     fn has(&self, name: &str) -> bool {
         match name {
-            "skills" | "settings" | "commons" => true,
+            "skills" | "settings" | "commons" | "verify" => true,
             "mcp" => self.access.can("mcp"),
             "chiya" => self.access.can("jobs"),
             "admin" => true,
@@ -63,12 +63,102 @@ impl PanelSource for CliPanels {
             "mcp" => self.mcp().await,
             "chiya" => self.chiya().await,
             "admin" => self.admin().await,
+            "verify" => self.verify(),
             _ => Panel::default(),
         }
     }
 }
 
 impl CliPanels {
+    fn verify(&self) -> Panel {
+        use hal_tools::verify::Pipeline;
+        let p = Pipeline::load(&self.ws, self.cfg.test_cmd.as_deref());
+        let mut sections = vec![];
+        if !p.problems.is_empty() {
+            let mut s = Section::new("Couldn't read");
+            for e in &p.problems {
+                s = s.row(vec![cell(e, Tone::Bad)]);
+            }
+            sections.push(s);
+        }
+        if p.is_empty() {
+            sections.push(Section::new("No checks yet").note(
+                "Nothing verifies what HAL changes in this repo, so unattended runs are refused. `hal verify init` writes .hal/verify.toml from the lint and test setup it finds.",
+            ));
+        } else {
+            let mut layers = Section::new(format!(
+                "Run cheapest first, up to {} attempt(s) per turn",
+                p.max_attempts
+            ))
+            .cols(&["layer", "check"]);
+            let mut add = |layer: &str, check: String, tone: Tone| {
+                layers = std::mem::take(&mut layers)
+                    .row(vec![cell(layer, Tone::Accent), cell(check, tone)]);
+            };
+            for r in &p.rules.rule {
+                add(
+                    "rules",
+                    format!("{} · /{}/ · {}", r.id, r.pattern, r.message),
+                    Tone::Normal,
+                );
+            }
+            for b in &p.rules.ban_import {
+                add(
+                    "rules",
+                    format!("{} may not import /{}/ · {}", b.from, b.pattern, b.message),
+                    Tone::Normal,
+                );
+            }
+            if p.rules.comments.added.as_deref() == Some("deny") {
+                add("rules", "no new comment lines".into(), Tone::Normal);
+            }
+            for c in &p.static_ {
+                add("static", c.clone(), Tone::Normal);
+            }
+            for c in &p.tests {
+                add("tests", c.clone(), Tone::Normal);
+            }
+            for f in &p.features {
+                add(
+                    "feature",
+                    format!(
+                        "{} · {} · when {} changes",
+                        f.name,
+                        f.proof,
+                        f.paths.join(", ")
+                    ),
+                    Tone::Normal,
+                );
+            }
+            for c in &p.runtime {
+                add("runtime", c.clone(), Tone::Normal);
+            }
+            add(
+                "you",
+                "review, when a layer still fails after the attempts".into(),
+                Tone::Dim,
+            );
+            sections.push(layers);
+        }
+        Panel {
+            title: "verification".into(),
+            subtitle: ".hal/ in this repo".into(),
+            sections,
+            hints: vec![
+                hint("hal verify init", "set up checks from what the repo has"),
+                hint("hal verify run", "run them on your uncommitted changes"),
+                hint(
+                    "hal verify rule ID --pattern … --message …",
+                    "correct once, lint forever",
+                ),
+                hint(
+                    ".hal/features.toml",
+                    "the feature map: what proves each feature works",
+                ),
+            ],
+        }
+    }
+
     fn skills(&self) -> Panel {
         use hal_tools::skills::{self, Source};
         let user = skills::user_dir();
@@ -673,7 +763,9 @@ mod tests {
             FileConfig::default(),
             Access::individual(),
         );
-        for name in ["skills", "settings", "commons", "mcp", "chiya", "admin"] {
+        for name in [
+            "skills", "settings", "commons", "mcp", "chiya", "admin", "verify",
+        ] {
             let panel = p.panel(name, None).await;
             assert!(!panel.sections.is_empty(), "{name} is empty");
             let mut v = hal_tui::panels::View::new(name);

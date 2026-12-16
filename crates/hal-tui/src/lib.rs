@@ -333,11 +333,13 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     app.hidden = opts.hidden.clone();
     app.models_on = opts.models.is_some();
     let panel_source = opts.panels.clone();
-    app.panel_names = ["skills", "settings", "commons", "mcp", "chiya", "admin"]
-        .into_iter()
-        .filter(|n| panel_source.as_ref().is_some_and(|p| p.has(n)))
-        .map(str::to_string)
-        .collect();
+    app.panel_names = [
+        "skills", "settings", "commons", "mcp", "chiya", "admin", "verify",
+    ]
+    .into_iter()
+    .filter(|n| panel_source.as_ref().is_some_and(|p| p.has(n)))
+    .map(str::to_string)
+    .collect();
     let model_source = opts.models.clone();
     let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel::<UiMsg>();
     let load_groups = {

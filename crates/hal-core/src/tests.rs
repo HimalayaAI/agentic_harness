@@ -70,6 +70,7 @@ async fn drive(h: &mut Harness, input: &str, answer: ApprovalAnswer) -> (EndReas
                 }
                 AgentEvent::ToolStarted { name, .. } => seen.push(format!("start:{name}")),
                 AgentEvent::EscalationSuggested { .. } => seen.push("escalate".into()),
+                AgentEvent::Notice { text, .. } => seen.push(format!("notice:{text}")),
                 AgentEvent::TurnEnded { reason, .. } => {
                     seen.push(format!("end:{reason:?}"));
                     break;
@@ -359,6 +360,166 @@ async fn test_gate_sends_failures_back_until_tests_pass() {
         "{seen:?}"
     );
     assert_eq!(h.provider.requests.lock().unwrap().len(), 4);
+}
+
+fn texts(h: &Harness) -> Vec<String> {
+    h.agent
+        .messages
+        .iter()
+        .flat_map(|m| {
+            m.content
+                .iter()
+                .filter_map(|b| b.as_text())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn repo_rules_send_violations_back_before_any_command_runs() {
+    // Correct once, lint forever: a rule from .hal/rules.toml catches the
+    // added line in-process, so nothing else runs until it's fixed.
+    let script = Scripted::new(vec![
+        turn(
+            "",
+            &[(
+                "write_file",
+                json!({"path":"a.py","content":"x = 1  # TODO later\n"}),
+            )],
+        ),
+        turn("Done.", &[]),
+        turn(
+            "",
+            &[(
+                "edit_file",
+                json!({"path":"a.py","old_string":"x = 1  # TODO later","new_string":"x = 1"}),
+            )],
+        ),
+        turn("Fixed.", &[]),
+    ]);
+    let mut h = harness(script, Mode::Auto);
+    let ws = h.agent.ctx.workspace.clone();
+    std::fs::create_dir_all(ws.join(".hal")).unwrap();
+    std::fs::write(
+        ws.join(".hal/rules.toml"),
+        "[[rule]]\nid = \"no-todo\"\nmessage = \"open an issue instead of leaving TODOs\"\npattern = 'TODO'\n",
+    )
+    .unwrap();
+    h.agent.cfg.verify = Some(Arc::new(hal_tools::verify::Pipeline::load(&ws, None)));
+    let (r, seen) = drive(&mut h, "set x", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::Done);
+    let back: Vec<String> = texts(&h)
+        .into_iter()
+        .filter(|t| t.contains("repo rules fail"))
+        .collect();
+    assert_eq!(back.len(), 1, "{seen:?}");
+    assert!(
+        back[0].contains("a.py:1  [no-todo] open an issue"),
+        "{}",
+        back[0]
+    );
+    assert!(
+        !seen.iter().any(|s| s == "start:bash"),
+        "no command layer: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|s| s == "notice:verified: rules"),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn pyramid_stops_at_the_cheapest_failing_layer_and_ends_unverified_when_out_of_attempts() {
+    if !hal_sandbox::available() {
+        eprintln!("bwrap unavailable; skipping");
+        return;
+    }
+    let script = Scripted::new(vec![
+        turn(
+            "",
+            &[("write_file", json!({"path":"c.py","content":"print(1)\n"}))],
+        ),
+        turn("Done.", &[]),
+        turn("I can't make the linter pass.", &[]),
+    ]);
+    let mut h = harness(script, Mode::Auto);
+    let ws = h.agent.ctx.workspace.clone();
+    h.agent.ctx.sandbox = SandboxConfig::new(&ws);
+    h.agent.cfg.verify = Some(Arc::new(hal_tools::verify::Pipeline {
+        static_: vec!["python3 -c \"import sys; sys.exit('lint: style')\"".into()],
+        tests: vec!["python3 c.py".into()],
+        max_attempts: 1,
+        ..Default::default()
+    }));
+    let (r, seen) = drive(&mut h, "make c.py", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::Done);
+    // Static analysis failed, so the (costlier) tests never ran.
+    assert_eq!(
+        seen.iter().filter(|s| *s == "start:bash").count(),
+        1,
+        "{seen:?}"
+    );
+    assert!(
+        texts(&h)
+            .iter()
+            .any(|t| t.contains("static analysis fails") && t.contains("lint: style"))
+    );
+    assert!(
+        seen.iter()
+            .any(|s| s
+                .starts_with("notice:Not verified: static analysis still fails after 1 attempt")),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn feature_proofs_run_only_for_features_a_change_touches() {
+    if !hal_sandbox::available() {
+        eprintln!("bwrap unavailable; skipping");
+        return;
+    }
+    let script = Scripted::new(vec![
+        turn(
+            "",
+            &[(
+                "write_file",
+                json!({"path":"login.py","content":"ok = True\n"}),
+            )],
+        ),
+        turn("Done.", &[]),
+    ]);
+    let mut h = harness(script, Mode::Auto);
+    let ws = h.agent.ctx.workspace.clone();
+    h.agent.ctx.sandbox = SandboxConfig::new(&ws);
+    let feature = |name: &str, path: &str, proof: &str| hal_tools::verify::Feature {
+        name: name.into(),
+        how: String::new(),
+        paths: vec![path.into()],
+        proof: proof.into(),
+    };
+    h.agent.cfg.verify = Some(Arc::new(hal_tools::verify::Pipeline {
+        features: vec![
+            feature(
+                "login",
+                "login.py",
+                "python3 -c \"import login; assert login.ok\"",
+            ),
+            feature("billing", "billing/**", "false"),
+        ],
+        max_attempts: 2,
+        ..Default::default()
+    }));
+    let (r, seen) = drive(&mut h, "add login", ApprovalAnswer::Once).await;
+    assert_eq!(r, EndReason::Done);
+    assert_eq!(
+        seen.iter().filter(|s| *s == "start:bash").count(),
+        1,
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().any(|s| s == "notice:verified: feature login"),
+        "{seen:?}"
+    );
 }
 
 #[tokio::test]

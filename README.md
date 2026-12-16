@@ -108,6 +108,26 @@ hal admin user role sita@example.org researcher
 
 They can also do this on the console's **Roles** page. The server enforces its own functions on every request. The hal client drops tools a role can't use before the agent ever sees them, and keeps the role's last known grants so the limits still apply offline.
 
+## Verification: what "done" means
+
+HAL doesn't take the agent's word that a change works. After any turn that changed files, it runs the repo's own checks, cheapest first, and sends the first failure back to the agent:
+
+1. **repo rules** (`.hal/rules.toml`): corrections made permanent, checked against the lines the change adds. This includes import bans per folder and, optionally, no new comments.
+2. **static analysis** and 3. **tests** (`.hal/verify.toml`, plus `test_cmd`).
+4. **feature proofs** (`.hal/features.toml`): for each feature the change touches, the command that proves it still works.
+5. **runtime checks**: drive the real thing.
+
+After `max_attempts` (default 3) the turn ends with "Not verified: … needs your review" instead of claiming success. The commands run only in the sandbox. Unattended runs (`-p` with `--yes` or auto mode, and org jobs) are refused in a repo with no checks unless you pass `--unverified`.
+
+```bash
+hal verify init          # writes .hal/verify.toml from the lint/test setup it finds
+hal verify show          # the checks, in the order HAL runs them
+hal verify run           # run them on your uncommitted changes
+hal verify rule no-print --pattern 'print\(' --message "use logging" --path 'src/**'
+```
+
+When you correct how the agent writes code, it offers to save the correction as a rule (`rule_add`). The rule is kept only if it catches the example. In the TUI, `/verify` shows all of this. The details are in [findings/12](findings/12-verification-pyramid.md).
+
 ## Build and run
 
 ```bash
@@ -206,7 +226,7 @@ Who may see what (roles, teams, sealed teams, guests) is decided in one place, `
 
 `enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `/model` picks the model (`ctrl+f` favorite, `ctrl+a` connect a provider).
 
-Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/chiya` (an org's background jobs) and `/admin` (an org's users and roles). `/effort low|medium|high|max` sets how hard Claude thinks. `/summit`, `/pack` and `/batch` aren't built yet and say so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
+Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/summit`, `/pack` and `/batch` aren't built yet and say so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
 
 Approvals: `1` (or `enter`) allows once. `2` allows for this session, and the dialog shows the exact pattern being granted. `3` or `esc` declines; type first to tell HAL what to do instead.
 

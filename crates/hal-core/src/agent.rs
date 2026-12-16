@@ -49,6 +49,10 @@ pub struct AgentConfig {
     /// The project's test command. HAL runs it itself when a turn that
     /// changed files ends, and sends failures back (Aider's auto-test).
     pub test_cmd: Option<String>,
+    /// The repo's verification pyramid (.hal/verify.toml, features.toml,
+    /// rules.toml), loaded once per session so a turn can't loosen its own
+    /// checks. `test_cmd` joins its tests layer.
+    pub verify: Option<Arc<hal_tools::verify::Pipeline>>,
     /// (in a row, in total): denials that end the session. Guests get
     /// (3, 20) (findings/00 §9); None = no limit.
     pub denial_limit: Option<(u32, u32)>,
@@ -68,6 +72,7 @@ impl AgentConfig {
             retry: RetryPolicy::default(),
             interactive: true,
             test_cmd: None,
+            verify: None,
             denial_limit: None,
         }
     }
@@ -490,82 +495,211 @@ impl Agent {
         class
     }
 
-    /// The test command to run now, if the gate applies: one is configured,
-    /// files changed, and the model hasn't already run it successfully
-    /// since its last change.
-    fn gate_command(&self) -> Option<String> {
-        let cmd = self.cfg.test_cmd.clone()?;
-        if self.turn.changed.is_empty() {
-            return None;
+    /// The checks for this session: the repo's pipeline, else `test_cmd`.
+    fn pipeline(&self) -> Option<Arc<hal_tools::verify::Pipeline>> {
+        if let Some(p) = &self.cfg.verify
+            && !p.is_empty()
+        {
+            return Some(p.clone());
         }
-        let already = self.turn.unchecked.is_empty()
-            && self
-                .turn
-                .last_check
-                .as_ref()
-                .is_some_and(|c| c.ok && c.command.trim() == cmd.trim());
-        (!already).then_some(cmd)
+        let t = self.cfg.test_cmd.clone()?;
+        Some(Arc::new(hal_tools::verify::Pipeline {
+            tests: vec![t],
+            max_attempts: TEST_GATE_RUNS,
+            ..Default::default()
+        }))
     }
 
-    /// Run the configured tests in the shell sandbox. Returns the message to
-    /// send back when they fail; None when they pass or can't run safely.
-    async fn run_test_gate(
+    /// The verification pyramid, cheapest layer first: repo rules
+    /// (in-process), then static analysis, tests, the feature map's proofs
+    /// and runtime checks (in the shell sandbox). Ok(summary) when every
+    /// layer that could run passed; Err((layer, message for the model)) at
+    /// the first failure.
+    async fn run_verify(
         &mut self,
-        cmd: &str,
+        p: &hal_tools::verify::Pipeline,
         run: u32,
         tx: &UnboundedSender<AgentEvent>,
-    ) -> Option<String> {
-        // test_cmd may come from the workspace's own config, which a cloned
-        // repo controls: run it only inside the sandbox, never unsandboxed.
-        if !self.ctx.sandbox.active() || hal_policy::hard_deny(cmd).is_some() {
+    ) -> Result<String, (String, String)> {
+        use hal_tools::verify::{self, Layer};
+        let ws = self.ctx.workspace.clone();
+        let changed: Vec<String> = self
+            .turn
+            .changed
+            .iter()
+            .map(|c| verify::rel(&ws, c))
+            .collect();
+        let mut passed: Vec<String> = vec![];
+        let max = p.max_attempts;
+        if p.has_rules() {
+            let id = format!("hal_rules_{run}");
+            let _ = tx.send(AgentEvent::ToolStarted {
+                id: id.clone(),
+                name: "verify".into(),
+                summary: "HAL checks the repo rules (.hal/rules.toml)".into(),
+            });
+            let started = Instant::now();
+            let added = verify::added_lines(&ws, &changed);
+            let v = p.check_rules(&added);
+            let _ = tx.send(AgentEvent::ToolFinished {
+                id,
+                name: "verify".into(),
+                is_error: !v.is_empty(),
+                preview: if v.is_empty() {
+                    format!("{} added line(s), no rule broken", added.len())
+                } else {
+                    format!("{} rule violation(s)", v.len())
+                },
+                ms: started.elapsed().as_millis() as u64,
+            });
+            self.journal(Record::Note {
+                level: "verify".into(),
+                text: format!("repo rules: {} violation(s)", v.len()),
+            });
+            if !v.is_empty() {
+                let list: Vec<String> = v
+                    .iter()
+                    .take(20)
+                    .map(|v| {
+                        format!(
+                            "{}:{}  [{}] {}\n    {}",
+                            v.path, v.line, v.rule, v.message, v.text
+                        )
+                    })
+                    .collect();
+                return Err((
+                    Layer::Rules.label().into(),
+                    format!(
+                        "<system-reminder>HAL verified your changes, cheapest checks first. The repo rules fail \
+                         (check {run} of {max}): these lines you added break rules this repo has made from past \
+                         corrections:\n{}{}\n\nRewrite those lines to follow the rules. Don't edit .hal/rules.toml \
+                         to get around them unless the user asks you to.</system-reminder>",
+                        list.join("\n"),
+                        if v.len() > 20 {
+                            format!("\n… and {} more", v.len() - 20)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                ));
+            }
+            passed.push("rules".into());
+        }
+        let steps = p.plan(&changed);
+        if steps.is_empty() {
+            return Ok(passed.join(" · "));
+        }
+        // The commands come from the repo's own files, which a cloned repo
+        // controls: run them only inside the sandbox, never unsandboxed.
+        if !self.ctx.sandbox.active() {
             if run == 1 {
                 self.notice(
                     tx,
                     NoticeLevel::Warn,
-                    "test_cmd not run: it only runs inside the shell sandbox".into(),
+                    "verification commands not run: they only run inside the shell sandbox".into(),
                 );
             }
-            return None;
+            return Err(("sandbox".into(), String::new()));
         }
-        let bash = self.tools.get("bash")?.clone();
-        let id = format!("hal_test_{run}");
-        let _ = tx.send(AgentEvent::ToolStarted {
-            id: id.clone(),
-            name: "bash".into(),
-            summary: format!("HAL runs the tests: {cmd}"),
-        });
-        let started = Instant::now();
-        let out = bash
-            .run(
-                serde_json::json!({"command": cmd, "why": "project test_cmd (run by HAL)"}),
-                &self.ctx,
-            )
-            .await;
-        let _ = tx.send(AgentEvent::ToolFinished {
-            id,
-            name: "bash".into(),
-            is_error: out.is_error,
-            preview: out.text.lines().take(6).collect::<Vec<_>>().join("\n"),
-            ms: started.elapsed().as_millis() as u64,
-        });
-        self.turn
-            .observe("bash", None, Some(cmd), out.is_error, &out.text);
-        self.journal(Record::Note {
-            level: "test_gate".into(),
-            text: format!("{cmd}: {}", if out.is_error { "failed" } else { "passed" }),
-        });
-        if !out.is_error {
-            return None;
-        }
-        let tail: String = {
-            let chars: Vec<char> = out.text.chars().collect();
-            chars[chars.len().saturating_sub(4000)..].iter().collect()
+        let Some(bash) = self.tools.get("bash").cloned() else {
+            return Ok(passed.join(" · "));
         };
-        Some(format!(
-            "<system-reminder>HAL ran the project's tests (`{cmd}`) after your changes, and they fail \
-             (check {run} of {TEST_GATE_RUNS}):\n{tail}\n\nFix the cause, without changing tests unless the task \
-             asks for it, and finish when they pass.</system-reminder>"
-        ))
+        for (n, step) in steps.iter().enumerate() {
+            let cmd = step.command.as_str();
+            if hal_policy::hard_deny(cmd).is_some() {
+                continue;
+            }
+            // The model already ran this exact check, after its last edit,
+            // and it passed.
+            let already = self.turn.unchecked.is_empty()
+                && self
+                    .turn
+                    .last_check
+                    .as_ref()
+                    .is_some_and(|c| c.ok && c.command.trim() == cmd.trim());
+            if already {
+                passed.push(step.layer.label().into());
+                continue;
+            }
+            let id = format!("hal_verify_{run}_{n}");
+            let what = match step.layer {
+                Layer::Tests => format!("HAL runs the tests: {cmd}"),
+                Layer::Features => format!("HAL proves \"{}\" still works: {cmd}", step.name),
+                l => format!("HAL runs {}: {cmd}", l.label()),
+            };
+            let _ = tx.send(AgentEvent::ToolStarted {
+                id: id.clone(),
+                name: "bash".into(),
+                summary: what,
+            });
+            let started = Instant::now();
+            let out = bash
+                .run(
+                    serde_json::json!({"command": cmd, "why": format!("{} (run by HAL)", step.layer.label())}),
+                    &self.ctx,
+                )
+                .await;
+            let _ = tx.send(AgentEvent::ToolFinished {
+                id,
+                name: "bash".into(),
+                is_error: out.is_error,
+                preview: out.text.lines().take(6).collect::<Vec<_>>().join("\n"),
+                ms: started.elapsed().as_millis() as u64,
+            });
+            self.turn
+                .observe("bash", None, Some(cmd), out.is_error, &out.text);
+            self.journal(Record::Note {
+                level: if step.layer == Layer::Tests {
+                    "test_gate"
+                } else {
+                    "verify"
+                }
+                .into(),
+                text: format!(
+                    "{}: {cmd}: {}",
+                    step.layer.label(),
+                    if out.is_error { "failed" } else { "passed" }
+                ),
+            });
+            if !out.is_error {
+                passed.push(match step.layer {
+                    Layer::Features => format!("feature {}", step.name),
+                    l => l.label().into(),
+                });
+                continue;
+            }
+            let tail: String = {
+                let chars: Vec<char> = out.text.chars().collect();
+                chars[chars.len().saturating_sub(4000)..].iter().collect()
+            };
+            let msg = match step.layer {
+                Layer::Tests => format!(
+                    "<system-reminder>HAL ran the project's tests (`{cmd}`) after your changes, and they fail \
+                     (check {run} of {max}):\n{tail}\n\nFix the cause, without changing tests unless the task \
+                     asks for it, and finish when they pass.</system-reminder>"
+                ),
+                Layer::Features => format!(
+                    "<system-reminder>HAL ran the proof for the feature \"{}\" (`{cmd}`), which your change \
+                     touches, and it fails (check {run} of {max}):\n{tail}\n\nThe feature has to keep working. \
+                     Fix the cause and finish when its proof passes.</system-reminder>",
+                    step.name
+                ),
+                l => format!(
+                    "<system-reminder>HAL verified your changes, cheapest checks first. {} fails \
+                     (`{cmd}`, check {run} of {max}):\n{tail}\n\nFix the cause (don't silence the check) and \
+                     finish when it passes.</system-reminder>",
+                    l.label()
+                ),
+            };
+            return Err((
+                match step.layer {
+                    Layer::Features => format!("feature \"{}\"", step.name),
+                    l => l.label().into(),
+                },
+                msg,
+            ));
+        }
+        Ok(passed.join(" · "))
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -744,6 +878,9 @@ impl Agent {
         let mut done_nudged = false;
         let mut continue_replies = 0u32;
         let mut test_runs = 0u32;
+        // The edit count HAL last verified, and the layer still failing.
+        let mut verified_edits: Option<u32> = None;
+        let mut verify_failed: Option<String> = None;
         let mut changed_something = false;
         self.turn = TurnTracker::default();
         self.turn_input = input.chars().take(300).collect();
@@ -940,16 +1077,42 @@ impl Agent {
                     )]);
                     continue;
                 }
-                // Test gate: the project's own tests, run by HAL, decide
-                // whether "done" holds. A claim is not evidence.
+                // Verification gate (the poteto pyramid): the repo's own
+                // checks, run by HAL cheapest first, decide whether "done"
+                // holds. A claim is not evidence.
                 if turn.stop_reason == StopReason::EndTurn
-                    && test_runs < TEST_GATE_RUNS
-                    && let Some(cmd) = self.gate_command()
+                    && !self.turn.changed.is_empty()
+                    && verified_edits != Some(self.turn.edits)
+                    && let Some(p) = self.pipeline()
                 {
-                    test_runs += 1;
-                    if let Some(msg) = self.run_test_gate(&cmd, test_runs, tx).await {
-                        self.push_user(vec![Block::text(msg)]);
-                        continue;
+                    if test_runs < p.max_attempts {
+                        test_runs += 1;
+                        match self.run_verify(&p, test_runs, tx).await {
+                            Ok(summary) => {
+                                verified_edits = Some(self.turn.edits);
+                                verify_failed = None;
+                                // Nothing that applied ran: not evidence.
+                                if !summary.is_empty() {
+                                    self.turn.mark_verified(&summary);
+                                    self.notice(
+                                        tx,
+                                        NoticeLevel::Info,
+                                        format!("verified: {summary}"),
+                                    );
+                                }
+                            }
+                            Err((layer, msg)) if msg.is_empty() => {
+                                verified_edits = Some(self.turn.edits);
+                                verify_failed = Some(layer);
+                            }
+                            Err((layer, msg)) => {
+                                verify_failed = Some(layer);
+                                self.push_user(vec![Block::text(msg)]);
+                                continue;
+                            }
+                        }
+                    } else {
+                        verify_failed.get_or_insert_with(|| "the last change".into());
                     }
                 }
                 // Stop-hook: files were changed but the turn ends unverified
@@ -957,6 +1120,7 @@ impl Agent {
                 // edit). Small models often claim tests pass without running
                 // them. One reminder, then accept.
                 if turn.stop_reason == StopReason::EndTurn
+                    && verify_failed.is_none()
                     && let Some(msg) = self.turn.reminder()
                 {
                     self.push_user(vec![Block::text(format!(
@@ -997,6 +1161,39 @@ impl Agent {
                          Do it now with the tools, and end your turn only when the task is complete.</system-reminder>",
                     )]);
                     continue;
+                }
+                // Out of attempts: say so plainly. Human review is the last
+                // layer of the pyramid, and it's needed here.
+                if let Some(layer) = verify_failed.take() {
+                    let text = if layer == "sandbox" {
+                        "Not verified: the repo's checks only run in the shell sandbox, which is off. Review the change yourself.".to_string()
+                    } else {
+                        format!(
+                            "Not verified: {layer} still fails after {test_runs} attempt(s). Needs your review before you rely on this change."
+                        )
+                    };
+                    self.journal(Record::Note {
+                        level: "verdict".into(),
+                        text: text.clone(),
+                    });
+                    self.notice(tx, NoticeLevel::Warn, text);
+                }
+                let touched_checks: Vec<String> = self
+                    .turn
+                    .changed
+                    .iter()
+                    .map(|c| hal_tools::verify::rel(&self.ctx.workspace, c))
+                    .filter(|c| c.starts_with(".hal/"))
+                    .collect();
+                if !touched_checks.is_empty() {
+                    self.notice(
+                        tx,
+                        NoticeLevel::Warn,
+                        format!(
+                            "This turn changed the repo's own checks ({}). They take effect next session; review them.",
+                            touched_checks.join(", ")
+                        ),
+                    );
                 }
                 let detail = (turn.stop_reason == StopReason::MaxTokens)
                     .then(|| "response hit max_tokens".to_string());
@@ -1578,6 +1775,8 @@ mod truncation_tests {
 struct TurnTracker {
     /// Every file changed this turn, in order.
     changed: Vec<String>,
+    /// Successful edits this turn (verification runs per edit state).
+    edits: u32,
     /// Paths changed since the last command ran.
     unchecked: Vec<String>,
     /// The last command after a change.
@@ -1588,6 +1787,16 @@ struct TurnTracker {
 }
 
 impl TurnTracker {
+    /// HAL's own checks passed for the current state of the files.
+    fn mark_verified(&mut self, summary: &str) {
+        self.unchecked.clear();
+        self.last_check = Some(Check {
+            command: "HAL verification".into(),
+            ok: true,
+            status: summary.to_string(),
+        });
+    }
+
     fn observe(
         &mut self,
         tool: &str,
@@ -1605,6 +1814,7 @@ impl TurnTracker {
         match tool {
             "write_file" | "edit_file" if !is_error => {
                 let p = path.unwrap_or("").to_string();
+                self.edits += 1;
                 self.last_check = None;
                 if !self.changed.contains(&p) {
                     self.changed.push(p.clone());

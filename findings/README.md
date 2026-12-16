@@ -25,6 +25,7 @@ Collected 2026-12-01. Every claim in these files carries a source URL; anything 
 | [10-agent-stack-principles.md](10-agent-stack-principles.md) | Rules taken from gstack, pstack, astack (Karpathy skills/autoresearch/llm-wiki), mstack and tstack: verdicts not claims, enforcement in code, named autonomy, memory as a ledger | Design rules for every phase |
 | [10-cli-ux-design.md](10-cli-ux-design.md) | CLI guidelines, agent-CLI interaction patterns, oversight UX, parallel-agent UX, admin TUI vs web, brand/mascot, i18n | Every screen |
 | [11-rust-stack.md](11-rust-stack.md) | Rust crate picks: Anthropic client, rmcp, Ratatui, codex-rs reuse, sandbox, axum/sqlx/pgvector, auth without an IdP, distribution, bridge driver | Whole system (Rust decision) |
+| [12-verification-pyramid.md](12-verification-pyramid.md) | The "ship with AI agents" deck, enforced: checks run cheapest first before a turn may end, feature map, rules from corrections, no unattended runs without checks | Agent loop, `hal verify` |
 
 Note: files 04 and 08 assumed a TypeScript stack. The user chose Rust for both CLI and server on 2026-12-01; 11 and 00 supersede those parts.
 
