@@ -88,7 +88,6 @@ const PREVIEWS: &[(&str, &str)] = &[
     ("effort", "11_model_settings"),
     ("backend", "08_onboarding"),
     ("commons", "19_commons_browse"),
-    ("claude", "20_claude_bridge"),
     ("mcp", "22_mcp_manager"),
     ("skills", "31_skills"),
     ("batch", "27_batch_schedule"),
@@ -1284,7 +1283,7 @@ impl Live {
         let mut parts = cmd.split_whitespace();
         let name = parts.next().unwrap_or("").trim_start_matches('/');
         let arg = parts.next();
-        if name == "model" && self.models_on {
+        if (name == "model" || name == "backend") && self.models_on {
             self.model_picker = Some(crate::models::Picker::default());
             return Action::OpenModels;
         }
