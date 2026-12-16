@@ -6,7 +6,11 @@ use sqlx::PgPool;
 
 async fn fresh_db() -> Option<PgPool> {
     let base = std::env::var("HALD_TEST_DATABASE_URL").ok()?;
-    let admin = PgPool::connect(&base).await.ok()?;
+    // Set but unreachable is a failure, not a skip: a skipped test must
+    // never read as a pass (findings/10 R1).
+    let admin = PgPool::connect(&base)
+        .await
+        .expect("HALD_TEST_DATABASE_URL is set but the database is unreachable");
     let name = format!("hald_test_{}", uuid::Uuid::new_v4().simple());
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
         .execute(&admin)
@@ -457,4 +461,110 @@ async fn device_login_rfc8628() {
         .await
         .unwrap();
     assert_eq!(err(r.json().await.unwrap()), "access_denied");
+}
+
+#[tokio::test]
+async fn console_roles_page_edits_grants_and_user_roles() {
+    let Some(pool) = fresh_db().await else {
+        eprintln!("HALD_TEST_DATABASE_URL not set; skipping");
+        return;
+    };
+    let base = serve(pool.clone()).await;
+    let http = no_redirect();
+    let ops = db::create_team(&pool, "ops", None).await.unwrap();
+    let admin = db::create_user(&pool, "root@lab", "", "admin")
+        .await
+        .unwrap();
+    db::add_member(&pool, admin, ops, "lead").await.unwrap();
+    let tok = db::issue_token(&pool, admin, ops, "", None)
+        .await
+        .unwrap()
+        .secret;
+    db::create_user(&pool, "sita@lab", "", "member")
+        .await
+        .unwrap();
+    let (cookie, csrf) = console_session(&http, &base, &tok).await;
+    let post = |path: &str, form: &[(&str, &str)]| {
+        http.post(format!("{base}{path}"))
+            .header("cookie", &cookie)
+            .header("x-csrf-token", &csrf)
+            .form(form)
+            .send()
+    };
+    let page = |path: &'static str| {
+        let (http, base, cookie) = (&http, &base, &cookie);
+        async move {
+            http.get(format!("{base}{path}"))
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap()
+        }
+    };
+
+    // The grid shows every role and function.
+    let html = page("/console/roles").await;
+    for s in ["Shell commands", "member", "runner", "built in"] {
+        assert!(html.contains(s), "{s}");
+    }
+    // Create a role from member, turn shell off, give it to sita.
+    let r = post(
+        "/console/roles",
+        &[("name", "researcher"), ("from", "member")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.headers()["hx-refresh"], "true");
+    let r = post(
+        "/console/roles/researcher/grants",
+        &[("function", "tools.shell"), ("state", "off")],
+    )
+    .await
+    .unwrap();
+    assert!(r.text().await.unwrap().contains("tools.shell is off"));
+    let r = post("/console/users/sita%40lab/role", &[("role", "researcher")])
+        .await
+        .unwrap();
+    assert!(r.text().await.unwrap().contains("now researcher"));
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE email = 'sita@lab'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(role, "researcher");
+    assert!(page("/console/users").await.contains("researcher"));
+
+    // Guards: admin keeps admin, nobody changes their own role, runner isn't
+    // for people, a role in use stays.
+    for (path, form, msg) in [
+        (
+            "/console/roles/admin/grants",
+            &[("function", "admin"), ("state", "off")][..],
+            "lock itself out",
+        ),
+        (
+            "/console/users/root%40lab/role",
+            &[("role", "member")][..],
+            "own role",
+        ),
+        (
+            "/console/users/sita%40lab/role",
+            &[("role", "runner")][..],
+            "job machines",
+        ),
+    ] {
+        let r = post(path, form).await.unwrap();
+        assert_eq!(r.headers()["hx-retarget"], "#flash", "{path}");
+        assert!(r.text().await.unwrap().contains(msg), "{path}");
+    }
+    let r = http
+        .delete(format!("{base}/console/roles/researcher"))
+        .header("cookie", &cookie)
+        .header("x-csrf-token", &csrf)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.text().await.unwrap().contains("still have role"));
 }

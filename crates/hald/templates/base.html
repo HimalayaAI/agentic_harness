@@ -68,6 +68,11 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .pill.admin { color: var(--accent-ink); }
 .pill.bad { background: var(--bad-bg); color: var(--bad); }
 .pill.good { background: var(--good-bg); color: var(--good); }
+table.grants th, table.grants td { text-align: left; vertical-align: top; }
+table.grants tr.group td { color: var(--text-3); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; padding-top: 14px; }
+select.grant.off { color: var(--warn); }
+select.grant.hidden { color: var(--text-3); }
+.pill.on { background: var(--good-bg); color: var(--good); }
 input, select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border);
   border-radius: 6px; padding: 6px 8px; }
 input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -110,6 +115,7 @@ details summary { cursor: pointer; color: var(--text-2); }
     <a href="/console/" class="{% if nav.active == "overview" %}on{% endif %}">Overview</a>
     <a href="/console/users" class="{% if nav.active == "users" %}on{% endif %}">Users</a>
     <a href="/console/teams" class="{% if nav.active == "teams" %}on{% endif %}">Teams</a>
+    <a href="/console/roles" class="{% if nav.active == "roles" %}on{% endif %}">Roles</a>
     <a href="/console/tokens" class="{% if nav.active == "tokens" %}on{% endif %}">Tokens</a>
     <a href="/console/requests" class="{% if nav.active == "requests" %}on{% endif %}">Requests</a>
     <a href="/console/review" class="{% if nav.active == "review" %}on{% endif %}">Review</a>

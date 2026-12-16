@@ -11,7 +11,11 @@ use std::sync::{Arc, Mutex};
 
 async fn fresh_db() -> Option<PgPool> {
     let base = std::env::var("HALD_TEST_DATABASE_URL").ok()?;
-    let admin = PgPool::connect(&base).await.ok()?;
+    // Set but unreachable is a failure, not a skip: a skipped test must
+    // never read as a pass (findings/10 R1).
+    let admin = PgPool::connect(&base)
+        .await
+        .expect("HALD_TEST_DATABASE_URL is set but the database is unreachable");
     let name = format!("hald_test_{}", uuid::Uuid::new_v4().simple());
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
         .execute(&admin)
