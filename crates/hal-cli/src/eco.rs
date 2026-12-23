@@ -215,6 +215,68 @@ impl Eco {
             .map(|u| u.trim_end_matches('/').to_string())
     }
 
+    /// Add or replace a connection, after checking its settings.
+    pub fn add(&mut self, name: &str, a: Adapter, key: Option<&str>) -> Result<()> {
+        if !valid_name(name) || crate::models::RESERVED.contains(&name) {
+            bail!(
+                "connection names are lowercase letters, digits, - and _ (max 32), and not claude or local"
+            );
+        }
+        if a.kind.needs_url() && a.url.is_none() && a.kind.default_url().is_none() {
+            bail!("a {} connection needs its URL", a.kind.label());
+        }
+        if let Some(u) = &a.url
+            && !(u.starts_with("http://") || u.starts_with("https://"))
+        {
+            bail!("the URL must start with http:// or https://");
+        }
+        if let Some(p) = &a.protocol
+            && !["openai-chat", "json"].contains(&p.as_str())
+        {
+            bail!("the protocol is openai-chat or json");
+        }
+        // A saved key belongs to the address it was given for.
+        let moved = self
+            .file
+            .adapter
+            .get(name)
+            .is_none_or(|old| old.kind != a.kind || old.url != a.url);
+        if key.is_some() || moved {
+            self.set_key(name, key)?;
+        }
+        self.file.adapter.insert(name.into(), a);
+        self.save()
+    }
+
+    pub fn remove(&mut self, name: &str) -> Result<()> {
+        if self.file.adapter.remove(name).is_none() {
+            bail!("no connection {name}");
+        }
+        self.save()?;
+        self.set_key(name, None)?;
+        self.save_learned(name, None)
+    }
+
+    /// Probe a connection and keep the verdict. On the individual plan what
+    /// was learned also becomes a finding (t2 when the probe passed).
+    pub async fn test_and_record(
+        &self,
+        name: &str,
+        cfg: &crate::config::FileConfig,
+    ) -> Result<Learned> {
+        if !self.file.adapter.contains_key(name) {
+            bail!("no connection {name}");
+        }
+        let mut l = test(self, name).await;
+        if !self.plan.is_org()
+            && let Ok(st) = crate::findings::open_default(cfg, "").await
+        {
+            l.finding = st.record_adapter(name, &l).await.ok();
+        }
+        self.record(name, l.clone())?;
+        Ok(l)
+    }
+
     pub fn learned(&self) -> BTreeMap<String, Learned> {
         std::fs::read(&self.state_path)
             .ok()
@@ -826,24 +888,6 @@ pub async fn cli(cmd: EcoCmd) -> Result<i32> {
             note,
         } => {
             access.require("eco.manage", "adding connections")?;
-            if !valid_name(&name) || crate::models::RESERVED.contains(&name.as_str()) {
-                bail!(
-                    "connection names are lowercase letters, digits, - and _ (max 32), and not claude or local"
-                );
-            }
-            if kind.needs_url() && url.is_none() && kind.default_url().is_none() {
-                bail!("--url is required for a {} connection", kind.label());
-            }
-            if let Some(u) = &url
-                && !(u.starts_with("http://") || u.starts_with("https://"))
-            {
-                bail!("--url must start with http:// or https://");
-            }
-            if let Some(p) = &protocol
-                && !["openai-chat", "json"].contains(&p.as_str())
-            {
-                bail!("--protocol is openai-chat or json");
-            }
             let secret = match key.as_deref() {
                 Some("-") => {
                     let mut s = String::new();
@@ -855,8 +899,8 @@ pub async fn cli(cmd: EcoCmd) -> Result<i32> {
                 ),
                 None => None,
             };
-            eco.file.adapter.insert(
-                name.clone(),
+            eco.add(
+                &name,
                 Adapter {
                     kind,
                     url,
@@ -867,11 +911,8 @@ pub async fn cli(cmd: EcoCmd) -> Result<i32> {
                     response_field,
                     note,
                 },
-            );
-            eco.save()?;
-            if secret.is_some() {
-                eco.set_key(&name, secret.as_deref())?;
-            }
+                secret.as_deref(),
+            )?;
             println!(
                 "added {name} ({}) to the {} plan; `hal eco test {name}` checks it",
                 kind.label(),
@@ -884,12 +925,7 @@ pub async fn cli(cmd: EcoCmd) -> Result<i32> {
         }
         EcoCmd::Remove { name } => {
             access.require("eco.manage", "removing connections")?;
-            if eco.file.adapter.remove(&name).is_none() {
-                bail!("no connection {name}");
-            }
-            eco.save()?;
-            eco.set_key(&name, None)?;
-            eco.save_learned(&name, None)?;
+            eco.remove(&name)?;
             println!("removed {name}");
         }
         EcoCmd::Models { name } => {
@@ -912,19 +948,8 @@ pub async fn cli(cmd: EcoCmd) -> Result<i32> {
             }
         }
         EcoCmd::Test { name } => {
-            if !eco.file.adapter.contains_key(&name) {
-                bail!("no connection {name}");
-            }
-            let mut l = test(&eco, &name).await;
-            // Individual plan: what was learned becomes a finding, verified
-            // by the probe (t2) when it passed.
-            if !eco.plan.is_org() {
-                let cfg = crate::config::load(&crate::workspace(&None)?)?;
-                if let Ok(st) = crate::findings::open_default(&cfg, "").await {
-                    l.finding = st.record_adapter(&name, &l).await.ok();
-                }
-            }
-            eco.save_learned(&name, Some(l.clone()))?;
+            let cfg = crate::config::load(&crate::workspace(&None)?)?;
+            let l = eco.test_and_record(&name, &cfg).await?;
             println!("{}: {}", l.check.verdict.as_str(), l.check.evidence);
             println!("learned: {}", l.usage);
             if let Some(f) = &l.finding {
@@ -951,6 +976,31 @@ mod tests {
             dir: dir.to_path_buf(),
             state_path: dir.join("state.json"),
         }
+    }
+
+    #[test]
+    fn a_key_does_not_follow_the_name_to_another_address() {
+        let d = tempfile::tempdir().unwrap();
+        let mut e = eco_in(d.path());
+        let at = |url: &str| Adapter {
+            kind: Kind::Openai,
+            url: Some(url.into()),
+            key_env: None,
+            model: None,
+            protocol: None,
+            request_field: None,
+            response_field: None,
+            note: None,
+        };
+        e.add("box", at("http://a/v1"), Some("k")).unwrap();
+        e.add("box", at("http://a/v1"), None).unwrap();
+        assert_eq!(e.key("box").as_deref(), Some("k"));
+        e.add("box", at("http://b/v1"), None).unwrap();
+        assert_eq!(e.key("box"), None);
+        assert!(e.add("Box", at("http://a/v1"), None).is_err());
+        assert!(e.add("box", at("b/v1"), None).is_err());
+        e.remove("box").unwrap();
+        assert!(e.remove("box").is_err());
     }
 
     #[test]

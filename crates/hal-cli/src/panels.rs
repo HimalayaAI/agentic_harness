@@ -5,6 +5,7 @@
 
 use crate::access::Access;
 use crate::config::FileConfig;
+use crate::eco::Kind;
 use async_trait::async_trait;
 use hal_tui::panels::{Applied, Panel, PanelSource, Section, Tone, cell, field, item};
 use serde_json::Value;
@@ -28,6 +29,17 @@ impl CliPanels {
 }
 
 const NEXT: &str = "from your next session";
+const SIGN_IN: &str = "sign in (opens your browser)";
+
+const KINDS: [Kind; 7] = [
+    Kind::Openai,
+    Kind::Ollama,
+    Kind::Anthropic,
+    Kind::ClaudeCode,
+    Kind::Codex,
+    Kind::Agent,
+    Kind::Data,
+];
 
 fn hint(cmd: &str, what: &str) -> (String, String) {
     (cmd.into(), what.into())
@@ -56,6 +68,7 @@ impl PanelSource for CliPanels {
         match name {
             "skills" | "settings" | "commons" | "verify" => true,
             "mcp" => self.access.can("mcp"),
+            "eco" => self.access.can("eco"),
             "chiya" => self.access.can("jobs"),
             "admin" => true,
             _ => false,
@@ -68,6 +81,7 @@ impl PanelSource for CliPanels {
             "settings" => self.settings(),
             "commons" => self.commons(arg).await,
             "mcp" => self.mcp().await,
+            "eco" => self.eco(),
             "chiya" => self.chiya().await,
             "admin" => self.admin().await,
             "verify" => self.verify(),
@@ -80,6 +94,7 @@ impl PanelSource for CliPanels {
         let r = match name {
             "settings" => self.apply_settings(key, &v0),
             "mcp" => self.apply_mcp(key, &values).await,
+            "eco" => self.apply_eco(key, &values).await,
             "verify" => self.apply_verify(key, &values),
             "commons" => self.apply_commons(key, &v0).await,
             "chiya" => self.apply_chiya(key, &v0).await,
@@ -953,14 +968,21 @@ impl CliPanels {
         let mut sections = vec![];
         if servers.is_empty() {
             sections.push(Section::new("No MCP servers yet").note(
-                "An MCP server gives HAL more tools. Add one below, then trust it once you've read what its tools do: HAL blocks any tool whose definition changes after that.",
+                "An MCP server gives HAL more tools: a program on this machine, or a remote service like Linear or Notion. Add one below, then trust it once you've read what its tools do: HAL blocks any tool whose definition changes after that.",
             ));
         }
         for s in servers {
-            let mut sec = Section::new(s.name.clone()).note(s.command.clone());
+            let mut sec = Section::new(s.name.clone()).note(match s.auth {
+                Some(a) => format!("{} · {a}", s.command),
+                None => s.command.clone(),
+            });
             let mut items = vec![];
             match s.tools {
-                Err(e) => sec = sec.row(vec![cell(format!("✗ can't start: {e}"), Tone::Bad)]),
+                Err(_) if s.needs_login => {
+                    sec = sec.row(vec![cell("needs you to sign in", Tone::Warn)]);
+                    items.push(item(SIGN_IN, None));
+                }
+                Err(e) => sec = sec.row(vec![cell(format!("✗ {e}"), Tone::Bad)]),
                 Ok(tools) => {
                     let untrusted = tools.iter().filter(|(_, st)| *st != "trusted").count();
                     if untrusted > 0 {
@@ -983,6 +1005,15 @@ impl CliPanels {
                         sec = sec.row(vec![cell(t, Tone::Strong), cell(st, tone)]);
                     }
                 }
+            }
+            if s.remote && s.auth.is_some() {
+                if !s.needs_login && s.auth == Some("signed in") {
+                    items.push(item(SIGN_IN, None));
+                }
+                items.push(item(
+                    "forget its key or sign-in",
+                    Some(format!("Forget how HAL signs in to {}?", s.name)),
+                ));
             }
             items.push(item(
                 "remove it from your config",
@@ -1007,9 +1038,14 @@ impl CliPanels {
             vec![
                 field("name", "what to call it, e.g. docs"),
                 field(
-                    "command",
-                    "the command that starts it, e.g. npx -y @modelcontextprotocol/server-filesystem ~/notes",
+                    "URL or command",
+                    "https://mcp.linear.app/mcp, or npx -y some-mcp-server ~/notes",
                 ),
+                field(
+                    "API key",
+                    "remote servers only; leave empty to sign in with your browser",
+                )
+                .secret(),
             ],
         ));
         Panel {
@@ -1023,6 +1059,171 @@ impl CliPanels {
         }
     }
 
+    /// Connections: model servers, other agents, data services.
+    fn eco(&self) -> Panel {
+        use hal_proto::verdict::Verdict;
+        let mut sections = vec![];
+        let manage = self.access.can("eco.manage");
+        match crate::eco::Eco::load() {
+            Err(e) => sections.push(
+                Section::new("Couldn't read your connections")
+                    .row(vec![cell(format!("{e:#}"), Tone::Bad)]),
+            ),
+            Ok(eco) => {
+                if eco.file.adapter.is_empty() {
+                    sections.push(Section::new("No connections yet").note(
+                        "Connect model servers, other agents (Claude Code, Codex, or your own over HTTP) and data services. HAL can then ask them, with your approval for each call.",
+                    ));
+                }
+                let learned = eco.learned();
+                for (n, a) in &eco.file.adapter {
+                    let (v, why) = eco.status(n);
+                    let tone = match v {
+                        Verdict::Pass => Tone::Good,
+                        Verdict::Fail => Tone::Bad,
+                        _ => Tone::Warn,
+                    };
+                    let mut s = Section::new(format!("{n} · {}", a.kind.label()));
+                    if let Some(note) = &a.note {
+                        s = s.note(note.clone());
+                    }
+                    if let Some(u) = eco.url(n) {
+                        // A query can hold a key.
+                        let u = u.split(['?', '#']).next().unwrap_or("").to_string();
+                        s = s.kv("address", u, Tone::Normal);
+                    }
+                    let l = learned.get(n);
+                    let evidence = l
+                        .filter(|l| v != Verdict::Pass && l.config_hash == eco.config_hash(n))
+                        .map(|l| format!(": {}", crate::eco::trunc(&l.check.evidence, 160)))
+                        .unwrap_or_default();
+                    s = s.kv("status", format!("{} · {why}{evidence}", v.as_str()), tone);
+                    if let Some(l) = l.filter(|l| !l.models.is_empty()) {
+                        s = s.kv(
+                            "models",
+                            format!("{} (/model picks one)", l.models.len()),
+                            Tone::Normal,
+                        );
+                    }
+                    let mut items = vec![item("test it", None)];
+                    if manage {
+                        items.push(item(
+                            "remove it",
+                            Some(format!("Remove {n} and its saved key?")),
+                        ));
+                    }
+                    sections.push(s.row_with(
+                        vec![cell("› actions", Tone::Accent)],
+                        hal_tui::panels::Control::Menu {
+                            key: format!("conn\t{n}"),
+                            items,
+                        },
+                    ));
+                }
+            }
+        }
+        if manage {
+            let kinds: Vec<&str> = KINDS.iter().map(|k| k.label()).collect();
+            sections.push(Section::new("Add").form(
+                "+ add a connection",
+                "add",
+                "add a connection",
+                vec![
+                    field("name", "what to call it, e.g. lab"),
+                    field(
+                        "kind",
+                        "openai fits vLLM, LM Studio, OpenRouter · agent and data are your own HTTP services",
+                    )
+                    .options(&kinds),
+                    field("URL", "empty for claude-code and codex; ollama defaults to this machine"),
+                    field("API key", "only if it needs one").secret(),
+                    field("model", "the default model, optional"),
+                    field("note", "what it's for; the agent sees this"),
+                    field(
+                        "agent protocol",
+                        "agent kind only: OpenAI chat, or plain JSON in and out",
+                    )
+                    .options(&["openai-chat", "json"]),
+                    field("request field", "json agents: where the question goes, e.g. message"),
+                    field("response field", "json agents: where the answer is, e.g. reply"),
+                ],
+            ));
+        }
+        Panel {
+            title: "Connections".into(),
+            subtitle: format!("this plan's ecosystem · the agent uses new ones {NEXT}"),
+            sections,
+            hints: vec![
+                hint("/mcp", "servers that give HAL more tools"),
+                hint("hal eco ask NAME \"…\"", "ask one yourself"),
+            ],
+        }
+    }
+
+    async fn apply_eco(&self, key: &str, values: &[String]) -> anyhow::Result<Applied> {
+        let get = |i: usize| {
+            values
+                .get(i)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let mut eco = crate::eco::Eco::load()?;
+        if key == "add" {
+            self.access.require("eco.manage", "adding connections")?;
+            let name = get(0).unwrap_or_default();
+            if eco.file.adapter.contains_key(&name) {
+                anyhow::bail!("there's already a connection named {name}");
+            }
+            let kind = get(1).unwrap_or_default();
+            let kind = *KINDS
+                .iter()
+                .find(|k| k.label() == kind)
+                .ok_or_else(|| anyhow::anyhow!("pick a kind"))?;
+            let agent = kind == Kind::Agent;
+            let json = agent && get(6).as_deref() == Some("json");
+            eco.add(
+                &name,
+                crate::eco::Adapter {
+                    kind,
+                    url: get(2),
+                    key_env: None,
+                    model: get(4),
+                    protocol: get(6).filter(|_| agent),
+                    request_field: get(7).filter(|_| json),
+                    response_field: get(8).filter(|_| json),
+                    note: get(5),
+                },
+                get(3).as_deref(),
+            )?;
+            return Ok(Applied::msg(format!(
+                "added {name}: test it to check it works"
+            )));
+        }
+        let Some(name) = key.strip_prefix("conn\t") else {
+            anyhow::bail!("unknown change {key}");
+        };
+        match get(0).as_deref() {
+            Some("test it") => {
+                let l = eco.test_and_record(name, &self.cfg()).await?;
+                let msg = format!(
+                    "{name}: {} · {}",
+                    l.check.verdict.as_str(),
+                    l.check.evidence
+                );
+                if l.check.verdict == hal_proto::verdict::Verdict::Fail {
+                    anyhow::bail!(msg);
+                }
+                Ok(Applied::msg(msg))
+            }
+            Some("remove it") => {
+                self.access.require("eco.manage", "removing connections")?;
+                eco.remove(name)?;
+                Ok(Applied::msg(format!("removed {name}")))
+            }
+            o => anyhow::bail!("unknown action {o:?}"),
+        }
+    }
+
     async fn apply_mcp(&self, key: &str, values: &[String]) -> anyhow::Result<Applied> {
         let get = |i: usize| {
             values
@@ -1031,15 +1232,21 @@ impl CliPanels {
                 .unwrap_or_default()
         };
         if key == "add" {
-            let (name, line) = (get(0), get(1));
-            let mut parts = crate::config_edit::split_args(&line);
-            if parts.is_empty() {
-                anyhow::bail!("the command that starts the server is required");
+            let (name, line, key) = (get(0), get(1), get(2));
+            let mut s = hal_tools::mcp::ServerCfg::default();
+            if line.starts_with("https://") || line.starts_with("http://") {
+                s.url = Some(line);
+            } else {
+                if !key.is_empty() {
+                    anyhow::bail!("a key goes with a remote server's URL, not a command");
+                }
+                let mut parts = crate::config_edit::split_args(&line).into_iter();
+                s.command = parts.next().unwrap_or_default();
+                s.args = parts.collect();
             }
-            let command = parts.remove(0);
-            crate::config_edit::add_mcp_server(&name, &command, &parts)?;
+            crate::mcp_cmd::add(&name, &s, Some(key.as_str()).filter(|k| !k.is_empty()))?;
             return Ok(Applied::msg(format!(
-                "added {name}: trust it here once you've read its tools; it loads {NEXT}"
+                "added {name}: sign in if it asks, then trust it once you've read its tools; it loads {NEXT}"
             )));
         }
         let Some(server) = key.strip_prefix("server\t") else {
@@ -1050,8 +1257,18 @@ impl CliPanels {
                 let n = crate::mcp_cmd::trust(&self.cfg(), server).await?;
                 Ok(Applied::msg(format!("trusted {n} tool(s) from {server}")))
             }
+            SIGN_IN => {
+                crate::mcp_cmd::login_quiet(&self.cfg(), server).await?;
+                Ok(Applied::msg(format!(
+                    "signed in to {server}: trust its tools once you've read them"
+                )))
+            }
+            "forget its key or sign-in" => {
+                crate::mcp_cmd::logout(server)?;
+                Ok(Applied::msg(format!("forgot how to sign in to {server}")))
+            }
             "remove it from your config" => {
-                crate::config_edit::remove_mcp_server(server)?;
+                crate::mcp_cmd::remove(server)?;
                 Ok(Applied::msg(format!("removed {server}")))
             }
             o => anyhow::bail!("unknown action {o}"),
@@ -1370,6 +1587,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn connections_are_added_and_removed_from_the_panel() {
+        let ws = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: only `Eco::load` reads it, through std.
+        unsafe { std::env::set_var("HAL_ECO_DIR", dir.path()) };
+        let p = CliPanels::new(
+            ws.path().to_path_buf(),
+            FileConfig::default(),
+            Access::individual(),
+        );
+        let form = |kind: &str, url: &str| -> Vec<String> {
+            ["lab", kind, url, "s3cret", "", "GPU box", "json", "q", "a"]
+                .map(String::from)
+                .to_vec()
+        };
+        assert!(p.apply("eco", "add", form("agent", "")).await.is_err());
+        p.apply("eco", "add", form("agent", "http://lab/chat?token=t0p"))
+            .await
+            .unwrap();
+        assert!(
+            p.apply("eco", "add", form("agent", "http://x"))
+                .await
+                .is_err()
+        );
+        let shown = format!("{:?}", p.panel("eco", None).await);
+        assert!(shown.contains("GPU box") && shown.contains("http://lab/chat"));
+        assert!(!shown.contains("s3cret") && !shown.contains("t0p"));
+        let eco = crate::eco::Eco::load().unwrap();
+        assert_eq!(eco.key("lab").as_deref(), Some("s3cret"));
+        assert_eq!(eco.file.adapter["lab"].request_field.as_deref(), Some("q"));
+        p.apply("eco", "conn\tlab", vec!["remove it".into()])
+            .await
+            .unwrap();
+        let eco = crate::eco::Eco::load().unwrap();
+        assert!(eco.file.adapter.is_empty() && eco.key("lab").is_none());
+        // Model servers only: other kinds don't keep an agent's fields.
+        p.apply("eco", "add", form("openai", "http://lab/v1"))
+            .await
+            .unwrap();
+        let eco = crate::eco::Eco::load().unwrap();
+        assert_eq!(eco.file.adapter["lab"].protocol, None);
+        unsafe { std::env::remove_var("HAL_ECO_DIR") };
+    }
+
+    #[tokio::test]
     async fn every_panel_renders_without_panicking() {
         let ws = tempfile::tempdir().unwrap();
         let p = CliPanels::new(
@@ -1378,7 +1640,7 @@ mod tests {
             Access::individual(),
         );
         for name in [
-            "skills", "settings", "commons", "mcp", "chiya", "admin", "verify",
+            "skills", "settings", "commons", "mcp", "eco", "chiya", "admin", "verify",
         ] {
             let panel = p.panel(name, None).await;
             assert!(!panel.sections.is_empty(), "{name} is empty");

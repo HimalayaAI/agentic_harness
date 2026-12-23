@@ -18,6 +18,7 @@ fn server(desc: Option<&str>) -> Option<ServerCfg> {
         command: "python3".into(),
         args: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_mcp.py").into()],
         env,
+        ..Default::default()
     })
 }
 

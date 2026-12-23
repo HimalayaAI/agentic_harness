@@ -11,6 +11,7 @@ pub mod bash;
 pub mod commons;
 pub mod fs;
 pub mod mcp;
+pub mod mcp_auth;
 pub mod scope;
 pub mod skills;
 pub mod todo;

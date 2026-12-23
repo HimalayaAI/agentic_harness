@@ -26,7 +26,7 @@ The table lists what exists; what each part deferred is in the playbook's status
 | Guests | `hal admin user add x@uni.edu --role guest --days 14`, then `hal admin invite`. Guest accounts always end, logins last 8 hours with no refresh, and the org's Claude is off unless `hal admin user claude <email> on`. On the guest's machine: always sandboxed, no network, local models by default, their own Anthropic key goes straight to Anthropic (never the org), and 3 denials in a row or 20 in total end the session. See playbook §20 |
 | Commons | Team findings in Postgres + pgvector (`hald`), used by the agent's `commons_search` / `commons_get` / `commons_save` tools when logged in. Every finding has a UUIDv7 id, a byte-exact body with its sha256 (saving the same body again returns the same id), a documented `context_hash`, pinned sources, and embeddings stored per (finding, field, model). Retrieval: exact context tier, then English + Nepali full text, trigram and vectors fused with RRF; each hit is REUSE, VERIFY or MISS by the nine rules of findings/06 §5.4. Forced row-level security, guests see only the org-wide shelf, secrets refused, injection quarantined, hash-chained audit log. See playbook §22 |
 | Jobs | `hal jobs add nightly-eval --prompt … --repo <git url> --cron "0 2 * * *" --budget 2`, `hal jobs run|list|disable|inbox`, `hal attach <run>`. Runner machines (`hal runner`, a `runner`-role token) claim runs from a `SKIP LOCKED` queue, clone the repo and run HAL headless and sandboxed with nobody to ask; each run spends through a short-lived token minted for the job's owner, so budgets apply; results go to the owner's inbox. See playbook §23 |
-| MCP | `[mcp.servers.<name>]` in your user config (a repo can't add servers). `hal mcp trust <name>` pins each tool's name, description and schema; a tool whose definition later changes is blocked. Calls ask, and results are fenced as data |
+| MCP | Local servers (a command) and remote ones (a URL, with an API key or browser sign-in), from `hal mcp add`, `/mcp` or `[mcp.servers.<name>]` in your user config (a repo can't add servers). `hal mcp trust <name>` pins each tool's name, description and schema; a tool whose definition later changes is blocked. Calls ask, and results are fenced as data |
 | Claude Code bridge | `hal --engine claude-code` runs turns on the `claude` CLI: `--bare`, an empty strict MCP config, a per-session config dir, routed through the gateway (key from `apiKeyHelper` = `hal token`), with HAL's policy answering Claude Code's permission requests and the stream mirrored into HAL's UI and log. See playbook §24 |
 | Self-improving loop | Sessions record structured outcomes; each team's nightly dream proposes playbook lines (checks that confirmed work in 3+ sessions), routing changes (routine tasks local at ≥80% over ≥30 tasks, automatic rollback under 70%) and Commons re-verifications. Admins accept them on the console's Review page; accepted lines go into the team's next sessions' cached system prompt |
 | Releases | CI on every push (fmt, clippy as errors, the full suite on Postgres + bubblewrap); nightly capability evals when an API key secret is set; tagged releases build and minisign-sign `hal`/`hald` with a `latest.json` you can mirror; `install.sh` builds from source in a checkout, otherwise it and `hal update` install only from the manifest URL you configure (there is no built-in release server), and only binaries whose sha256 and signature match the key pinned in your config |
@@ -90,6 +90,21 @@ hal eco test tarka        # verdict + what was learned (models, latency), pinned
 hal eco list | models NAME | ask NAME "question" | remove NAME
 hal --provider tarka --model some-model     # run HAL itself on a connection
 ```
+
+In the TUI, `/eco` shows your connections and adds, tests and removes them.
+
+**MCP servers** give HAL more tools. They can be programs on your machine or remote services:
+
+```bash
+hal mcp add linear --url https://mcp.linear.app/mcp    # remote, signs in with your browser
+hal mcp login linear                                   # prints the link too; on a remote box, paste back the address the browser ends on
+hal mcp add ci --url https://ci.example/mcp --key - <<< "$KEY"   # or --key-env VAR
+hal mcp add notes -- npx -y some-mcp-server ~/notes    # runs on this machine
+hal mcp list && hal mcp trust linear                   # read its tools, then let HAL use them
+hal mcp logout NAME | remove NAME
+```
+
+`/mcp` does the same in the TUI. Keys and sign-ins are kept in `~/.config/hal/mcp-auth/` (mode 0600, hidden from the sandbox) and are sent only to the URL they were made for, over https or inside your own network. HAL refreshes sign-ins itself. Each call to a remote server asks first and names the host. If a server doesn't let apps register themselves, use an API key or `--client-id`; servers that need a client secret aren't supported.
 
 In the TUI, `/model` opens the model picker: search, a Recent list, your favorites (`ctrl+f`), and every model grouped by provider (Claude when you have access, your local server, and each model-server connection). `ctrl+a` connects a new provider: you give it a name, the kind (OpenAI-compatible, Anthropic or Ollama), a URL and an API key. The key is masked on screen and stored like `hal eco add`. HAL keeps the provider only if it answers. The model you choose is used from the next message on.
 
@@ -239,11 +254,12 @@ Who may see what (roles, teams, sealed teams, guests) is decided in one place, `
 
 `enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `/model` picks the model (`ctrl+f` favorite, `ctrl+a` connect a provider).
 
-Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/batch <task>` splits a task across helper agents (below). `/pack` isn't built yet and says so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
+Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/eco` (your connections and their last test), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/batch <task>` splits a task across helper agents (below). `/pack` isn't built yet and says so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
 
 The panels are editable in place. `↑↓` selects a row, `←→` changes a choice (it saves at once), and `enter` edits a value, opens a row's actions or opens a form. Each change is written to your config, keeping your comments, and checked before it's saved. Then the panel reloads to show it. What you can change:
 - `/settings`: theme and accent (applied at once), backend, effort (applies to the running session), local server URL, escalation to Claude, the session budget, the mode HAL starts in, sandbox, network, embeddings, and on the org plan session sync and switching plans.
-- `/mcp`: add a server, trust its tools, remove it.
+- `/mcp`: add a local or remote server, sign in, trust its tools, remove it.
+- `/eco`: add, test and remove connections.
 - `/verify`: set up checks, add or remove checks, rules and features, and set the attempt count.
 - `/commons`: mark a finding verified, or retire it.
 - `/chiya`: run a job now, or stop its schedule.

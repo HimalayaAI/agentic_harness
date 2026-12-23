@@ -132,7 +132,8 @@ e.g. /batch find every place we parse dates and list the formats each accepts";
 pub const HELP: &str = "commands
   /model /effort /backend   model, effort, inference backend
   /context /budget /diff    context window, spend, changes since the last commit
-  /commons /claude /mcp     Commons, the Claude Code bridge, MCP servers
+  /commons /claude          Commons, the Claude Code bridge
+  /eco /mcp                 connections (models, agents, data), MCP servers
   /batch <task>             split a task across helpers that run in parallel
   /skills /chiya            skills, background jobs
   /plan /pack               plan mode, compaction

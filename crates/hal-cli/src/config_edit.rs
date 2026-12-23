@@ -3,6 +3,7 @@
 //! load before it's written, so a panel can't leave a broken file behind.
 
 use anyhow::{Context, Result, bail};
+use hal_tools::mcp::ServerCfg;
 use std::path::{Path, PathBuf};
 use toml_edit::{Array, DocumentMut, Item, Table, value};
 
@@ -76,11 +77,11 @@ pub fn set_bool(path: &[&str], v: bool) -> Result<()> {
 }
 
 /// Add `[mcp.servers.NAME]`. Refuses to replace one that exists.
-pub fn add_mcp_server(name: &str, command: &str, args: &[String]) -> Result<()> {
-    add_mcp_at(&path()?, name, command, args)
+pub fn add_mcp_server(name: &str, cfg: &ServerCfg) -> Result<()> {
+    add_mcp_at(&path()?, name, cfg)
 }
 
-fn add_mcp_at(p: &Path, name: &str, command: &str, args: &[String]) -> Result<()> {
+fn add_mcp_at(p: &Path, name: &str, cfg: &ServerCfg) -> Result<()> {
     if name.is_empty()
         || !name
             .chars()
@@ -88,8 +89,14 @@ fn add_mcp_at(p: &Path, name: &str, command: &str, args: &[String]) -> Result<()
     {
         bail!("name it with letters, digits, - or _");
     }
-    if command.trim().is_empty() {
-        bail!("the command that starts the server is required");
+    match &cfg.url {
+        Some(u) => {
+            hal_tools::mcp_auth::check_url(u).map_err(anyhow::Error::msg)?;
+        }
+        None if cfg.command.trim().is_empty() => {
+            bail!("give the command that starts the server, or a remote server's URL")
+        }
+        None => {}
     }
     let mut doc = read(p)?;
     let servers = table(&mut doc, &["mcp", "servers"])?;
@@ -97,12 +104,25 @@ fn add_mcp_at(p: &Path, name: &str, command: &str, args: &[String]) -> Result<()
         bail!("there's already a server named {name}");
     }
     let mut t = Table::new();
-    t.insert("command", value(command.trim()));
-    let mut a = Array::new();
-    for x in args {
-        a.push(x.as_str());
+    if let Some(u) = &cfg.url {
+        t.insert("url", value(u.as_str()));
+        if let Some(k) = &cfg.key_env {
+            t.insert("key_env", value(k.as_str()));
+        }
+        if let Some(c) = &cfg.client_id {
+            t.insert("client_id", value(c.as_str()));
+        }
+        if let Some(p) = cfg.callback_port {
+            t.insert("callback_port", value(i64::from(p)));
+        }
+    } else {
+        t.insert("command", value(cfg.command.trim()));
+        let mut a = Array::new();
+        for x in &cfg.args {
+            a.push(x.as_str());
+        }
+        t.insert("args", value(a));
     }
-    t.insert("args", value(a));
     servers.insert(name, Item::Table(t));
     write(p, &doc)
 }
@@ -180,8 +200,21 @@ mod tests {
         .unwrap();
         set_at(&p, &["sandbox"], Some(value(true))).unwrap();
         set_at(&p, &["backend"], None).unwrap();
-        add_mcp_at(&p, "docs", "docs-mcp", &["--stdio".into()]).unwrap();
-        assert!(add_mcp_at(&p, "docs", "x", &[]).is_err());
+        let docs = ServerCfg {
+            command: "docs-mcp".into(),
+            args: vec!["--stdio".into()],
+            ..Default::default()
+        };
+        add_mcp_at(&p, "docs", &docs).unwrap();
+        assert!(add_mcp_at(&p, "docs", &docs).is_err());
+        assert!(add_mcp_at(&p, "none", &ServerCfg::default()).is_err());
+        let remote = ServerCfg {
+            url: Some("https://mcp.example.com/mcp".into()),
+            key_env: Some("EXAMPLE_KEY".into()),
+            callback_port: Some(8123),
+            ..Default::default()
+        };
+        add_mcp_at(&p, "remote", &remote).unwrap();
         let s = std::fs::read_to_string(&p).unwrap();
         assert!(s.contains("# my GPU box\n[local]"), "{s}");
         assert!(!s.contains("backend"), "{s}");
@@ -189,7 +222,9 @@ mod tests {
         assert_eq!(c.local.base_url.as_deref(), Some("http://box:8000/v1"));
         assert_eq!(c.local.model.as_deref(), Some("qwen3:8b"));
         assert_eq!(c.sandbox, Some(true));
-        assert_eq!(c.mcp.servers.unwrap()["docs"].args, ["--stdio"]);
+        let servers = c.mcp.servers.unwrap();
+        assert_eq!(servers["docs"], docs);
+        assert_eq!(servers["remote"], remote);
         // A wrong type is refused and the file is left as it was.
         assert!(set_at(&p, &["sandbox"], Some(value("maybe"))).is_err());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), s);

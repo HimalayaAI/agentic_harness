@@ -408,7 +408,11 @@ impl View {
 
     fn apply(&mut self, key: String, values: Vec<String>) -> PanelKey {
         self.busy = true;
-        self.status = Some(("saving…".into(), Tone::Dim));
+        let msg = match values.first() {
+            Some(v) if v.starts_with("sign in") => "finish signing in in your browser…",
+            _ => "working…",
+        };
+        self.status = Some((msg.into(), Tone::Dim));
         PanelKey::Apply { key, values }
     }
 
