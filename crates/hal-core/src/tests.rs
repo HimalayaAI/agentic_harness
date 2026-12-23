@@ -823,3 +823,527 @@ async fn team_playbook_reaches_the_cached_system_prompt() {
     assert_eq!(outcome["engine"], "hal");
     assert_eq!(outcome["class"], "routine");
 }
+
+// ---- helpers (`delegate`, `/batch`) ----
+
+/// Sends each request to a script by its first user message: a helper's
+/// brief names its part; anything else is the main agent. Helpers run at the
+/// same time, so one shared queue would hand turns out in a random order.
+struct Router {
+    main: Scripted,
+    helpers: Vec<(&'static str, Scripted)>,
+}
+
+#[async_trait::async_trait]
+impl hal_providers::Provider for Router {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Anthropic
+    }
+    fn label(&self) -> String {
+        "router".into()
+    }
+    async fn send(
+        &self,
+        req: &hal_providers::ModelRequest,
+        on_delta: hal_providers::DeltaSink<'_>,
+    ) -> Result<hal_proto::AssistantTurn, hal_providers::ProviderError> {
+        let first = req
+            .messages
+            .iter()
+            .find(|m| m.role == Role::User)
+            .map(|m| m.text())
+            .unwrap_or_default();
+        for (part, s) in &self.helpers {
+            if first.contains(&format!("## Your part: {part}\n")) {
+                return s.send(req, on_delta).await;
+            }
+        }
+        self.main.send(req, on_delta).await
+    }
+}
+
+struct Seen {
+    events: Vec<String>,
+    changed: Vec<String>,
+    finished: Vec<HelperResult>,
+    /// Two helper approvals were shown at once.
+    overlapped: bool,
+}
+
+async fn drive_helpers(agent: &mut Agent, input: &str, hold: bool) -> (EndReason, Seen) {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let collector = tokio::spawn(async move {
+        let mut s = Seen {
+            events: vec![],
+            changed: vec![],
+            finished: vec![],
+            overlapped: false,
+        };
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                AgentEvent::ApprovalNeeded { reason, reply, .. } => {
+                    s.events.push(format!("approval:{reason}"));
+                    if hold {
+                        // While this prompt is up, no other helper may ask.
+                        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                        while let Ok(e) = rx.try_recv() {
+                            if matches!(e, AgentEvent::ApprovalNeeded { .. }) {
+                                s.overlapped = true;
+                            }
+                        }
+                    }
+                    let _ = reply.send(ApprovalAnswer::Once);
+                }
+                AgentEvent::ToolStarted { name, .. } => s.events.push(format!("start:{name}")),
+                AgentEvent::HelpersStarted { helpers, .. } => s.events.push(format!(
+                    "helpers:{}",
+                    helpers
+                        .iter()
+                        .map(|h| h.label.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )),
+                AgentEvent::HelperProgress { index, tool, .. } => {
+                    s.events.push(format!("progress:{index}:{tool}"))
+                }
+                AgentEvent::HelpersFinished { results, .. } => s.finished = results,
+                AgentEvent::Notice { text, .. } => s.events.push(format!("notice:{text}")),
+                AgentEvent::TurnEnded { facts, .. } => {
+                    s.changed = facts.changed;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        s
+    });
+    let r = agent.run_turn(input, &tx, &cancel).await;
+    drop(tx);
+    (r, collector.await.unwrap())
+}
+
+fn helper_agent(router: Router, mode: Mode) -> (tempfile::TempDir, Agent, Arc<Router>) {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().canonicalize().unwrap();
+    std::fs::write(ws.join("a.txt"), "alpha\n").unwrap();
+    std::fs::write(ws.join("b.txt"), "beta\n").unwrap();
+    let ctx = ToolCtx::new(&ws, ws.join(".hal/out"), SandboxConfig::disabled(&ws));
+    let router = Arc::new(router);
+    let agent = Agent::new(
+        router.clone(),
+        Registry::builtin().with(vec![Arc::new(delegate::Delegate::new())]),
+        ctx,
+        Policy::default(),
+        AgentConfig::new("claude-opus-5-5"),
+        None,
+        vec![],
+    );
+    agent.mode.set(mode);
+    (dir, agent, router)
+}
+
+fn tool_names(r: &Scripted) -> Vec<String> {
+    r.requests.lock().unwrap()[0]
+        .tools
+        .iter()
+        .map(|t| t.name.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn helpers_run_in_parallel_within_their_files_and_their_edits_join_the_turn() {
+    let router = Router {
+        main: Scripted::new(vec![
+            turn(
+                "",
+                &[(
+                    "delegate",
+                    json!({"tasks":[
+                        {"label":"alpha","brief":"Uppercase the word in a.txt.","files":["a.txt"]},
+                        {"label":"beta","brief":"Say what b.txt contains."}
+                    ]}),
+                )],
+            ),
+            turn("a.txt is uppercased; b.txt says beta.", &[]),
+        ]),
+        helpers: vec![
+            (
+                "alpha",
+                Scripted::new(vec![
+                    turn(
+                        "",
+                        &[
+                            ("read_file", json!({"path":"a.txt"})),
+                            ("read_file", json!({"path":"b.txt"})),
+                        ],
+                    ),
+                    turn(
+                        "",
+                        &[
+                            (
+                                "edit_file",
+                                json!({"path":"b.txt","old_string":"beta","new_string":"oops"}),
+                            ),
+                            (
+                                "edit_file",
+                                json!({"path":"a.txt","old_string":"alpha","new_string":"ALPHA"}),
+                            ),
+                        ],
+                    ),
+                    turn("Changed a.txt:1 to ALPHA. b.txt isn't mine.", &[]),
+                ]),
+            ),
+            (
+                "beta",
+                Scripted::new(vec![
+                    turn(
+                        "",
+                        &[(
+                            "edit_file",
+                            json!({"path":"b.txt","old_string":"beta","new_string":"x"}),
+                        )],
+                    ),
+                    turn("b.txt:1 says beta.", &[]),
+                ]),
+            ),
+        ],
+    };
+    let (dir, mut agent, router) = helper_agent(router, Mode::AcceptEdits);
+    let (r, seen) = drive_helpers(&mut agent, "fix a, read b", false).await;
+    assert_eq!(r, EndReason::Done, "{:?}", seen.events);
+    let ws = dir.path();
+    // The writer changed its own file and was refused the other one; the
+    // read-only helper had no edit tool at all.
+    assert_eq!(
+        std::fs::read_to_string(ws.join("a.txt")).unwrap(),
+        "ALPHA\n"
+    );
+    assert_eq!(std::fs::read_to_string(ws.join("b.txt")).unwrap(), "beta\n");
+    let alpha = &router.helpers[0].1;
+    let beta = &router.helpers[1].1;
+    let alpha_results = tool_results(&alpha.requests.lock().unwrap()[2].messages[4]);
+    assert!(
+        alpha_results[0].1.contains("OUT_OF_SCOPE"),
+        "{alpha_results:?}"
+    );
+    assert!(
+        !alpha_results[1].2,
+        "own file edits fine: {alpha_results:?}"
+    );
+    assert!(
+        !tool_names(alpha).contains(&"delegate".to_string()),
+        "no recursion"
+    );
+    assert!(tool_names(alpha).contains(&"edit_file".to_string()));
+    assert!(
+        !tool_names(beta).contains(&"edit_file".to_string()),
+        "read-only"
+    );
+    // Helpers start from their brief alone, not the main conversation.
+    let brief = alpha.requests.lock().unwrap()[0].messages[0].text();
+    assert!(brief.contains("Uppercase the word") && !brief.contains("fix a, read b"));
+
+    // The main agent got both reports, labelled, with what changed.
+    let res = tool_results(&agent.messages[2]);
+    let report = &res[0].1;
+    assert!(!res[0].2, "{report}");
+    assert!(report.starts_with("2 of 2 helpers finished"), "{report}");
+    assert!(
+        report.contains("## alpha: done · 4 steps · changed a.txt"),
+        "{report}"
+    );
+    assert!(report.contains("Changed a.txt:1 to ALPHA"));
+    assert!(
+        report.contains("## beta: done · 1 step\nb.txt:1 says beta."),
+        "{report}"
+    );
+
+    // The UI saw them start, climb and finish; the turn owns their edits.
+    assert!(seen.events.contains(&"helpers:alpha,beta".to_string()));
+    assert!(seen.events.contains(&"progress:0:read_file".to_string()));
+    assert!(seen.events.contains(&"progress:1:edit_file".to_string()));
+    assert_eq!(seen.finished.len(), 2);
+    assert_eq!(seen.finished[0].changed, vec!["a.txt".to_string()]);
+    assert!(seen.finished[1].changed.is_empty());
+    assert_eq!(seen.changed, vec!["a.txt".to_string()]);
+    assert!(agent.session_cost >= seen.finished.iter().map(|r| r.cost_usd).sum::<f64>());
+    assert!(seen.finished[0].cost_usd > 0.0);
+}
+
+#[tokio::test]
+async fn helper_approvals_come_one_at_a_time_and_say_whose_they_are() {
+    let edit = |f: &str, from: &str| {
+        Scripted::new(vec![
+            turn("", &[("read_file", json!({"path": f}))]),
+            turn(
+                "",
+                &[(
+                    "edit_file",
+                    json!({"path": f, "old_string": from, "new_string": "done"}),
+                )],
+            ),
+            turn("edited", &[]),
+        ])
+    };
+    let router = Router {
+        main: Scripted::new(vec![
+            turn(
+                "",
+                &[(
+                    "delegate",
+                    json!({"tasks":[
+                        {"label":"alpha","brief":"Edit a.txt","files":["a.txt"]},
+                        {"label":"beta","brief":"Edit b.txt","files":["b.txt"]}
+                    ]}),
+                )],
+            ),
+            turn("both edited", &[]),
+        ]),
+        helpers: vec![
+            ("alpha", edit("a.txt", "alpha")),
+            ("beta", edit("b.txt", "beta")),
+        ],
+    };
+    let (dir, mut agent, _router) = helper_agent(router, Mode::Ask);
+    let (r, seen) = drive_helpers(&mut agent, "edit both", true).await;
+    assert_eq!(r, EndReason::Done, "{:?}", seen.events);
+    let asks: Vec<&String> = seen
+        .events
+        .iter()
+        .filter(|e| e.starts_with("approval:"))
+        .collect();
+    assert_eq!(asks.len(), 2, "{:?}", seen.events);
+    assert!(
+        asks.iter()
+            .any(|a| a.starts_with("approval:helper 'alpha': "))
+    );
+    assert!(
+        asks.iter()
+            .any(|a| a.starts_with("approval:helper 'beta': "))
+    );
+    assert!(!seen.overlapped, "two approval prompts at once");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "done\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+        "done\n"
+    );
+}
+
+#[tokio::test]
+async fn overlapping_helper_files_are_refused_before_anything_runs() {
+    let router = Router {
+        main: Scripted::new(vec![
+            turn(
+                "",
+                &[(
+                    "delegate",
+                    json!({"tasks":[
+                        {"label":"alpha","brief":"x","files":["."]},
+                        {"label":"beta","brief":"y","files":["b.txt"]}
+                    ]}),
+                )],
+            ),
+            turn("ok, I'll do it myself", &[]),
+        ]),
+        helpers: vec![],
+    };
+    let (_dir, mut agent, _router) = helper_agent(router, Mode::AcceptEdits);
+    let (r, seen) = drive_helpers(&mut agent, "go", false).await;
+    assert_eq!(r, EndReason::Done);
+    let res = tool_results(&agent.messages[2]);
+    assert!(res[0].2 && res[0].1.contains("INVALID_TASKS"), "{res:?}");
+    assert!(!seen.events.iter().any(|e| e.starts_with("helpers:")));
+}
+
+fn git_init(ws: &std::path::Path) {
+    for a in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "i",
+        ],
+    ] {
+        let ok = std::process::Command::new("git")
+            .args(a)
+            .current_dir(ws)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+}
+
+fn delegate_call(tasks: serde_json::Value) -> hal_proto::AssistantTurn {
+    turn("", &[("delegate", json!({ "tasks": tasks }))])
+}
+
+/// In a git repo with the sandbox on: a helper's commands write only what it
+/// owns, a read-only helper's commands write nothing, and each change is
+/// credited to the helper that made it.
+#[tokio::test]
+async fn helper_commands_cannot_leave_their_files_and_changes_are_credited_right() {
+    if !hal_sandbox::available() {
+        eprintln!("bwrap unavailable; skipping");
+        return;
+    }
+    let sh = |c: &str| turn("", &[("bash", json!({ "command": c }))]);
+    let router = Router {
+        main: Scripted::new(vec![
+            delegate_call(json!([
+                {"label":"alpha","brief":"Uppercase a.txt","files":["a.txt"]},
+                {"label":"beta","brief":"Read b.txt"}
+            ])),
+            turn("done", &[]),
+            turn("done", &[]),
+        ]),
+        helpers: vec![
+            (
+                "alpha",
+                Scripted::new(vec![
+                    sh("echo ALPHA > a.txt; echo stolen > b.txt; git stash; echo end"),
+                    turn("Uppercased a.txt.", &[]),
+                ]),
+            ),
+            (
+                "beta",
+                Scripted::new(vec![
+                    sh("cat b.txt; echo x > b.txt; echo y > new.txt; echo end"),
+                    turn("b.txt says beta.", &[]),
+                ]),
+            ),
+        ],
+    };
+    let (dir, mut agent, router) = helper_agent(router, Mode::Auto);
+    let ws = dir.path().canonicalize().unwrap();
+    git_init(&ws);
+    agent.ctx.sandbox = SandboxConfig::new(&ws);
+    let (_, seen) = drive_helpers(&mut agent, "go", false).await;
+    let read = |f: &str| std::fs::read_to_string(ws.join(f)).unwrap();
+    assert_eq!(read("a.txt"), "ALPHA\n");
+    assert_eq!(read("b.txt"), "beta\n");
+    assert!(!ws.join("new.txt").exists());
+    let beta = tool_results(&router.helpers[1].1.requests.lock().unwrap()[1].messages[2]);
+    assert!(
+        beta[0].1.contains("beta") && beta[0].1.contains("end"),
+        "{beta:?}"
+    );
+    assert_eq!(seen.finished[0].changed, vec!["a.txt".to_string()]);
+    assert!(seen.finished[1].changed.is_empty(), "{:?}", seen.finished);
+    // No "run the tests" nudge while siblings are mid-edit.
+    assert_eq!(router.helpers[0].1.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_helper_out_of_steps_still_reports_and_the_main_agent_keeps_budget() {
+    let mut steps: Vec<_> = (0..delegate::HELPER_STEPS)
+        .map(|i| {
+            turn(
+                if i == 0 {
+                    "Let me look around first"
+                } else {
+                    ""
+                },
+                &[("grep", json!({"pattern": format!("p{i}")}))],
+            )
+        })
+        .collect();
+    steps.push(turn("Found it at a.txt:1; b.txt is left.", &[]));
+    let router = Router {
+        main: Scripted::new(vec![
+            delegate_call(json!([{"label":"alpha","brief":"Look for alpha"}])),
+            turn("combined", &[]),
+        ]),
+        helpers: vec![("alpha", Scripted::new(steps))],
+    };
+    let (_dir, mut agent, _r) = helper_agent(router, Mode::Ask);
+    let (r, seen) = drive_helpers(&mut agent, "go", false).await;
+    assert_eq!(r, EndReason::Done);
+    let res = tool_results(&agent.messages[2]);
+    assert!(res[0].1.contains("step limit"), "{}", res[0].1);
+    assert!(res[0].1.contains("Found it at a.txt:1"), "{}", res[0].1);
+    assert_eq!(seen.finished[0].reason, EndReason::MaxIterations);
+
+    // A budget the helper uses up: the main agent still answers.
+    let one = seen.finished[0].cost_usd / (delegate::HELPER_STEPS + 1) as f64;
+    let mut looks: Vec<_> = (0..20)
+        .map(|i| turn("", &[("grep", json!({"pattern": format!("q{i}")}))]))
+        .collect();
+    looks.push(turn("partial", &[]));
+    let router = Router {
+        main: Scripted::new(vec![
+            delegate_call(json!([{"label":"alpha","brief":"Look"}])),
+            turn("combined", &[]),
+        ]),
+        helpers: vec![("alpha", Scripted::new(looks))],
+    };
+    let (_dir, mut agent, _r) = helper_agent(router, Mode::Ask);
+    agent.cfg.budget_usd = Some(one * 17.0);
+    let (r, seen) = drive_helpers(&mut agent, "go", false).await;
+    assert_eq!(seen.finished[0].reason, EndReason::BudgetExhausted);
+    assert_eq!(r, EndReason::Done, "{:?}", seen.events);
+}
+
+/// Two helpers want the same kind of approval. `Session` answers both; an
+/// interrupt during the first prompt means the second never shows.
+#[tokio::test]
+async fn session_grants_reach_waiting_helpers_and_interrupts_stop_prompts() {
+    for interrupt in [false, true] {
+        let env = |f: &str| {
+            Scripted::new(vec![
+                turn("", &[("bash", json!({"command": format!("make {f}")}))]),
+                turn("ok", &[]),
+                turn("ok", &[]),
+            ])
+        };
+        let router = Router {
+            main: Scripted::new(vec![
+                delegate_call(json!([
+                    {"label":"alpha","brief":"Look at it","files":["a.txt"]},
+                    {"label":"beta","brief":"Look at it","files":["b.txt"]}
+                ])),
+                turn("done", &[]),
+            ]),
+            helpers: vec![("alpha", env("x")), ("beta", env("x"))],
+        };
+        let (_dir, mut agent, _r) = helper_agent(router, Mode::Ask);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let c2 = cancel.clone();
+        let asks = tokio::spawn(async move {
+            let mut n = 0;
+            while let Some(ev) = rx.recv().await {
+                if let AgentEvent::ApprovalNeeded { reply, .. } = ev {
+                    n += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                    if interrupt {
+                        c2.cancel();
+                    } else {
+                        let _ = reply.send(ApprovalAnswer::Session);
+                    }
+                }
+            }
+            n
+        });
+        let r = agent.run_turn("go", &tx, &cancel).await;
+        drop(tx);
+        assert_eq!(asks.await.unwrap(), 1, "interrupt={interrupt}");
+        assert_eq!(r == EndReason::Interrupted, interrupt);
+    }
+}
+
+#[test]
+fn batch_wording_does_not_change_the_route() {
+    let task = "add a --json flag to the export command";
+    let p = delegate::batch_prompt(task);
+    assert_eq!(delegate::user_task(&p), task);
+    assert_ne!(routing::classify(task).0, routing::classify(&p).0);
+}

@@ -901,6 +901,10 @@ pub async fn build_agent_with(
             notes.push("org server unreachable: using your role's last known permissions".into());
         }
     }
+    // Helpers: the main agent can split a task across parallel sub-agents.
+    if access.can("agents") {
+        extra.push(std::sync::Arc::new(hal_core::delegate::Delegate::new()));
+    }
     // Correct once, lint forever: corrections become repo rules.
     if access.can("tools.edit") {
         extra.push(std::sync::Arc::new(hal_tools::verify::RuleAdd::new()));
@@ -908,6 +912,12 @@ pub async fn build_agent_with(
     let mut builtin_off = vec![];
     if !access.can("tools.shell") {
         builtin_off.push("bash");
+    } else if sandbox.active() {
+        // Bash first: with a sandboxed shell, searching goes through rg,
+        // grep and find, which combine with pipes and git in one call.
+        // Models pick dedicated search tools whenever they are offered,
+        // whatever the prompt says.
+        builtin_off.extend(["grep", "glob"]);
     }
     if !access.can("tools.edit") {
         builtin_off.extend(["write_file", "edit_file"]);

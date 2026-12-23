@@ -132,6 +132,14 @@ pub const FUNCTIONS: &[Function] = &[
         [O, O, F, H],
     ),
     f(
+        "agents",
+        "tools",
+        "Helper agents",
+        "Split a task across helper agents that run in parallel (/batch, the delegate tool)",
+        Client,
+        [O, O, F, H],
+    ),
+    f(
         "mcp",
         "tools",
         "MCP servers",

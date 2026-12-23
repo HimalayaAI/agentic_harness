@@ -337,7 +337,7 @@ pub fn pose_for_tool(name: &str) -> Pose {
         "commons" | "commons_search" => Pose::Commons,
         "claude" | "bridge" => Pose::Rope,
         "advisor" => Pose::Lantern,
-        "batch" | "schedule" => Pose::Caravan,
+        "batch" | "delegate" | "schedule" => Pose::Caravan,
         _ => Pose::Think,
     }
 }
@@ -351,6 +351,7 @@ pub fn icon_for_tool(name: &str) -> &'static str {
         "write" | "edit" | "write_file" | "edit_file" => "▱",
         "bash" | "run" | "shell" => "$",
         "todo" | "todo_write" | "plan" => "☰",
+        "delegate" => "⑂",
         _ => "◆",
     }
 }

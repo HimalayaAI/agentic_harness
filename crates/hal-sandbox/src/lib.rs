@@ -27,6 +27,9 @@ pub struct SandboxConfig {
     pub enabled: bool,
     pub workspace: PathBuf,
     pub allow_network: bool,
+    /// Mount the workspace read-only; only `extra_rw` paths stay writable
+    /// (helper agents, which own just part of the repo).
+    pub workspace_ro: bool,
     /// Extra writable paths (e.g. a cargo registry), opt-in.
     pub extra_rw: Vec<PathBuf>,
     /// Paths hidden from sandboxed processes.
@@ -47,6 +50,7 @@ impl SandboxConfig {
             enabled: true,
             workspace: workspace.into(),
             allow_network: false,
+            workspace_ro: false,
             extra_rw: vec![],
             masked: default_masked(),
             egress: None,
@@ -152,7 +156,12 @@ pub fn wrap(cfg: &SandboxConfig, program: &str, args: &[String]) -> (String, Vec
         mask(&mut a, m);
     }
     let ws = cfg.workspace.to_string_lossy().to_string();
-    a.extend(["--bind".into(), ws.clone(), ws.clone()]);
+    let mount = if cfg.workspace_ro {
+        "--ro-bind"
+    } else {
+        "--bind"
+    };
+    a.extend([mount.into(), ws.clone(), ws.clone()]);
     for p in &cfg.extra_rw {
         if p.exists() {
             let s = p.to_string_lossy().to_string();

@@ -288,6 +288,7 @@ fn replay(live: &mut Live, messages: &[hal_proto::Message]) {
 pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     let mode = agent.mode.clone();
     let model = agent.cfg.model.clone();
+    let batch_on = agent.bridge.is_none() && agent.tools.get(hal_core::delegate::NAME).is_some();
     let backend = agent.provider.label();
     let sandbox = agent.ctx.sandbox.active();
     let ws = agent.ctx.workspace.clone();
@@ -332,6 +333,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     app.treks = treks;
     app.ws = Some(ws.clone());
     app.hidden = opts.hidden.clone();
+    app.batch_on = batch_on;
     app.models_on = opts.models.is_some();
     let panel_source = opts.panels.clone();
     app.panel_names = [
@@ -493,7 +495,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                     }
                     if let Some(text) = next {
                         app.begin_turn(&text);
-                        let _ = cmd_tx.send(Cmd::Submit(text));
+                        let _ = cmd_tx.send(Cmd::Submit(live::to_send(text)));
                     }
                 }
                 Some(Ok(ev)) = events.next() => {
@@ -512,6 +514,10 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                         Action::Submit(text) => {
                             app.begin_turn(&text);
                             let _ = cmd_tx.send(Cmd::Submit(text));
+                        }
+                        Action::Batch(task) => {
+                            app.begin_turn(&format!("/batch {task}"));
+                            let _ = cmd_tx.send(Cmd::Submit(live::to_send(format!("/batch {task}"))));
                         }
                         Action::Interrupt => cancel.lock().unwrap().cancel(),
                         Action::Clear => { let _ = cmd_tx.send(Cmd::Clear); }

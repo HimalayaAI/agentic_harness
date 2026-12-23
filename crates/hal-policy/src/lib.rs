@@ -362,18 +362,42 @@ pub fn hard_deny(cmd: &str) -> Option<&'static str> {
         .map(|(_, why)| *why)
 }
 
+/// Split a command line at `|`, `;`, `&` and newlines outside quotes, with
+/// the quotes removed. None when it redirects to a file or the quoting is
+/// unbalanced.
+fn split_commands(cmd: &str) -> Option<Vec<String>> {
+    let mut out = vec![String::new()];
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars();
+    while let Some(c) = chars.next() {
+        let last = out.last_mut()?;
+        match (quote, c) {
+            (Some('\''), c) if c != '\'' => last.push(c),
+            (_, '\\') => last.push(chars.next()?),
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => last.push(c),
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '>') => return None,
+            (None, '|' | ';' | '&' | '\n') => out.push(String::new()),
+            (None, c) => last.push(c),
+        }
+    }
+    quote.is_none().then_some(out)
+}
+
 /// True when every segment of a command line is a known read-only command.
 /// Conservative: anything with substitution or redirection to a file is not.
 pub fn is_read_only_command(cmd: &str) -> bool {
-    if cmd.contains("$(") || cmd.contains('`') || cmd.contains('>') || cmd.contains("<(") {
+    // Discarding or merging stderr writes no file.
+    let cmd = cmd.replace("2>/dev/null", " ").replace("2>&1", " ");
+    if cmd.contains("$(") || cmd.contains('`') || cmd.contains("<(") {
         return false;
     }
-    let segments = cmd
-        .split(['|', ';', '&', '\n'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let Some(segments) = split_commands(&cmd) else {
+        return false;
+    };
     let mut any = false;
-    for seg in segments {
+    for seg in segments.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
         any = true;
         let words: Vec<&str> = seg
             .split_whitespace()
@@ -383,16 +407,35 @@ pub fn is_read_only_command(cmd: &str) -> bool {
             return false;
         };
         let ok = match *first {
-            "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "which" | "tree" | "du"
-            | "df" | "uname" | "date" | "whoami" | "file" | "stat" | "rg" | "grep" | "sort"
-            | "uniq" | "cut" | "diff" | "true" | "basename" | "dirname" | "realpath" | "nl"
-            | "tr" | "jq" => true,
-            "find" => !words
-                .iter()
-                .any(|w| matches!(*w, "-delete" | "-exec" | "-execdir" | "-ok" | "-fprint")),
-            "sed" => !words
-                .iter()
-                .any(|w| w.starts_with("-i") || *w == "--in-place"),
+            "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "which" | "du" | "df"
+            | "uname" | "date" | "whoami" | "file" | "stat" | "grep" | "cut" | "diff" | "true"
+            | "basename" | "dirname" | "realpath" | "nl" | "tr" | "jq" => true,
+            "find" => !words.iter().any(|w| {
+                matches!(
+                    *w,
+                    "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fls"
+                ) || w.starts_with("-fprint")
+            }),
+            "tree" => !words.iter().any(|w| w.starts_with("-o")),
+            // A second file name is where uniq writes.
+            "uniq" => words[1..].iter().filter(|w| !w.starts_with('-')).count() <= 1,
+            // `--pre` runs a program on every file.
+            "rg" => !words.iter().any(|w| w.starts_with("--pre")),
+            "sort" => !words.iter().any(|w| {
+                (w.starts_with('-') && !w.starts_with("--") && w.contains('o'))
+                    || w.starts_with("--o")
+                    || w.starts_with("--compress")
+            }),
+            // Printing line ranges only: sed scripts can also write files
+            // (`w`) and run commands (`e`).
+            "sed" => {
+                words.get(1) == Some(&"-n")
+                    && words.get(2).is_some_and(|w| {
+                        w.chars()
+                            .all(|c| c.is_ascii_digit() || matches!(c, ',' | '$' | ';' | 'p'))
+                    })
+                    && !words[3..].iter().any(|w| w.starts_with('-'))
+            }
             "git" => {
                 matches!(
                     words.get(1).copied(),
@@ -408,9 +451,10 @@ pub fn is_read_only_command(cmd: &str) -> bool {
                             | "remote"
                             | "describe"
                     )
-                ) && !words
-                    .iter()
-                    .any(|w| matches!(*w, "-D" | "-d" | "--delete" | "add" | "set-url"))
+                ) && !words.iter().any(|w| {
+                    matches!(*w, "-D" | "-d" | "--delete" | "add" | "set-url")
+                        || w.starts_with("--output")
+                })
             }
             "cargo" => matches!(
                 words.get(1).copied(),
@@ -515,6 +559,39 @@ mod tests {
             "bash ./scripts/build.sh",
         ] {
             assert_eq!(hard_deny(cmd), None, "should allow: {cmd}");
+        }
+    }
+
+    #[test]
+    fn read_only_searches_with_quotes_and_no_hidden_writes() {
+        for ok in [
+            r#"rg -n "foo|bar" src | head -40"#,
+            "grep -rn 'a > b; c' src 2>/dev/null",
+            "git log --oneline 2>&1 | wc -l",
+            "sed -n '10,20p' src/main.rs",
+            r"grep -rn foo\|bar src",
+        ] {
+            assert!(is_read_only_command(ok), "{ok}");
+        }
+        for bad in [
+            r#"echo "x" > f"#,
+            r#"rg "a" | tee out"#,
+            r#"cat 'a' ; rm -rf x"#,
+            r#"echo "unbalanced ; rm x"#,
+            r#"echo "a\" ; rm x; echo "b""#,
+            r#"find . -ex"ec" rm {} +"#,
+            "sed -n '1w out' f",
+            "sed '1e rm x' f",
+            "sed -n 1p f -i",
+            "sort -o f f",
+            "sort -uo f f",
+            "rg --pre ./x foo",
+            "git diff --output=f",
+            "find . -fprintf f x",
+            "tree -o f",
+            "uniq a b",
+        ] {
+            assert!(!is_read_only_command(bad), "{bad}");
         }
     }
 

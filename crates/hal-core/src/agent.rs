@@ -126,6 +126,15 @@ pub struct Agent {
     skills_index: Option<String>,
     /// The current task's class, for the outcome record.
     turn_class: Option<TaskClass>,
+    /// What the last `delegate` call's helpers did (cost, files, grants),
+    /// folded into this turn once the call's batch finishes.
+    delegated: std::sync::Mutex<Option<crate::delegate::Delegated>>,
+    /// Set for helpers: whether their own task asks for changes (their
+    /// brief's boilerplate would fool the word check).
+    asks_change: Option<bool>,
+    /// Helpers have no log of their own: their usage and tool records are
+    /// kept here and written to the main session's log.
+    tee: Option<Vec<Record>>,
 }
 
 const LOOP_LIMIT: u32 = 3;
@@ -180,7 +189,91 @@ impl Agent {
             playbook: vec![],
             skills_index: None,
             turn_class: None,
+            delegated: Default::default(),
+            asks_change: None,
+            tee: None,
         }
+    }
+
+    /// A helper for the `delegate` tool: the same model, workspace, sandbox,
+    /// permissions and mode, a fresh context, no session log, and no checks
+    /// of its own (the main turn's gate covers its changes).
+    pub(crate) fn helper(
+        &self,
+        tools: Registry,
+        budget_usd: Option<f64>,
+        task: &str,
+        scope: Option<&hal_tools::scope::Scope>,
+    ) -> Agent {
+        // Commands see the whole repo but write only what the helper owns,
+        // plus build output (what git ignores).
+        let mut sandbox = self.ctx.sandbox.clone();
+        sandbox.workspace_ro = true;
+        if let Some(s) = scope {
+            sandbox
+                .extra_rw
+                .extend(s.writable_paths(&self.ctx.workspace));
+            sandbox.extra_rw.extend(build_dirs(&self.ctx.workspace));
+        }
+        let mut ctx = ToolCtx::new(&self.ctx.workspace, &self.ctx.artifacts_dir, sandbox);
+        ctx.commons = self.ctx.commons.clone();
+        let mut cfg = self.cfg.clone();
+        cfg.max_iterations = crate::delegate::HELPER_STEPS;
+        cfg.budget_usd = budget_usd;
+        cfg.interactive = false;
+        cfg.test_cmd = None;
+        cfg.verify = None;
+        let mut a = Agent::new(
+            self.provider.clone(),
+            tools,
+            ctx,
+            self.policy.clone(),
+            cfg,
+            None,
+            vec![],
+        );
+        a.mode = self.mode.clone();
+        a.playbook = self.playbook.clone();
+        a.skills_index = self.skills_index.clone();
+        a.rebuild_system();
+        a.asks_change = Some(scope.is_some() && asks_for_change(task));
+        a.tee = Some(vec![]);
+        a
+    }
+
+    /// Files this agent's own edit tools changed this turn.
+    pub(crate) fn edited(&self) -> Vec<String> {
+        self.turn.changed.clone()
+    }
+
+    /// The usage and tool records of a helper, for the main session's log.
+    pub(crate) fn take_records(&mut self) -> Vec<Record> {
+        self.tee.take().unwrap_or_default()
+    }
+
+    /// One last call for a helper cut off by its step or budget limit: say
+    /// what it has, so the work so far isn't lost. Tool calls are ignored.
+    pub(crate) async fn wrap_up(&mut self, cancel: &CancellationToken) -> Option<String> {
+        self.push_user(vec![Block::text(
+            "<system-reminder>You are out of steps. Do not call any more tools. Reply now with your report: \
+             what you found or changed (paths and lines), what you checked, and what is left to do.</system-reminder>",
+        )]);
+        let mut req = self.request();
+        self.fit_request(&mut req);
+        let sink = |_: StreamDelta| {};
+        let turn = tokio::select! {
+            r = send_with_retry(self.provider.as_ref(), &req, &sink, self.cfg.retry) => r.ok()?,
+            _ = cancel.cancelled() => return None,
+        };
+        let cost = pricing::cost_usd(&turn.model, &turn.usage);
+        self.session_cost += cost;
+        self.journal(Record::Usage {
+            model: turn.model.clone(),
+            usage: turn.usage,
+            cost_usd: cost,
+        });
+        let text = turn.message.text().trim().to_string();
+        (!text.is_empty()).then_some(text)
     }
 
     /// The system prompt from its parts (core, project, skills, playbook).
@@ -439,7 +532,7 @@ impl Agent {
         tx: &UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
     ) -> TaskClass {
-        let (class, why) = routing::classify(input);
+        let (class, why) = routing::classify(crate::delegate::user_task(input));
         let Some(route) = self.route.clone() else {
             return class;
         };
@@ -721,6 +814,11 @@ impl Agent {
     }
 
     fn journal(&mut self, rec: Record) {
+        if let Some(t) = &mut self.tee
+            && matches!(rec, Record::Usage { .. } | Record::ToolExec { .. })
+        {
+            t.push(rec.clone());
+        }
         if let Some(log) = &mut self.log
             && let Err(e) = log.append(rec)
         {
@@ -846,7 +944,12 @@ impl Agent {
                 detail,
                 facts: TurnFacts::default(),
                 lane: "claude".into(),
-                class: Some(routing::classify(input).0.label().into()),
+                class: Some(
+                    routing::classify(crate::delegate::user_task(input))
+                        .0
+                        .label()
+                        .into(),
+                ),
                 engine: "claude-code".into(),
             });
             return reason;
@@ -1066,7 +1169,9 @@ impl Agent {
                 // fix instead of applying it. One reminder, then accept.
                 if !done_nudged
                     && turn.stop_reason == StopReason::EndTurn
-                    && asks_for_change(input)
+                    && self
+                        .asks_change
+                        .unwrap_or_else(|| asks_for_change(crate::delegate::user_task(input)))
                     && !changed_something
                 {
                     done_nudged = true;
@@ -1121,6 +1226,9 @@ impl Agent {
                 // them. One reminder, then accept.
                 if turn.stop_reason == StopReason::EndTurn
                     && verify_failed.is_none()
+                    // Not for helpers: the repo is mid-edit while they run,
+                    // and the main turn checks everything afterwards.
+                    && self.tee.is_none()
                     && let Some(msg) = self.turn.reminder()
                 {
                     self.push_user(vec![Block::text(format!(
@@ -1208,6 +1316,9 @@ impl Agent {
                     .collect()
             } else {
                 let (results, invalid) = self.execute_calls(&calls, tx, cancel).await;
+                // Files a helper changed count as this turn's changes.
+                changed_something |= calls.iter().any(|c| c.name == crate::delegate::NAME)
+                    && !self.turn.changed.is_empty();
                 changed_something |= calls.iter().zip(&results).any(|(c, r)| {
                     matches!(c.name.as_str(), "write_file" | "edit_file" | "bash")
                         && matches!(r, Block::Known(hal_proto::KnownBlock::ToolResult { is_error: false, content, .. }) if !content.starts_with("USER_DECLINED"))
@@ -1576,6 +1687,23 @@ impl Agent {
                 self.after_tool(&calls[idx], &out, ms, decisions[idx], tx);
                 results[idx] = Some(out);
             }
+            // Helpers' work joins this turn: their cost, the files they
+            // changed (so the verification gate runs), session grants.
+            let delegated = self.delegated.lock().unwrap().take();
+            if let Some(d) = delegated {
+                self.session_cost += d.cost;
+                for r in d.records {
+                    self.journal(r);
+                }
+                for p in &d.changed {
+                    self.turn.observe("edit_file", Some(p), None, false, "");
+                }
+                for g in d.grants {
+                    if !self.policy.grants.contains(&g) {
+                        self.policy.grants.push(g);
+                    }
+                }
+            }
         }
 
         let blocks = calls
@@ -1603,6 +1731,13 @@ impl Agent {
             summary,
         });
         let started = Instant::now();
+        if c.name == crate::delegate::NAME {
+            // Helpers stop on the same cancel token and still report what
+            // they got done, so this waits for them.
+            let (out, d) = self.run_delegate(&c.id, &c.input, tx, cancel).await;
+            *self.delegated.lock().unwrap() = Some(d);
+            return (out, started.elapsed().as_millis() as u64);
+        }
         // Bash enforces its own (longer) timeout; this is a backstop.
         let limit = tool.spec().timeout.max(Duration::from_secs(30))
             + Duration::from_secs(if c.name == "bash" { 600 } else { 10 });
@@ -1953,10 +2088,10 @@ fn announces_next_step(text: &str) -> bool {
 
 /// Git's view of the workspace: dirty paths and a hash of each one's
 /// content and mode, so a chmod or a shell edit shows up as a change.
-struct WorkspaceSnapshot(HashMap<String, u64>);
+pub(crate) struct WorkspaceSnapshot(HashMap<String, u64>);
 
 impl WorkspaceSnapshot {
-    fn take(ws: &std::path::Path) -> Option<Self> {
+    pub(crate) fn take(ws: &std::path::Path) -> Option<Self> {
         let out = std::process::Command::new("git")
             .args(["status", "--porcelain=v1", "-z", "-uall"])
             .current_dir(ws)
@@ -1980,7 +2115,7 @@ impl WorkspaceSnapshot {
     }
 
     /// Paths that became dirty, or whose content or mode changed, since the snapshot.
-    fn changed_since(&self, ws: &std::path::Path) -> Vec<String> {
+    pub(crate) fn changed_since(&self, ws: &std::path::Path) -> Vec<String> {
         let Some(now) = Self::take(ws) else {
             return vec![];
         };
@@ -1996,6 +2131,36 @@ impl WorkspaceSnapshot {
         out.sort();
         out
     }
+}
+
+/// Build output at the top of the workspace: known directories that exist
+/// and that git ignores (a tracked `build/` is source).
+fn build_dirs(ws: &std::path::Path) -> Vec<std::path::PathBuf> {
+    const DIRS: [&str; 10] = [
+        "target",
+        "node_modules",
+        "build",
+        "dist",
+        ".next",
+        ".venv",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".turbo",
+    ];
+    DIRS.iter()
+        .filter(|d| {
+            let p = ws.join(d);
+            p.is_dir()
+                && !p.is_symlink()
+                && std::process::Command::new("git")
+                    .args(["check-ignore", "-q", d])
+                    .current_dir(ws)
+                    .status()
+                    .is_ok_and(|s| s.success())
+        })
+        .map(|d| ws.join(d))
+        .collect()
 }
 
 /// `git diff --numstat HEAD` for the given files; untracked files count all

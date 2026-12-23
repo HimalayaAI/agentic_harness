@@ -13,7 +13,7 @@ The table lists what exists; what each part deferred is in the playbook's status
 | Agent loop | Streaming. Parallel read-only tools, serial writes. Approvals, doom-loop detection, todo re-injection, budget stop, refusal handling, escalation hint for local models |
 | Claude client | Raw HTTP + SSE (there is no official Rust SDK), API `2026-10-21`. Adaptive thinking, explicit effort, 1h system cache + automatic transcript cache, eager tool streaming, server-side compaction, retries with jitter. Thinking and compaction blocks are replayed verbatim |
 | Local client | **Ollama is auto-tuned**: HAL reads the model architecture and GPU memory, picks the largest context that stays fully on the GPU, sets it on each request, checks the real load (`/api/ps`), shrinks the context on CPU spill or out-of-memory, and remembers per model and GPU. Other OpenAI-compatible servers (llama.cpp, vLLM) report their context window, and HAL fits each request into it. Chat-only fallback for models without tool support |
-| Tools | `bash` (sandboxed), `read_file`, `write_file`, `edit_file` (read-before-edit and staleness checks), `grep`, `glob`, `todo_write`. Results are capped, and overflow goes to `.hal/out/` |
+| Tools | `bash` (sandboxed), `read_file`, `write_file`, `edit_file` (read-before-edit and staleness checks), `todo_write`, `delegate` (helper agents). Searching goes through bash (`rg`, `find`, `git`); `grep` and `glob` tools take over when bash is off or unsandboxed. Results are capped, and overflow goes to `.hal/out/` |
 | Sandbox | bubblewrap: read-only root, writable workspace, private `/tmp`, secrets masked, no network. **Egress proxy:** allowlisted domains (`network.allow` in your user config or `--allow-domain`) reachable through HAL's proxy; private and metadata IPs refused after DNS; a repo's own config can't grant network access |
 | Local-model reliability | Per-model recipes (Qwen3: thinking off, vendor sampling, thinking on while a check fails), tool-argument repair, verify-before-done, harness-run `test_cmd` gate, unattended mode with `NeedsInput`, run facts (what actually changed and ran) beside the model's claims. See playbook §16 |
 | Gateway (`hald`) | Virtual tokens, users/teams, monthly budgets with reserve/settle, micro-dollar ledger, Anthropic passthrough that injects the org key, invite-code login and **device login** (`hal login <url>` shows a code; approve it at `/console/device`), `hal admin`, a web console (askama + vendored htmx; CSRF on every change), **Cedar** policy decisions (`policies/hal.cedar`, override with `HALD_POLICY`), **session sync** (each session's log, line-keyed and idempotent, team-scoped, 30-day retention; `[sync] sessions = false` opts out), and **OTel** spans per request when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (metadata only). Not yet: passkeys/Rauthy, WIF |
@@ -128,6 +128,19 @@ hal verify rule no-print --pattern 'print\(' --message "use logging" --path 'src
 
 When you correct how the agent writes code, it offers to save the correction as a rule (`rule_add`). The rule is kept only if it catches the example. In the TUI, `/verify` shows all of this. The details are in [findings/12](findings/12-verification-pyramid.md).
 
+## Helper agents: `/batch`
+
+`/batch <task>` (or `/summit`) asks the main agent to split a task into up to 4 independent parts and hand each to a helper agent; it then checks and combines their reports. The main agent can also do this by itself with the `delegate` tool.
+
+- Each helper starts with only its brief, on the same model and permissions, and can't delegate further. They run in parallel, except on Ollama, where they take turns.
+- A helper that changes files owns specific paths, and no two helpers can own the same file. The edit tools refuse anything else, and in the sandbox its commands can write only those paths and git-ignored build folders. Helpers without files only read.
+- Approvals come one at a time and name the helper. "Allow for this session" covers the others too.
+- With a session budget, helpers share at most 75% of what's left. One that runs out of steps still reports what it has.
+- HAL runs the repo's checks on all their changes when the main turn ends.
+- Org admins control it with the `agents` function ("Helper agents").
+
+Without bubblewrap, commands aren't limited to a helper's paths: they ask for approval as usual, and read-only helpers get no shell.
+
 ## Build and run
 
 ```bash
@@ -226,7 +239,7 @@ Who may see what (roles, teams, sealed teams, guests) is decided in one place, `
 
 `enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `/model` picks the model (`ctrl+f` favorite, `ctrl+a` connect a provider).
 
-Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/summit`, `/pack` and `/batch` aren't built yet and say so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
+Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/batch <task>` splits a task across helper agents (below). `/pack` isn't built yet and says so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
 
 The panels are editable in place. `↑↓` selects a row, `←→` changes a choice (it saves at once), and `enter` edits a value, opens a row's actions or opens a form. Each change is written to your config, keeping your comments, and checked before it's saved. Then the panel reloads to show it. What you can change:
 - `/settings`: theme and accent (applied at once), backend, effort (applies to the running session), local server URL, escalation to Claude, the session budget, the mode HAL starts in, sandbox, network, embeddings, and on the org plan session sync and switching plans.

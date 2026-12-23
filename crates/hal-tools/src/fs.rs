@@ -494,7 +494,8 @@ impl Grep {
     pub fn new() -> Self {
         Self(spec(
             "grep",
-            "Search file contents with a regex (Rust regex syntax), respecting .gitignore. Returns \
+            "If you have bash, prefer `rg` or `grep -rn` there: it combines with pipes and other steps. \
+             Search file contents with a regex (Rust regex syntax), respecting .gitignore. Returns \
              path:line: text, up to 50 matches by default. Narrow with `path` or `glob` when results \
              are truncated.",
             json!({"type":"object","additionalProperties":false,"required":["pattern"],"properties":{
@@ -649,7 +650,7 @@ impl Glob {
     pub fn new() -> Self {
         Self(spec(
             "glob",
-            "Find files by glob pattern (e.g. **/*.rs, src/**/mod.rs), respecting .gitignore. \
+            "If you have bash, prefer `find`, `ls` or `git ls-files` there. Find files by glob pattern (e.g. **/*.rs, src/**/mod.rs), respecting .gitignore. \
              Newest first, up to 200 paths.",
             json!({"type":"object","additionalProperties":false,"required":["pattern"],"properties":{
                 "pattern":{"type":"string"},

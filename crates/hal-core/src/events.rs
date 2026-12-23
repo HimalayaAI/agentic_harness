@@ -90,12 +90,51 @@ pub enum AgentEvent {
         model: String,
         reason: String,
     },
+    /// The main agent handed parts of the task to helpers that run at the
+    /// same time (the `delegate` tool, `/batch`). `id` is the tool call's.
+    HelpersStarted {
+        id: String,
+        helpers: Vec<HelperInfo>,
+        /// How many run at once; the rest wait their turn.
+        parallel: usize,
+    },
+    /// A helper started a tool call (`steps` so far, the call's summary).
+    HelperProgress {
+        id: String,
+        index: usize,
+        steps: u32,
+        tool: String,
+        activity: String,
+    },
+    HelpersFinished {
+        id: String,
+        results: Vec<HelperResult>,
+        ms: u64,
+    },
     TurnEnded {
         reason: EndReason,
         detail: Option<String>,
         /// What actually happened, recorded by HAL rather than the model.
         facts: TurnFacts,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperInfo {
+    pub label: String,
+    /// The first line of its brief.
+    pub task: String,
+    /// The files it may change; empty for a read-only helper.
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HelperResult {
+    pub label: String,
+    pub reason: EndReason,
+    pub steps: u32,
+    pub changed: Vec<String>,
+    pub cost_usd: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

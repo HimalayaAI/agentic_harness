@@ -853,8 +853,10 @@ pub fn draw_summit(t: &mut Term, y: i32, sherpas: &[Sherpa]) {
 
 fn legend(t: &mut Term, y: i32, sherpas: &[Sherpa], lx: i32) {
     t.put(lx, y + 2, "Sherpas", WHITE, None, true);
+    // Four helpers fit when packed a row tighter.
+    let gap = if sherpas.len() > 3 { 5 } else { 6 };
     for (i, s) in sherpas.iter().enumerate() {
-        let yy = y + 4 + i as i32 * 6;
+        let yy = y + 4 + i as i32 * gap;
         let p = s.progress.min(0.99);
         sprites::mini(t, lx - 3, yy);
         t.put(lx + 6, yy, &s.label, NAVY, Some(TURQ), true);

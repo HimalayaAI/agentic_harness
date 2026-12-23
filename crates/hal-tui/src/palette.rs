@@ -85,8 +85,8 @@ pub const COMMANDS: &[SlashCmd] = &[
     },
     SlashCmd {
         name: "batch",
-        args: "",
-        desc: "batch jobs, schedules, webhooks",
+        args: "<task>",
+        desc: "split a task across helpers in parallel",
         choices: &[],
     },
     SlashCmd {
@@ -97,8 +97,8 @@ pub const COMMANDS: &[SlashCmd] = &[
     },
     SlashCmd {
         name: "summit",
-        args: "",
-        desc: "send sherpas up in parallel",
+        args: "<task>",
+        desc: "same as /batch",
         choices: &[],
     },
     SlashCmd {
@@ -196,7 +196,7 @@ pub fn function_for(cmd: &str) -> Option<&'static str> {
         "commons" => Some("commons.read"),
         "claude" => Some("claude"),
         "mcp" => Some("mcp"),
-        "batch" => Some("jobs"),
+        "batch" | "summit" => Some("agents"),
         "admin" => Some("admin"),
         _ => None,
     }

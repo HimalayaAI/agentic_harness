@@ -23,6 +23,8 @@ use unicode_width::UnicodeWidthChar;
 pub enum Action {
     None,
     Submit(String),
+    /// `/batch <task>`: the main agent splits the task across helpers.
+    Batch(String),
     Interrupt,
     Clear,
     Quit,
@@ -103,27 +105,37 @@ const PREVIEWS: &[(&str, &str)] = &[
 
 /// Commands from the design that don't exist yet: they say so instead of
 /// showing sample data.
-const NOT_BUILT: &[(&str, &str)] = &[
-    (
-        "summit",
-        "Parallel sub-agents (sherpas) aren't in HAL yet.\nFor now, split the work into separate tasks, or run several `hal -p` sessions side by side.",
-    ),
-    (
-        "pack",
-        "Compacting the context on demand isn't in HAL yet.\nClaude models compact automatically near the limit; /clear starts fresh.",
-    ),
-    (
-        "batch",
-        "Half-price batch runs aren't in HAL yet.\n`hal eval` runs a task suite; on an org server, `hal jobs` runs work unattended.",
-    ),
-];
+const NOT_BUILT: &[(&str, &str)] = &[(
+    "pack",
+    "Compacting the context on demand isn't in HAL yet.\nClaude models compact automatically near the limit; /clear starts fresh.",
+)];
+
+/// `/batch` and `/summit` tasks may span lines, unlike other commands.
+fn is_batch(text: &str) -> bool {
+    matches!(text.split_whitespace().next(), Some("/batch" | "/summit"))
+}
+
+/// What the agent gets for a line the user sent: `/batch` (a queued one,
+/// too) becomes the delegation request.
+pub fn to_send(text: String) -> String {
+    match text.strip_prefix("/batch ") {
+        Some(task) => hal_core::delegate::batch_prompt(task.trim()),
+        None => text,
+    }
+}
+
+pub const BATCH_HELP: &str = "HAL splits the task into independent parts and hands each to a helper agent.\n\
+The helpers run at the same time, each with a fresh context; HAL checks and combines their reports.\n\
+Helpers that change files each own different files. HAL runs the repo's checks on everything at the end.\n\
+e.g. /batch find every place we parse dates and list the formats each accepts";
 
 pub const HELP: &str = "commands
   /model /effort /backend   model, effort, inference backend
   /context /budget /diff    context window, spend, changes since the last commit
   /commons /claude /mcp     Commons, the Claude Code bridge, MCP servers
-  /skills /batch /chiya     skills, batch and background jobs
-  /summit /plan /pack       parallel sherpas, plan mode, compaction
+  /batch <task>             split a task across helpers that run in parallel
+  /skills /chiya            skills, background jobs
+  /plan /pack               plan mode, compaction
   /settings /yeti on|off    sharing settings, the mascot
   /mode [m] /status /clear /exit
 keys
@@ -139,7 +151,12 @@ pub struct Live {
     pub input: Input,
     pub mode: ModeCell,
     approval: Option<Pending>,
+    /// Helpers running for a `delegate` call (the summit view), kept so the
+    /// view comes back after an approval prompt.
+    helpers: Option<Vec<Sherpa>>,
     pub queued: Vec<String>,
+    /// The agent has the `delegate` tool (role and engine allow it).
+    pub batch_on: bool,
     pub frame: u32,
     pub focused: bool,
     pub reduce: bool,
@@ -395,7 +412,9 @@ impl Live {
             input: Input::default(),
             mode,
             approval: None,
+            helpers: None,
             queued: vec![],
+            batch_on: true,
             frame: 0,
             focused: true,
             reduce: crate::showcase::reduce_motion(),
@@ -657,6 +676,81 @@ impl Live {
                 });
                 if self.approval.is_none() {
                     self.s.apply(UiEvent::StageProgress(thinking_stage()));
+                }
+            }
+            AgentEvent::HelpersStarted {
+                helpers, parallel, ..
+            } => {
+                self.end_thinking();
+                let sherpas: Vec<Sherpa> = helpers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, h)| Sherpa {
+                        label: format!("s{}", i + 1),
+                        dataset: h.label.chars().take(20).collect(),
+                        progress: 0.02,
+                        activity: if i >= parallel {
+                            "waiting for its turn".into()
+                        } else if h.files.is_empty() {
+                            "reading only".into()
+                        } else {
+                            format!("owns {}", h.files.join(", "))
+                        },
+                        pose: Pose::Think,
+                    })
+                    .collect();
+                let n = sherpas.len();
+                self.s.apply(UiEvent::SummitStart {
+                    note: format!(
+                        "sending {n} helper{} up in parallel, each with its own context",
+                        if n == 1 { "" } else { "s" }
+                    ),
+                    sherpas: sherpas.clone(),
+                });
+                self.helpers = Some(sherpas);
+            }
+            AgentEvent::HelperProgress {
+                index,
+                steps,
+                tool,
+                activity,
+                ..
+            } => {
+                if let Some(h) = self.helpers.as_mut().and_then(|v| v.get_mut(index)) {
+                    // Steps toward the cap, eased: early steps climb fastest.
+                    h.progress = (1.0 - 1.0 / (1.0 + steps as f64 / 8.0)).min(0.95);
+                    h.pose = pose_for_tool(&tool);
+                    h.activity = args_from_summary(&tool, &activity);
+                    let s = h.clone();
+                    self.s.apply(UiEvent::SubagentProgress(s));
+                }
+            }
+            AgentEvent::HelpersFinished { results, ms, .. } => {
+                let sherpas = results
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| SherpaDone {
+                        label: format!("s{}", i + 1),
+                        name: if r.reason == EndReason::Done {
+                            r.label.clone()
+                        } else {
+                            format!("{} (stopped)", r.label)
+                        },
+                    })
+                    .collect::<Vec<_>>();
+                let secs = ms / 1000;
+                let took = if secs >= 60 {
+                    format!("{}m {:02}s", secs / 60, secs % 60)
+                } else {
+                    format!("{secs}s")
+                };
+                self.s.blocks.push(Block::SummitDone {
+                    note: format!("{} helpers · {took}", sherpas.len()),
+                    sherpas,
+                });
+                self.helpers = None;
+                if matches!(self.s.dock, Dock::Summit(_)) {
+                    self.s.dock = Dock::None;
                 }
             }
             AgentEvent::ApprovalNeeded {
@@ -1097,7 +1191,10 @@ impl Live {
             let id = pv.id.clone();
             self.s.apply(UiEvent::PermissionAnswer { id, choice });
         }
-        self.s.apply(UiEvent::StageProgress(thinking_stage()));
+        match &self.helpers {
+            Some(h) => self.s.dock = Dock::Summit(h.clone()),
+            None => self.s.apply(UiEvent::StageProgress(thinking_stage())),
+        }
         self.say(label);
     }
 
@@ -1292,7 +1389,7 @@ impl Live {
                 if text.is_empty() {
                     return Action::None;
                 }
-                if text.starts_with('/') && !text.contains('\n') {
+                if text.starts_with('/') && (!text.contains('\n') || is_batch(&text)) {
                     self.input.take();
                     return self.slash(&text);
                 }
@@ -1404,6 +1501,26 @@ impl Live {
                     .filter(|m| !m.is_empty())
                     .map(str::to_string);
                 return Action::Claude(msg);
+            }
+            "batch" | "summit" => {
+                let task = rest.as_deref().unwrap_or("");
+                if task.is_empty() {
+                    self.notice(Tone::Info, "/batch <task>", BATCH_HELP);
+                } else if !self.batch_on {
+                    self.notice(
+                        Tone::Warn,
+                        "/batch isn't available here",
+                        "It needs HAL's own engine, and on an org plan your role needs the \"Helper agents\" function.",
+                    );
+                } else if self.s.busy {
+                    self.queued.push(format!("/batch {task}"));
+                    self.say(format!(
+                        "queued ({}) · sent when HAL finishes",
+                        self.queued.len()
+                    ));
+                } else {
+                    return Action::Batch(task.to_string());
+                }
             }
             "plan" => {
                 if self.set_mode(Mode::Plan) {
@@ -2269,6 +2386,107 @@ mod tests {
         l.on_key(key(KeyCode::Enter));
         assert_eq!(rx.try_recv().unwrap(), ApprovalAnswer::Session);
         assert!(!matches!(l.s.dock, Dock::Permission(_)));
+    }
+
+    #[test]
+    fn batch_sends_the_task_and_helpers_climb_the_summit() {
+        let mut l = live();
+        l.input.insert_str("/batch");
+        assert!(matches!(l.on_key(key(KeyCode::Enter)), Action::None));
+        assert!(
+            l.s.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Notice { title, .. } if title == "/batch <task>"))
+        );
+        l.input.insert_str("/batch audit the date parsers");
+        match l.on_key(key(KeyCode::Enter)) {
+            Action::Batch(t) => {
+                assert_eq!(t, "audit the date parsers");
+                let p = to_send(format!("/batch {t}"));
+                assert!(p.starts_with("audit the date parsers\n") && p.contains("delegate tool"));
+            }
+            _ => panic!("expected a batch"),
+        }
+        l.begin_turn("/batch audit the date parsers");
+        // While HAL works it queues, several lines included.
+        l.input.insert_str("/batch first\nsecond");
+        assert!(matches!(l.on_key(key(KeyCode::Enter)), Action::None));
+        assert_eq!(l.queued, vec!["/batch first\nsecond".to_string()]);
+        l.queued.clear();
+        let h = |label: &str, files: &[&str]| hal_core::HelperInfo {
+            label: label.into(),
+            task: "t".into(),
+            files: files.iter().map(|f| f.to_string()).collect(),
+        };
+        l.on_agent_event(AgentEvent::HelpersStarted {
+            id: "d".into(),
+            helpers: vec![h("parsers", &[]), h("tests", &["tests/dates.rs"])],
+            parallel: 2,
+        });
+        assert!(
+            matches!(&l.s.dock, Dock::Summit(v) if v.len() == 2 && v[1].activity == "owns tests/dates.rs")
+        );
+        l.on_agent_event(AgentEvent::HelperProgress {
+            id: "d".into(),
+            index: 0,
+            steps: 8,
+            tool: "read_file".into(),
+            activity: "read src/date.rs".into(),
+        });
+        match &l.s.dock {
+            Dock::Summit(v) => {
+                assert_eq!(v[0].activity, "src/date.rs");
+                assert_eq!(v[0].pose, Pose::Read);
+                assert!((v[0].progress - 0.5).abs() < 1e-9);
+            }
+            d => panic!("{d:?}"),
+        }
+        let t = l.render(112, 40);
+        assert!((0..t.rows).any(|r| t.row_text(r).contains("parsers")));
+        // A helper's approval takes the dock; the summit comes back after.
+        let (tx, mut rx) = oneshot::channel();
+        l.on_agent_event(AgentEvent::ApprovalNeeded {
+            id: "d/1/e".into(),
+            summary: "edit tests/dates.rs".into(),
+            reason: "helper 'tests': edits ask in this mode".into(),
+            detail: "x".into(),
+            grant: Grant {
+                tool: "edit_file".into(),
+                pattern: None,
+            },
+            reply: tx,
+        });
+        assert!(matches!(l.s.dock, Dock::Permission(_)));
+        l.on_key(key(KeyCode::Enter));
+        assert_eq!(rx.try_recv().unwrap(), ApprovalAnswer::Once);
+        assert!(matches!(l.s.dock, Dock::Summit(_)));
+        l.on_agent_event(AgentEvent::HelpersFinished {
+            id: "d".into(),
+            results: vec![
+                hal_core::HelperResult {
+                    label: "parsers".into(),
+                    reason: EndReason::Done,
+                    steps: 9,
+                    changed: vec![],
+                    cost_usd: 0.0,
+                },
+                hal_core::HelperResult {
+                    label: "tests".into(),
+                    reason: EndReason::MaxIterations,
+                    steps: 40,
+                    changed: vec!["tests/dates.rs".into()],
+                    cost_usd: 0.0,
+                },
+            ],
+            ms: 72_000,
+        });
+        assert!(matches!(l.s.dock, Dock::None));
+        assert!(
+            l.s.blocks
+                .iter()
+                .any(|b| matches!(b, Block::SummitDone { note, sherpas }
+            if note == "2 helpers · 1m 12s" && sherpas[1].name == "tests (stopped)"))
+        );
     }
 
     #[test]

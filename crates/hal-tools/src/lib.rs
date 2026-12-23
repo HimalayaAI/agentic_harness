@@ -11,6 +11,7 @@ pub mod bash;
 pub mod commons;
 pub mod fs;
 pub mod mcp;
+pub mod scope;
 pub mod skills;
 pub mod todo;
 pub mod verify;
@@ -235,7 +236,14 @@ impl Registry {
         self
     }
 
-    /// Only read-only tools (plan mode, read-only sherpas).
+    /// Wrap every tool (a helper's write scope).
+    pub fn map(self, f: impl Fn(Arc<dyn Tool>) -> Arc<dyn Tool>) -> Self {
+        Self {
+            tools: self.tools.into_iter().map(f).collect(),
+        }
+    }
+
+    /// Only read-only tools (plan mode, read-only helpers).
     pub fn read_only(&self) -> Self {
         Self {
             tools: self
