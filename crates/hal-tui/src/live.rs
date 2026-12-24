@@ -25,6 +25,8 @@ pub enum Action {
     Submit(String),
     /// `/batch <task>`: the main agent splits the task across helpers.
     Batch(String),
+    /// Set up a scored research run for this goal.
+    Research(String),
     Interrupt,
     Clear,
     Quit,
@@ -112,7 +114,10 @@ const NOT_BUILT: &[(&str, &str)] = &[(
 
 /// `/batch` and `/summit` tasks may span lines, unlike other commands.
 fn is_batch(text: &str) -> bool {
-    matches!(text.split_whitespace().next(), Some("/batch" | "/summit"))
+    matches!(
+        text.split_whitespace().next(),
+        Some("/batch" | "/summit" | "/research")
+    )
 }
 
 /// What the agent gets for a line the user sent: `/batch` (a queued one,
@@ -120,9 +125,20 @@ fn is_batch(text: &str) -> bool {
 pub fn to_send(text: String) -> String {
     match text.strip_prefix("/batch ") {
         Some(task) => hal_core::delegate::batch_prompt(task.trim()),
-        None => text,
+        None => match text.strip_prefix("/research ") {
+            Some(goal) => format!("{}\n\n{RESEARCH_NOTE}", goal.trim()),
+            None => text,
+        },
     }
 }
+
+const RESEARCH_NOTE: &str = "Set this up as a scored research run with the research_start tool; don't do the research yourself.\n\
+1. Check what's already known (saved findings, the repo).\n\
+2. Find or work out a command that prints `score: NUMBER` for this goal, and run it once to see that it works and how long it takes. \
+If there is none, write a small scoring script and ask the user to review and commit it before going on.\n\
+3. Call research_start with that command, the fewest files that make sense (never the scorer or its data), and sensible limits. \
+Add a held-out check when there is data for one.\n\
+If the goal has no number to improve, say so and answer it as a normal research question instead.";
 
 pub const BATCH_HELP: &str = "HAL splits the task into independent parts and hands each to a helper agent.\n\
 The helpers run at the same time, each with a fresh context; HAL checks and combines their reports.\n\
@@ -135,6 +151,7 @@ pub const HELP: &str = "commands
   /commons /claude          Commons, the Claude Code bridge
   /eco /mcp                 connections (models, agents, data), MCP servers
   /batch <task>             split a task across helpers that run in parallel
+  /research <goal>          improve a score over many tries, unattended
   /skills /chiya            skills, background jobs
   /plan /pack               plan mode, compaction
   /settings /yeti on|off    sharing settings, the mascot
@@ -158,6 +175,8 @@ pub struct Live {
     pub queued: Vec<String>,
     /// The agent has the `delegate` tool (role and engine allow it).
     pub batch_on: bool,
+    /// The agent can start research runs.
+    pub research_on: bool,
     pub frame: u32,
     pub focused: bool,
     pub reduce: bool,
@@ -416,6 +435,7 @@ impl Live {
             helpers: None,
             queued: vec![],
             batch_on: true,
+            research_on: true,
             frame: 0,
             focused: true,
             reduce: crate::showcase::reduce_motion(),
@@ -1521,6 +1541,24 @@ impl Live {
                     ));
                 } else {
                     return Action::Batch(task.to_string());
+                }
+            }
+            "research" if rest.is_some() => {
+                let goal = rest.as_deref().unwrap_or("");
+                if !self.research_on {
+                    self.notice(
+                        Tone::Warn,
+                        "/research isn't available here",
+                        "It needs HAL's own engine and the sandbox (the `bubblewrap` package), and on an org plan your role needs the \"Research runs\" function.",
+                    );
+                } else if self.s.busy {
+                    self.queued.push(format!("/research {goal}"));
+                    self.say(format!(
+                        "queued ({}) · sent when HAL finishes",
+                        self.queued.len()
+                    ));
+                } else {
+                    return Action::Research(goal.to_string());
                 }
             }
             "plan" => {

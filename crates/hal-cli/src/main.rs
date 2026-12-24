@@ -14,6 +14,7 @@ mod mcp_cmd;
 mod models;
 mod panels;
 mod profile;
+mod research;
 mod update;
 mod verify_cmd;
 
@@ -207,6 +208,11 @@ enum Cmd {
         #[arg(long)]
         check: bool,
     },
+    /// Improve something that has a score, over many unattended attempts.
+    Research {
+        #[command(subcommand)]
+        cmd: research::ResearchCmd,
+    },
     /// MCP servers: list their tools, and pin (trust) their definitions.
     #[command(subcommand)]
     Mcp(mcp_cmd::McpCmd),
@@ -332,6 +338,7 @@ async fn run(cli: Cli) -> Result<i32> {
         Some(Cmd::Admin(cmd)) => gateway::admin(cmd).await,
         Some(Cmd::Jobs(cmd)) => jobs::jobs(cmd).await,
         Some(Cmd::Attach { run }) => jobs::attach(&run).await,
+        Some(Cmd::Research { cmd }) => research::cli(cmd, &cli.run).await,
         Some(Cmd::Mcp(cmd)) => mcp_cmd::run(cmd).await,
         Some(Cmd::Update { check }) => {
             let cfg = config::load(&workspace(&None)?)?;
@@ -904,6 +911,10 @@ pub async fn build_agent_with(
     // Helpers: the main agent can split a task across parallel sub-agents.
     if access.can("agents") {
         extra.push(std::sync::Arc::new(hal_core::delegate::Delegate::new()));
+    }
+    // Scored research runs: set up here, run in the background.
+    if access.can("research") && !headless && sandbox.active() {
+        extra.push(std::sync::Arc::new(research::ResearchStart::new(args)));
     }
     // Correct once, lint forever: corrections become repo rules.
     if access.can("tools.edit") {

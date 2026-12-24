@@ -140,6 +140,14 @@ pub const FUNCTIONS: &[Function] = &[
         [O, O, F, H],
     ),
     f(
+        "research",
+        "tools",
+        "Research runs",
+        "Improve something with a score over many unattended attempts (/research, hal research)",
+        Client,
+        [O, O, F, H],
+    ),
+    f(
         "mcp",
         "tools",
         "MCP servers",

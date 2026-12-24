@@ -69,6 +69,7 @@ impl PanelSource for CliPanels {
             "skills" | "settings" | "commons" | "verify" => true,
             "mcp" => self.access.can("mcp"),
             "eco" => self.access.can("eco"),
+            "research" => self.access.can("research"),
             "chiya" => self.access.can("jobs"),
             "admin" => true,
             _ => false,
@@ -82,6 +83,7 @@ impl PanelSource for CliPanels {
             "commons" => self.commons(arg).await,
             "mcp" => self.mcp().await,
             "eco" => self.eco(),
+            "research" => self.research(),
             "chiya" => self.chiya().await,
             "admin" => self.admin().await,
             "verify" => self.verify(),
@@ -95,6 +97,7 @@ impl PanelSource for CliPanels {
             "settings" => self.apply_settings(key, &v0),
             "mcp" => self.apply_mcp(key, &values).await,
             "eco" => self.apply_eco(key, &values).await,
+            "research" => apply_research(key, &v0),
             "verify" => self.apply_verify(key, &values),
             "commons" => self.apply_commons(key, &v0).await,
             "chiya" => self.apply_chiya(key, &v0).await,
@@ -103,6 +106,28 @@ impl PanelSource for CliPanels {
         };
         r.map_err(|e| format!("{e:#}"))
     }
+}
+
+fn apply_research(key: &str, what: &str) -> anyhow::Result<Applied> {
+    let Some(id) = key.strip_prefix("run\t") else {
+        anyhow::bail!("unknown change {key}");
+    };
+    Ok(Applied::msg(match what {
+        "refresh" => "up to date".to_string(),
+        "stop it" => {
+            crate::research::find(id)?.request_stop()?;
+            format!("stopping {id}")
+        }
+        "resume it" => {
+            crate::research::resume_in_background(id)?;
+            format!("resumed {id}")
+        }
+        "forget it" => {
+            crate::research::forget(id)?;
+            format!("forgot {id}")
+        }
+        o => anyhow::bail!("unknown action {o}"),
+    }))
 }
 
 impl CliPanels {
@@ -1059,6 +1084,82 @@ impl CliPanels {
         }
     }
 
+    /// Research runs, newest first.
+    fn research(&self) -> Panel {
+        use crate::research::Outcome;
+        let mut sections = vec![];
+        let runs = crate::research::runs();
+        if runs.is_empty() {
+            sections.push(Section::new("No research runs yet").note(
+                "Type /research and a goal that has a number, e.g. \"/research make the parser faster\". HAL works out how to score it and asks you before starting. Then it tries one change after another on its own, and keeps only what beats the score by more than the noise.",
+            ));
+        }
+        for r in runs.iter().take(10) {
+            let status = r.status();
+            let tone = match status {
+                "running" => Tone::Accent,
+                "finished" => Tone::Good,
+                "failed" => Tone::Bad,
+                _ => Tone::Warn,
+            };
+            let mut s = Section::new(r.state.id.clone()).note(format!(
+                "{} · {}",
+                r.spec.goal,
+                r.state.repo.display()
+            ));
+            s = s.kv("status", format!("{status} {}", r.state.now), tone);
+            for l in r.result() {
+                s = s.kv("", l, Tone::Normal);
+            }
+            for a in r.attempts.iter().rev().take(12).rev() {
+                let tone = match a.outcome {
+                    Outcome::Kept => Tone::Good,
+                    Outcome::Discarded | Outcome::NoChange => Tone::Dim,
+                    _ => Tone::Warn,
+                };
+                let score = a.score.map(|x| format!(" {x:.4}")).unwrap_or_default();
+                s = s.kv(
+                    &format!("round {}", a.round),
+                    format!("{}{score} · {}", a.outcome.label(), a.change),
+                    tone,
+                );
+            }
+            let items = match status {
+                "running" => vec![
+                    item("refresh", None),
+                    item(
+                        "stop it",
+                        Some("Stop this run? Its best result so far is kept.".into()),
+                    ),
+                ],
+                "interrupted" => vec![
+                    item("resume it", None),
+                    item("forget it", Some("Delete this run's record?".into())),
+                ],
+                _ => vec![item(
+                    "forget it",
+                    Some("Delete this run's record? Its branch stays.".into()),
+                )],
+            };
+            sections.push(s.row_with(
+                vec![cell("› actions", Tone::Accent)],
+                hal_tui::panels::Control::Menu {
+                    key: format!("run\t{}", r.state.id),
+                    items,
+                },
+            ));
+        }
+        Panel {
+            title: "Research".into(),
+            subtitle: "scored runs on this machine".into(),
+            sections,
+            hints: vec![
+                hint("/research <goal>", "set up a new run"),
+                hint("hal research show ID", "every attempt, with errors"),
+            ],
+        }
+    }
+
     /// Connections: model servers, other agents, data services.
     fn eco(&self) -> Panel {
         use hal_proto::verdict::Verdict;
@@ -1640,7 +1741,7 @@ mod tests {
             Access::individual(),
         );
         for name in [
-            "skills", "settings", "commons", "mcp", "eco", "chiya", "admin", "verify",
+            "skills", "settings", "commons", "mcp", "eco", "research", "chiya", "admin", "verify",
         ] {
             let panel = p.panel(name, None).await;
             assert!(!panel.sections.is_empty(), "{name} is empty");

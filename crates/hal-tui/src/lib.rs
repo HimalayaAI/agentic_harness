@@ -288,6 +288,7 @@ fn replay(live: &mut Live, messages: &[hal_proto::Message]) {
 pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     let mode = agent.mode.clone();
     let model = agent.cfg.model.clone();
+    let research_on = agent.bridge.is_none() && agent.tools.get("research_start").is_some();
     let batch_on = agent.bridge.is_none() && agent.tools.get(hal_core::delegate::NAME).is_some();
     let backend = agent.provider.label();
     let sandbox = agent.ctx.sandbox.active();
@@ -334,10 +335,11 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     app.ws = Some(ws.clone());
     app.hidden = opts.hidden.clone();
     app.batch_on = batch_on;
+    app.research_on = research_on;
     app.models_on = opts.models.is_some();
     let panel_source = opts.panels.clone();
     app.panel_names = [
-        "skills", "settings", "commons", "mcp", "eco", "chiya", "admin", "verify",
+        "skills", "settings", "commons", "mcp", "eco", "research", "chiya", "admin", "verify",
     ]
     .into_iter()
     .filter(|n| panel_source.as_ref().is_some_and(|p| p.has(n)))
@@ -518,6 +520,10 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                         Action::Batch(task) => {
                             app.begin_turn(&format!("/batch {task}"));
                             let _ = cmd_tx.send(Cmd::Submit(live::to_send(format!("/batch {task}"))));
+                        }
+                        Action::Research(goal) => {
+                            app.begin_turn(&format!("/research {goal}"));
+                            let _ = cmd_tx.send(Cmd::Submit(live::to_send(format!("/research {goal}"))));
                         }
                         Action::Interrupt => cancel.lock().unwrap().cancel(),
                         Action::Clear => { let _ = cmd_tx.send(Cmd::Clear); }

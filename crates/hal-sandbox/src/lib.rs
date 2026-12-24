@@ -34,6 +34,10 @@ pub struct SandboxConfig {
     pub extra_rw: Vec<PathBuf>,
     /// Paths hidden from sandboxed processes.
     pub masked: Vec<PathBuf>,
+    /// Hidden too, but may lie inside the workspace (held-out data).
+    pub hidden: Vec<PathBuf>,
+    /// Devices commands may use, e.g. /dev/nvidia0.
+    pub devices: Vec<PathBuf>,
     /// Proxy for allowlisted domains when the network is otherwise cut.
     pub egress: Option<Egress>,
     /// The T1 tier for job runs (findings/00 §9): run the command under
@@ -53,6 +57,8 @@ impl SandboxConfig {
             workspace_ro: false,
             extra_rw: vec![],
             masked: default_masked(),
+            hidden: vec![],
+            devices: vec![],
             egress: None,
             gvisor: None,
         }
@@ -169,6 +175,13 @@ pub fn wrap(cfg: &SandboxConfig, program: &str, args: &[String]) -> (String, Vec
             a.extend(["--bind".into(), s.clone(), s]);
         }
     }
+    for m in &cfg.hidden {
+        mask(&mut a, m);
+    }
+    for d in &cfg.devices {
+        let s = d.to_string_lossy().to_string();
+        a.extend(["--dev-bind-try".into(), s.clone(), s]);
+    }
     a.extend(["--chdir".into(), ws, "--".into()]);
     if let Some(e) = egress {
         a.extend([
@@ -235,6 +248,8 @@ mod tests {
     fn wrap_shapes_argv() {
         let cfg = SandboxConfig {
             masked: vec![],
+            hidden: vec![],
+            devices: vec![],
             ..SandboxConfig::new("/work")
         };
         let (prog, argv) = wrap(&cfg, "bash", &["-c".into(), "ls".into()]);
@@ -262,6 +277,8 @@ mod tests {
         std::fs::create_dir_all(&ws).unwrap();
         let cfg = SandboxConfig {
             masked: vec![secret_dir.clone()],
+            hidden: vec![],
+            devices: vec![],
             ..SandboxConfig::new(&ws)
         };
         let script = format!(

@@ -84,6 +84,7 @@ Five public agent-skill stacks, read 2026-12-16, and the rules HAL takes from th
   - Eval checks are hidden from the agent and read-only (already true for `evals/tasks`).
   - Any self-improvement loop scores against checks it can't change.
   - Each change is kept only if no score drops.
+  - `/research` (`hal research`) is this loop for any repo: the evaluator is locked, the unchanged code is scored twice for noise, every attempt is recorded, the winner is checked on held-out data, and a person merges. The noise and held-out rules follow auto-hillclimb.
 
 **R12. Attack the premise; encode lessons in structure.** From pstack and gstack.
 - *In HAL:*

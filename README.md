@@ -156,6 +156,32 @@ When you correct how the agent writes code, it offers to save the correction as 
 
 Without bubblewrap, commands aren't limited to a helper's paths: they ask for approval as usual, and read-only helpers get no shell.
 
+## Research runs: `/research`
+
+`/research <goal>` improves something that has a number, unattended: accuracy, a loss, speed, size. HAL works out a scoring command with you and asks before starting. From the shell:
+
+```bash
+hal research start "Raise validation accuracy" --score "python train.py" --files train.py \
+  --data data --gpu --rounds 20 --max-usd 5 --confirm "python eval_test.py" --hidden data/test
+hal research list | show ID | stop ID | resume ID | forget ID
+```
+
+1. **Baseline.** The unchanged code is scored at least twice; the difference is the noise.
+2. **Rounds.** A fresh agent makes one change in its own git worktree, knowing what was tried before. HAL, not the model, commits it and scores it in a second, clean worktree.
+3. **Keep or drop.** A change is kept only if it beats the best score by more than the noise; winners are scored again first. Every attempt is recorded, failures too.
+4. **Confirm.** `--confirm` scores the winner once on held-out data. `--hidden` keeps that data from the agent (it must be git-ignored, or history would show it).
+5. **You merge.** The winner is on the branch `research/<id>`. Your checkout is never touched. On the individual plan the results are also saved as a finding.
+
+A run ends when it reaches its rounds, budget or hours, when nothing has helped for `--patience` rounds, or when you stop it. `/research` alone shows every run.
+
+- The scoring command prints `score: NUMBER`. The files it names are locked unless you list them yourself, as `train.py` is above. It runs in the sandbox, without your keys (`--env NAME` passes one) and without the network unless you add `--network`.
+- Calls to MCP servers and connections need your approval, so an unattended run can't make them unless you name the tools with `--allow-tool`; `--tool-calls` caps the total.
+- The budget counts models HAL knows the price of. For others, limit the rounds or hours.
+- The scoring command runs the changed code, so a change could in principle cheat by printing a score. Read the diff before you merge.
+- It needs a git repository and bubblewrap.
+
+The rules come from Karpathy's autoresearch and [auto-hillclimb](https://github.com/interstellarninja/auto-hillclimb).
+
 ## Build and run
 
 ```bash
@@ -254,7 +280,7 @@ Who may see what (roles, teams, sealed teams, guests) is decided in one place, `
 
 `enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `/model` picks the model (`ctrl+f` favorite, `ctrl+a` connect a provider).
 
-Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/eco` (your connections and their last test), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/batch <task>` splits a task across helper agents (below). `/pack` isn't built yet and says so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
+Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/eco` (your connections and their last test), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/batch <task>` splits a task across helper agents, and `/research <goal>` runs a scored research loop (both below). `/pack` isn't built yet and says so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
 
 The panels are editable in place. `↑↓` selects a row, `←→` changes a choice (it saves at once), and `enter` edits a value, opens a row's actions or opens a form. Each change is written to your config, keeping your comments, and checked before it's saved. Then the panel reloads to show it. What you can change:
 - `/settings`: theme and accent (applied at once), backend, effort (applies to the running session), local server URL, escalation to Claude, the session budget, the mode HAL starts in, sandbox, network, embeddings, and on the org plan session sync and switching plans.

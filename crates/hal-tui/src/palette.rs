@@ -78,6 +78,12 @@ pub const COMMANDS: &[SlashCmd] = &[
         choices: &[],
     },
     SlashCmd {
+        name: "research",
+        args: "<goal>",
+        desc: "improve a score over many tries, unattended",
+        choices: &[],
+    },
+    SlashCmd {
         name: "eco",
         args: "",
         desc: "connections: model servers, agents, data",
@@ -203,6 +209,7 @@ pub fn function_for(cmd: &str) -> Option<&'static str> {
         "claude" => Some("claude"),
         "mcp" => Some("mcp"),
         "eco" => Some("eco"),
+        "research" => Some("research"),
         "batch" | "summit" => Some("agents"),
         "admin" => Some("admin"),
         _ => None,
