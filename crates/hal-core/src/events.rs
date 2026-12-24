@@ -161,6 +161,13 @@ pub struct TurnFacts {
     /// workspaces only). New files count all their lines as added.
     #[serde(default)]
     pub diffstat: Vec<FileStat>,
+    /// Checks (HAL's own, tests, builds) that passed on the files as they
+    /// ended up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passed: Vec<String>,
+    /// Those of them that had failed on this turn's changes before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -233,7 +240,7 @@ mod tests {
             }),
             tool_errors: 1,
             unverified: true,
-            diffstat: vec![],
+            ..Default::default()
         };
         assert_eq!(
             f.summary().unwrap(),

@@ -174,10 +174,12 @@ impl Suite {
     fn case_files(&self) -> Vec<String> {
         let mut v = vec![];
         for t in self.practice.iter().chain(&self.held) {
-            for f in crate::eval::walk(&t.join("repo")).unwrap_or_default() {
-                let n = name(&f);
-                if f.is_file() && n.contains('.') && !n.starts_with("README") {
-                    v.push(n);
+            for d in ["repo", "tests"] {
+                for f in crate::eval::walk(&t.join(d)).unwrap_or_default() {
+                    let n = name(&f);
+                    if f.is_file() && n.contains('.') && !everywhere(&n) {
+                        v.push(n);
+                    }
                 }
             }
         }
@@ -204,6 +206,27 @@ impl Suite {
     }
 }
 
+/// A file most projects have: naming it gives nothing away.
+fn everywhere(name: &str) -> bool {
+    const FILES: [&str; 14] = [
+        ".gitignore",
+        "Cargo.toml",
+        "Cargo.lock",
+        "package.json",
+        "package-lock.json",
+        "tsconfig.json",
+        "pyproject.toml",
+        "requirements.txt",
+        "setup.py",
+        "conftest.py",
+        "__init__.py",
+        "go.mod",
+        "pom.xml",
+        "CMakeLists.txt",
+    ];
+    name.starts_with("README") || FILES.contains(&name)
+}
+
 /// The lessons in a playbook: its `- ` lines.
 pub fn lessons(text: &str) -> Vec<String> {
     text.lines()
@@ -218,7 +241,7 @@ fn as_file(lessons: &[String]) -> String {
 }
 
 /// A model name as a file name.
-fn slug(model: &str) -> String {
+pub fn slug(model: &str) -> String {
     model
         .chars()
         .map(|c| {
@@ -550,8 +573,10 @@ pub enum ImproveCmd {
         #[arg(long)]
         security: bool,
     },
-    /// The lessons in use, and the improvement runs.
+    /// The lessons in use, the test cases, and the improvement runs.
     List,
+    /// Delete one of your own test cases.
+    Delete { name: String },
     /// Use a finished run's playbook from now on.
     Adopt { id: String },
     /// Go back to the playbook before the last adoption.
@@ -562,8 +587,62 @@ pub enum ImproveCmd {
     },
 }
 
+/// Your own test cases.
 pub fn cases_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("cases"))
+}
+
+pub fn side(held: bool) -> &'static str {
+    if held {
+        "held back for the final check"
+    } else {
+        "for practice"
+    }
+}
+
+/// One of the cases in `cases_dir`.
+pub struct OwnCase {
+    pub name: String,
+    pub held: bool,
+    pub prompt: String,
+    pub check: String,
+}
+
+impl OwnCase {
+    fn line(&self) -> String {
+        format!(
+            "case {:<36} {:<30} {}",
+            self.name,
+            side(self.held),
+            crate::eco::trunc(&self.prompt.replace('\n', " "), 80)
+        )
+    }
+}
+
+pub fn own_cases() -> Vec<OwnCase> {
+    let dirs = cases_dir().and_then(|d| crate::eval::tasks(&d, None));
+    dirs.unwrap_or_default()
+        .iter()
+        .filter_map(|t| {
+            let s = crate::eval::spec(t).ok()?;
+            let name = name(t);
+            Some(OwnCase {
+                held: s.held.unwrap_or_else(|| held_by_name(&name)),
+                name,
+                prompt: s.prompt,
+                check: s.check,
+            })
+        })
+        .collect()
+}
+
+pub fn delete_case(name: &str) -> Result<()> {
+    let dir = cases_dir()?.join(name);
+    // A plain name, so nothing outside the folder can be meant.
+    if name.is_empty() || slug(name) != *name || !dir.join("task.toml").is_file() {
+        bail!("no case named {name} (see `hal improve list`)");
+    }
+    Ok(std::fs::remove_dir_all(dir)?)
 }
 
 /// Check, split and set up a run.
@@ -782,6 +861,7 @@ fn save_case(ws: &Path, dir: &Path, c: &ImproveCmd) -> Result<PathBuf> {
                 vec!["real".into()]
             },
             held: None,
+            from: None,
         };
         std::fs::write(to.join("task.toml"), toml::to_string(&t)?)?;
         Ok(())
@@ -838,11 +918,7 @@ pub async fn cli(cmd: ImproveCmd, args: &RunArgs) -> Result<i32> {
             println!(
                 "saved {} ({})",
                 to.display(),
-                if held_by_name(&name(&to)) {
-                    "held back for the final check"
-                } else {
-                    "for practice"
-                }
+                side(held_by_name(&name(&to)))
             );
             Ok(0)
         }
@@ -853,6 +929,14 @@ pub async fn cli(cmd: ImproveCmd, args: &RunArgs) -> Result<i32> {
                     println!("  - {x}");
                 }
             }
+            for c in own_cases() {
+                println!("{}", c.line());
+            }
+            let here = crate::workspace(&args.cwd)?.join("evals/tasks");
+            let n = crate::eval::tasks(&here, None).map_or(0, |t| t.len());
+            if n > 0 {
+                println!("and {n} cases in evals/tasks here");
+            }
             for r in research::runs().iter().filter(|r| r.spec.suite.is_some()) {
                 println!(
                     "{:<36} {:<12} {}",
@@ -861,6 +945,11 @@ pub async fn cli(cmd: ImproveCmd, args: &RunArgs) -> Result<i32> {
                     r.result().first().cloned().unwrap_or_default()
                 );
             }
+            Ok(0)
+        }
+        ImproveCmd::Delete { name } => {
+            delete_case(&name)?;
+            println!("deleted the case {name}");
             Ok(0)
         }
         ImproveCmd::Adopt { id } => {
@@ -914,6 +1003,11 @@ mod tests {
                 .contains("stats.py")
         );
         assert_eq!(s.refuse("- Run the tests before you finish."), None);
+        std::fs::create_dir_all(d.path().join("a/tests")).unwrap();
+        std::fs::write(d.path().join("a/tests/test_mean.py"), "x").unwrap();
+        std::fs::write(d.path().join("a/repo/Cargo.toml"), "x").unwrap();
+        assert!(s.refuse("- Read test_mean.py.").is_some());
+        assert_eq!(s.refuse("- Look for a Cargo.toml."), None);
         assert!(s.refuse(&"- x\n".repeat(31)).is_some());
         assert_eq!(
             lessons("Sure!\n- one\n  - two\n-\nChange: x"),

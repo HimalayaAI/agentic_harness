@@ -90,6 +90,12 @@ pub const COMMANDS: &[SlashCmd] = &[
         choices: &[],
     },
     SlashCmd {
+        name: "case",
+        args: "",
+        desc: "keep the last turn that taught HAL something as a test case",
+        choices: &[],
+    },
+    SlashCmd {
         name: "eco",
         args: "",
         desc: "connections: model servers, agents, data",
@@ -215,7 +221,7 @@ pub fn function_for(cmd: &str) -> Option<&'static str> {
         "claude" => Some("claude"),
         "mcp" => Some("mcp"),
         "eco" => Some("eco"),
-        "research" | "improve" => Some("research"),
+        "research" | "improve" | "case" => Some("research"),
         "batch" | "summit" => Some("agents"),
         "admin" => Some("admin"),
         _ => None,

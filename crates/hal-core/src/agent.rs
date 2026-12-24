@@ -93,6 +93,8 @@ pub struct Agent {
     system: Vec<SystemBlock>,
     /// Facts of the turn in progress.
     turn: TurnTracker,
+    /// What the last finished turn did.
+    pub facts: TurnFacts,
     /// The user's request for this turn, restated when a denial might come
     /// from injected instructions.
     turn_input: String,
@@ -169,6 +171,7 @@ impl Agent {
             log,
             system,
             turn: TurnTracker::default(),
+            facts: TurnFacts::default(),
             turn_input: String::new(),
             snapshot: None,
             lane: if provider_is_claude {
@@ -721,6 +724,7 @@ impl Agent {
                     .as_ref()
                     .is_some_and(|c| c.ok && c.command.trim() == cmd.trim());
             if already {
+                self.turn.checked(cmd, true);
                 passed.push(step.layer.label().into());
                 continue;
             }
@@ -751,6 +755,7 @@ impl Agent {
             });
             self.turn
                 .observe("bash", None, Some(cmd), out.is_error, &out.text);
+            self.turn.checked(cmd, !out.is_error);
             self.journal(Record::Note {
                 level: if step.layer == Layer::Tests {
                     "test_gate"
@@ -904,6 +909,7 @@ impl Agent {
         tx: &UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
     ) -> EndReason {
+        self.facts = TurnFacts::default();
         if let Some(why) = self.ended.clone() {
             return self.end(tx, EndReason::DenialLimit, Some(why));
         }
@@ -1481,6 +1487,7 @@ impl Agent {
             }
             facts.diffstat = diffstat(&self.ctx.workspace, &facts.changed);
         }
+        self.facts = facts.clone();
         let mut text = format!("{reason:?} {}", detail.clone().unwrap_or_default());
         if let Some(f) = facts.summary() {
             text.push_str(&format!(" | {f}"));
@@ -1929,9 +1936,27 @@ struct TurnTracker {
     commands: u32,
     tool_errors: u32,
     nudged: bool,
+    /// Checks that passed since the last edit, and all that failed on this
+    /// turn's changes.
+    passed: Vec<String>,
+    failed: Vec<String>,
 }
 
 impl TurnTracker {
+    /// A check ran on this turn's changes.
+    fn checked(&mut self, command: &str, ok: bool) {
+        let c = command.trim().to_string();
+        self.passed.retain(|p| *p != c);
+        let list = if ok {
+            &mut self.passed
+        } else {
+            &mut self.failed
+        };
+        if !list.contains(&c) {
+            list.push(c);
+        }
+    }
+
     /// HAL's own checks passed for the current state of the files.
     fn mark_verified(&mut self, summary: &str) {
         self.unchecked.clear();
@@ -1961,6 +1986,7 @@ impl TurnTracker {
                 let p = path.unwrap_or("").to_string();
                 self.edits += 1;
                 self.last_check = None;
+                self.passed.clear();
                 if !self.changed.contains(&p) {
                     self.changed.push(p.clone());
                 }
@@ -1972,6 +1998,9 @@ impl TurnTracker {
                 self.commands += 1;
                 if !self.changed.is_empty() {
                     self.unchecked.clear();
+                    if let Some(c) = command.filter(|c| looks_like_check(c)) {
+                        self.checked(c, !is_error);
+                    }
                     self.last_check = Some(Check {
                         command: command.unwrap_or("").to_string(),
                         ok: !is_error,
@@ -1999,6 +2028,13 @@ impl TurnTracker {
             tool_errors: self.tool_errors,
             unverified: self.unverified(),
             diffstat: vec![],
+            passed: self.passed.clone(),
+            fixed: self
+                .passed
+                .iter()
+                .filter(|c| self.failed.contains(c))
+                .cloned()
+                .collect(),
         }
     }
 
@@ -2438,6 +2474,27 @@ mod nudge_tests {
         v.observe("edit_file", Some("a.py"), None, false, "edited");
         v.observe("bash", None, Some("pytest"), false, "[exit=0]");
         assert!(v.reminder().is_none(), "fixed and re-checked");
+    }
+
+    #[test]
+    fn a_check_is_fixed_when_it_failed_on_this_turns_changes_and_passes_now() {
+        let mut v = TurnTracker::default();
+        let run = |v: &mut TurnTracker, cmd, bad| v.observe("bash", None, Some(cmd), bad, "");
+        run(&mut v, "pytest -q", true); // before any change: not HAL's doing
+        v.observe("edit_file", Some("a.py"), None, false, "");
+        run(&mut v, "pytest -q", false);
+        assert_eq!(
+            (v.facts().passed, v.facts().fixed),
+            (vec!["pytest -q".to_string()], vec![])
+        );
+        run(&mut v, "make lint", true);
+        run(&mut v, "ls", false);
+        v.observe("edit_file", Some("a.py"), None, false, "");
+        assert!(v.facts().passed.is_empty(), "the files changed since");
+        run(&mut v, "make lint", false);
+        assert_eq!(v.facts().fixed, ["make lint"]);
+        run(&mut v, "make lint", true);
+        assert!(v.facts().fixed.is_empty());
     }
 
     #[test]

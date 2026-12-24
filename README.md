@@ -189,15 +189,24 @@ HAL practises on test cases and rewrites its **playbook**: a few short lessons a
 ```bash
 hal improve start                       # evals/tasks here plus your own cases; 5 rounds, $5 at most
 hal improve adopt ID                    # use the result (hal improve undo MODEL goes back)
+hal improve list                        # lessons, your cases, runs (hal improve delete NAME removes a case)
 hal improve case fix-parser --prompt "Fix the date parser" --check "pytest -q tests/test_dates.py" --commit HEAD~1
 ```
 
 1. **Cases.** Each has a request and a command that checks the result. `hal improve case` makes one from work you just did, starting from the commit before it. Those that went wrong teach the most.
+   HAL also offers one itself, after a turn whose check failed on its own changes and then passed, or that put right what you had called wrong ("no, that's wrong", "still fails"). `ctrl+s` or `/case` saves it; otherwise nothing is kept. See below.
 2. **Held back.** Some cases are set aside, always the same ones, and only used for the final check.
 3. **Rounds.** HAL reads what failed, writes a new playbook without tools or access to the cases, and runs the practice cases again. Lessons that name a file from a case are refused: that's an answer, not a lesson.
 4. **Keep or drop.** A playbook is kept only if more cases pass than luck explains. One that fails a security case that passed before is dropped at once. With few cases only big gains count, so add more.
    Another model can write the lessons: `--coach-model claude-opus-5-5` lets Claude coach a local model (also `--coach-backend`, `--coach-provider`, `--coach-base-url`; `/improve` offers it when your backend is local and Claude is set up). HAL tries the coach before it starts, its cost counts against `--max-usd`, and if the text of failed practice tasks goes to a server the improved model doesn't use, it says so first.
 5. **You decide.** `adopt` accepts only a playbook that did no worse on the held-back cases. On an organization plan the playbook is the team's, accepted in the console.
+
+**Cases from your work.** In a git repo with the sandbox on, HAL notes the workspace's files at the start of each request, uncommitted and new ones included. It writes outside the repo and doesn't touch your index, stash or branches; no git hooks or filters run. Files that usually hold secrets (`.env`, keys), ignored files and symlinks are left out, and big repos (over 20,000 files, or 1,000 changed ones) are skipped. Before HAL offers a case, it runs the check in the background: it must fail on the files from before and pass on the finished ones, without your repo's folder in reach. So a check that needs ignored files, such as a virtual environment, gives no case. Tests the turn wrote are kept apart from the files HAL practises on, and the original repo is hidden during practice. Cases stay in `~/.config/hal/cases`; the snapshots go when the session ends. Your corrections are recognized in English only. To turn the offers off, use `/settings` or:
+
+```toml
+[improve]
+offer_cases = false
+```
 
 The loop follows Palantir's [AutoResearch and the Fine-Tuning Ontology](https://www.palantir.com/assets/xrfr7uokpv1b/71GBpNOzMizxDnonP5d7ea/67a9967e58df7b8703269d0b60a33401/AutoResearch_and_the_Fine-Tuning_Ontology.pdf): held-back cases, thresholds set first, failures steering the next try, a person approving, real work adding cases. Theirs trains model weights; HAL changes only its instructions.
 
@@ -301,7 +310,7 @@ Who may see what (roles, teams, sealed teams, guests) is decided in one place, `
 
 `enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `/model` picks the model (`ctrl+f` favorite, `ctrl+a` connect a provider).
 
-Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/eco` (your connections and their last test), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/batch <task>` splits a task across helper agents, and `/research <goal>` runs a scored research loop, and `/improve` tunes HAL on your own test cases (all below). `/pack` isn't built yet and says so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
+Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/eco` (your connections and their last test), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/batch <task>` splits a task across helper agents, and `/research <goal>` runs a scored research loop, `/improve` tunes HAL on your own test cases, and `/case` keeps the last turn that taught HAL something as one (all below). `/pack` isn't built yet and says so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
 
 The panels are editable in place. `↑↓` selects a row, `←→` changes a choice (it saves at once), and `enter` edits a value, opens a row's actions or opens a form. Each change is written to your config, keeping your comments, and checked before it's saved. Then the panel reloads to show it. What you can change:
 - `/settings`: theme and accent (applied at once), backend, effort (applies to the running session), local server URL, escalation to Claude, the session budget, the mode HAL starts in, sandbox, network, embeddings, and on the org plan session sync and switching plans.

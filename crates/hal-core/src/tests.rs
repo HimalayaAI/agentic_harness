@@ -352,6 +352,7 @@ async fn test_gate_sends_failures_back_until_tests_pass() {
         .filter(|t| t.contains("HAL ran the project's tests"))
         .collect();
     assert_eq!(gate_msgs.len(), 1, "one failure sent back");
+    assert_eq!(h.agent.facts.fixed, ["python3 c.py"]);
     assert!(gate_msgs[0].contains("boom"), "{}", gate_msgs[0]);
     // Two gate runs (fail, then pass), and no extra model call after the pass.
     assert_eq!(

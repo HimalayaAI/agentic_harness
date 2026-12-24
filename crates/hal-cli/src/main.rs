@@ -1,6 +1,7 @@
 //! `hal`: an open-source research agent for your terminal.
 
 mod access;
+mod capture;
 mod config;
 mod config_edit;
 mod eco;
@@ -17,6 +18,7 @@ mod panels;
 mod profile;
 mod progress;
 mod research;
+mod snapshot;
 mod update;
 mod verify_cmd;
 
@@ -465,6 +467,10 @@ async fn run(cli: Cli) -> Result<i32> {
                 intro_done = true;
             }
             let agent = build_agent(&cli.run, headless, true).await?;
+            let cases = match cli.print {
+                Some(_) => None,
+                None => capture::source(&agent, &config::load(&workspace(&cli.run.cwd)?)?),
+            };
             let agent_hidden = access::last().map(|a| a.hidden()).unwrap_or_default();
             match cli.print {
                 Some(prompt) => {
@@ -501,6 +507,7 @@ async fn run(cli: Cli) -> Result<i32> {
                             config::load(&workspace(&cli.run.cwd)?)?,
                             access::last().unwrap_or_else(access::Access::individual),
                         ))),
+                        cases: cases.clone(),
                         budget: gateway::budget_source(),
                         sync: gateway::sync_source(
                             config::load(&workspace(&cli.run.cwd)?)?

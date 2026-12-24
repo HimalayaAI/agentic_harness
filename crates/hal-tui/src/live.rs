@@ -46,6 +46,8 @@ pub enum Action {
     OpenPanel(String, Option<String>),
     /// Make a change from a panel row: (panel, key, values).
     ApplyPanel(String, String, Vec<String>),
+    /// Keep the turn on offer (or the last one) as a test case.
+    SaveCase,
     /// `/effort LEVEL` (None: the model's default).
     Effort(Option<String>),
 }
@@ -153,6 +155,7 @@ pub const HELP: &str = "commands
   /batch <task>             split a task across helpers that run in parallel
   /research <goal>          improve a score over many tries, unattended
   /improve                  practise on test cases, tune HAL's lessons
+  /case                     keep the last turn that taught HAL something
   /skills /chiya            skills, background jobs
   /plan /pack               plan mode, compaction
   /settings /yeti on|off    sharing settings, the mascot
@@ -178,6 +181,10 @@ pub struct Live {
     pub batch_on: bool,
     /// The agent can start research runs.
     pub research_on: bool,
+    /// Turns can become test cases here.
+    pub cases_on: bool,
+    /// The test case on offer, and whether it was shown yet.
+    case: Option<(crate::cases::Offer, bool)>,
     pub frame: u32,
     pub focused: bool,
     pub reduce: bool,
@@ -437,6 +444,8 @@ impl Live {
             queued: vec![],
             batch_on: true,
             research_on: true,
+            cases_on: false,
+            case: None,
             frame: 0,
             focused: true,
             reduce: crate::showcase::reduce_motion(),
@@ -1102,6 +1111,40 @@ impl Live {
         }
         self.s.apply(UiEvent::TurnEnd);
         self.animate_stage(14, STAGE_IDLE);
+        self.show_case();
+    }
+
+    /// A turn turned out to make a good test case (None: not any more).
+    pub fn offer_case(&mut self, o: Option<crate::cases::Offer>) {
+        self.case = o.map(|o| (o, false));
+        self.show_case();
+    }
+
+    /// Mention the offer once, between turns: HAL's answer isn't cut up.
+    fn show_case(&mut self) {
+        let Some((o, shown)) = self.case.as_mut().filter(|c| !c.1 && !self.s.busy) else {
+            return;
+        };
+        *shown = true;
+        let mut lines = o.lines.clone();
+        let first = lines.remove(0);
+        self.notice(
+            Tone::Info,
+            "Keep this as a test case for /improve? ctrl+s or /case saves it",
+            first,
+        );
+        let lines = lines.iter().flat_map(|l| wrap(l, 104)).collect();
+        self.s.blocks.push(Block::Text(lines));
+    }
+
+    pub fn case_saved(&mut self, r: Result<String, String>) {
+        match r {
+            Ok(m) => {
+                self.case = None;
+                self.say(m);
+            }
+            Err(e) => self.say(e),
+        }
     }
 
     /// New gateway numbers. Warns once at 80% and once at 100% of the tighter cap.
@@ -1387,6 +1430,12 @@ impl Live {
                 }
                 self.view = Some("38_member_teams");
             }
+            KeyCode::Char('s') if ctrl => {
+                if self.case.is_some() {
+                    return Action::SaveCase;
+                }
+                self.say("no test case on offer");
+            }
             KeyCode::Char('j') if ctrl => self.input.insert('\n'),
             KeyCode::Char('u') if ctrl => self.input.clear(),
             KeyCode::Char('w') if ctrl => self.input.delete_word(),
@@ -1508,6 +1557,7 @@ impl Live {
                     self.s.blocks.clear();
                     self.s.status.ctx = 0.0;
                     self.started = false;
+                    self.case = None;
                     return Action::Clear;
                 }
             }
@@ -1561,6 +1611,16 @@ impl Live {
                 } else {
                     return Action::Research(goal.to_string());
                 }
+            }
+            "case" => {
+                if self.cases_on {
+                    return Action::SaveCase;
+                }
+                self.notice(
+                    Tone::Warn,
+                    "/case isn't available here",
+                    "It needs a git repo, the sandbox, HAL's own engine, and \"offer test cases\" on in /settings.",
+                );
             }
             "plan" => {
                 if self.set_mode(Mode::Plan) {
@@ -1693,6 +1753,7 @@ impl Live {
         self.s.status.ctx = 0.0;
         self.s.status.timer = None;
         self.queued.clear();
+        self.case = None;
         self.thinking = None;
         self.streaming = false;
         self.text_buf.clear();
@@ -2547,6 +2608,80 @@ mod tests {
                 |b| matches!(b, Block::Notice { title, .. } if title == "Needs admin approval")
             )
         );
+    }
+
+    fn a_case() -> Option<crate::cases::Offer> {
+        Some(crate::cases::Offer {
+            lines: vec!["“Fix median”".into(), "Check: pytest -q".into()],
+        })
+    }
+
+    fn ctrl_s() -> KeyEvent {
+        KeyEvent {
+            modifiers: KeyModifiers::CONTROL,
+            ..key(KeyCode::Char('s'))
+        }
+    }
+
+    fn notices(l: &Live) -> usize {
+        l.s.blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Notice { title, .. } if title.contains("ctrl+s")))
+            .count()
+    }
+
+    #[test]
+    fn a_test_case_is_offered_once_and_leaves_the_keyboard_alone() {
+        let mut l = live();
+        l.cases_on = true;
+        assert_eq!(l.on_key(ctrl_s()), Action::None, "nothing on offer");
+        l.input.insert_str("half a thou");
+        l.offer_case(a_case());
+        assert_eq!(notices(&l), 1);
+        let t = l.render(112, 40);
+        for want in ["ctrl+s or /case saves it", "Fix median", "Check: pytest"] {
+            assert!((0..t.rows).any(|y| t.row_text(y).contains(want)), "{want}");
+        }
+        // Typing goes on as if nothing happened.
+        for c in "ght s".chars() {
+            assert_eq!(l.on_key(key(KeyCode::Char(c))), Action::None);
+        }
+        assert_eq!(l.input.text, "half a thought s");
+        assert_eq!(l.on_key(ctrl_s()), Action::SaveCase);
+        assert_eq!(l.input.text, "half a thought s");
+        l.case_saved(Ok("saved fix-median".into()));
+        assert_eq!(l.on_key(ctrl_s()), Action::None, "saved once");
+        assert_eq!(l.slash("/case"), Action::SaveCase);
+        l.cases_on = false;
+        assert_eq!(l.slash("/case"), Action::None);
+    }
+
+    #[test]
+    fn an_offer_waits_for_the_turn_to_end_and_can_be_taken_back() {
+        let end = |l: &mut Live| {
+            l.on_agent_event(AgentEvent::TurnEnded {
+                reason: EndReason::Done,
+                detail: None,
+                facts: TurnFacts::default(),
+            });
+        };
+        let mut l = live();
+        l.begin_turn("next thing");
+        l.on_agent_event(AgentEvent::Delta(StreamDelta::Text { text: "a".into() }));
+        l.offer_case(a_case());
+        assert_eq!(notices(&l), 0, "not in the middle of an answer");
+        end(&mut l);
+        assert_eq!(notices(&l), 1);
+        l.begin_turn("more");
+        end(&mut l);
+        assert_eq!(notices(&l), 1, "said once");
+        // You said the work was wrong before it was shown.
+        l.begin_turn("no, that's wrong");
+        l.offer_case(a_case());
+        l.offer_case(None);
+        end(&mut l);
+        assert_eq!(notices(&l), 1);
+        assert_eq!(l.on_key(ctrl_s()), Action::None);
     }
 
     #[test]

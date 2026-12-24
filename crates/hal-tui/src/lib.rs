@@ -2,6 +2,7 @@
 //! events (adapted onto `hal_ui::model`'s bus in `live`) and draws `hal_ui`
 //! screens, so typing, scrolling and mode switches never wait on the model.
 
+pub mod cases;
 pub mod draw;
 mod input;
 pub mod live;
@@ -77,6 +78,8 @@ pub struct TuiOpts {
     pub models: Option<Arc<dyn models::ModelSource>>,
     /// Live panels for slash commands (None: previews).
     pub panels: Option<Arc<dyn panels::PanelSource>>,
+    /// Makes test cases from turns (None: not here).
+    pub cases: Option<Arc<dyn cases::CaseSource>>,
 }
 
 /// Results of the picker's background work.
@@ -86,6 +89,9 @@ enum UiMsg {
     Added(Result<String, String>),
     Panel(String, panels::Panel),
     Applied(String, Result<panels::Applied, String>),
+    /// A test case is on offer, or no longer.
+    Case(Option<cases::Offer>),
+    CaseSaved(Result<String, String>),
 }
 
 /// `/home/u/code/x` → `~/code/x`.
@@ -336,6 +342,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     app.hidden = opts.hidden.clone();
     app.batch_on = batch_on;
     app.research_on = research_on;
+    app.cases_on = opts.cases.is_some();
     app.models_on = opts.models.is_some();
     let panel_source = opts.panels.clone();
     app.panel_names = [
@@ -397,6 +404,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     let cancel2 = cancel.clone();
     let cost = Arc::new(Mutex::new(0.0f64));
     let cost2 = cost.clone();
+    let (cases, case_tx) = (opts.cases.clone(), ui_tx.clone());
     let agent_task = tokio::spawn(async move {
         let mut agent = agent;
         while let Some(cmd) = cmd_rx.recv().await {
@@ -404,14 +412,36 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                 Cmd::Submit(text) => {
                     let token = CancellationToken::new();
                     *cancel2.lock().unwrap() = token.clone();
-                    agent.run_turn(&text, &ev_tx, &token).await;
+                    if let Some(c) = &cases
+                        && c.begin(&text).await
+                    {
+                        let _ = case_tx.send(UiMsg::Case(None));
+                    }
+                    let end = agent.run_turn(&text, &ev_tx, &token).await;
                     *cost2.lock().unwrap() = agent.session_cost;
+                    if let Some(c) = cases.clone() {
+                        c.end(end == hal_core::EndReason::Done, &agent.facts).await;
+                        let tx = case_tx.clone();
+                        tokio::spawn(async move {
+                            if let Some(o) = c.offer().await {
+                                let _ = tx.send(UiMsg::Case(Some(o)));
+                            }
+                        });
+                    }
                 }
                 Cmd::Clear => {
                     agent.messages.clear();
                     agent.ctx.todos.lock().unwrap().clear();
+                    if let Some(c) = &cases {
+                        c.reset();
+                    }
                 }
-                Cmd::Resume(log, messages) => agent.resume(*log, messages),
+                Cmd::Resume(log, messages) => {
+                    agent.resume(*log, messages);
+                    if let Some(c) = &cases {
+                        c.reset();
+                    }
+                }
                 Cmd::SetProvider(p, m) => agent.set_provider(p, m),
                 Cmd::SetEffort(e) => agent.set_effort(e),
                 Cmd::Claude => {
@@ -596,6 +626,12 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                                 });
                             }
                         }
+                        Action::SaveCase => {
+                            if let Some(c) = opts.cases.clone() {
+                                let tx = ui_tx.clone();
+                                tokio::spawn(async move { let _ = tx.send(UiMsg::CaseSaved(c.save().await)); });
+                            }
+                        }
                         Action::Effort(e) => { let _ = cmd_tx.send(Cmd::SetEffort(e)); }
                         Action::SavePrefs(p) => {
                             if let Some(src) = &model_source { src.save_prefs(&p); }
@@ -643,6 +679,8 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                             v.applied(&r);
                         }
                     }
+                    UiMsg::Case(o) => app.offer_case(o),
+                    UiMsg::CaseSaved(r) => app.case_saved(r),
                     UiMsg::Added(Err(e)) => {
                         if let Some(f) = app.model_picker.as_mut().and_then(|p| p.form.as_mut()) {
                             f.busy = false;

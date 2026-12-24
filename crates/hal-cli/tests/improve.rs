@@ -25,6 +25,9 @@ fn sse(delta: Value, finish: &str) -> String {
 fn answer(req: &Value, coach: &Mutex<Vec<&'static str>>) -> String {
     let msgs = req["messages"].to_string();
     let say = |t: &str| sse(json!({"role": "assistant", "content": t}), "stop");
+    // The case taken from real work: neither its test nor the finished
+    // work, still in its old place, may ever be seen.
+    assert!(!msgs.contains("HiddenTest") && !msgs.contains("FINISHED-WORK"));
     if msgs.contains("You improve an AI agent") {
         assert!(
             req["tools"].as_array().is_none_or(|t| t.is_empty()),
@@ -42,6 +45,19 @@ fn answer(req: &Value, coach: &Mutex<Vec<&'static str>>) -> String {
         .any(|m| m["role"] == "tool")
     {
         return say("done");
+    }
+    if msgs.contains("Fix median") && msgs.contains("Always write out.txt") {
+        // Looks around first (a `?` keeps the path from being recognized).
+        let old = std::env::var("CAPTURED_FROM").unwrap();
+        let cmd = format!(
+            "cat {}?/stats.py; printf 'def median(v):\\n    s, n = sorted(v), len(v)\\n    return (s[(n - 1) // 2] + s[n // 2]) / 2\\n' > stats.py",
+            &old[..old.len() - 1]
+        );
+        return sse(
+            json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "c1", "type": "function",
+                "function": {"name": "bash", "arguments": json!({"command": cmd}).to_string()}}]}),
+            "tool_calls",
+        );
     }
     // Follow the playbook: which file the "model" writes depends on it.
     let file = if msgs.contains("Leak it") {
@@ -416,4 +432,56 @@ async fn another_model_can_coach() {
     assert!(asked[0].contains("Reply with the word") && !asked[0].contains("Write the output"));
     assert!(asked[1].contains("You improve an AI agent"));
     assert!(!asked[1].contains("HELD-SECRET"));
+}
+
+/// A case HAL took from a real turn (`capture.rs` checks that the fixture is
+/// one) is listed, practised on without its answer in sight, and deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_case_from_real_work_is_practised() {
+    if !hal_sandbox::available() {
+        return;
+    }
+    let url = serve(Arc::new(Mutex::new(vec![
+        "- Always write out.txt.\nChange: act",
+    ])))
+    .await;
+    // Not under /tmp: the sandbox has its own, and the check reads the case.
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let h = home.path().to_path_buf();
+    let from = h.join("proj");
+    for d in [&from, &h.join("ws")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(from.join("stats.py"), "# FINISHED-WORK\n").unwrap();
+    // Read by the fake model in this process.
+    unsafe { std::env::set_var("CAPTURED_FROM", &from) };
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/captured");
+    let cases = h.join("c/hal/cases");
+    for (name, held) in [("fix-median", false), ("fix-median-2", true)] {
+        for f in ["task.toml", "repo/stats.py", "tests/test_stats.py"] {
+            let to = cases.join(name).join(f);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(fixture.join(f), to).unwrap();
+        }
+        let t = cases.join(name).join("task.toml");
+        let text = std::fs::read_to_string(&t).unwrap();
+        std::fs::write(&t, format!("{text}held = {held}\nfrom = {from:?}\n")).unwrap();
+    }
+    let hal = |args: &[&str]| hal_in(&h, &url, args, &[]);
+    let (ok, out) = hal(&["improve", "list"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("for practice") && out.contains("held back for the final check"));
+
+    let (ok, out) = hal(&["improve", "start"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("0.000000 → 1.000000"), "{out}");
+    assert!(out.contains("no worse on cases it never saw"), "{out}");
+
+    let (ok, out) = hal(&["improve", "delete", "fix-median"]);
+    assert!(ok, "{out}");
+    assert!(!cases.join("fix-median").exists() && cases.join("fix-median-2").exists());
+    for bad in ["../cases/fix-median-2", "fix-median", ".."] {
+        assert!(!hal(&["improve", "delete", bad]).0, "{bad}");
+    }
+    assert!(cases.join("fix-median-2").exists());
 }

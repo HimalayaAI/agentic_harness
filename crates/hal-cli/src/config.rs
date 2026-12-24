@@ -25,6 +25,16 @@ pub struct FileConfig {
     pub mcp: McpCfg,
     pub update: UpdateCfg,
     pub findings: FindingsCfg,
+    pub improve: ImproveCfg,
+}
+
+/// `hal improve`.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct ImproveCfg {
+    /// Offer to keep a turn that taught something as a test case (default
+    /// true). Off: the workspace isn't noted at the start of a turn either.
+    pub offer_cases: Option<bool>,
 }
 
 /// The local findings store (individual plan). User config only: a
@@ -161,6 +171,8 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
                 ws_path.display()
             );
         }
+        // A repo may turn this off for itself, not back on for you.
+        w.improve.offer_cases = w.improve.offer_cases.filter(|on| !on);
         layers.push(w);
     }
     let mut out = FileConfig::default();
@@ -182,6 +194,7 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(routing.claude_model);
         take!(routing.effort);
         take!(sync.sessions);
+        take!(improve.offer_cases);
         take!(mcp.servers);
         take!(update.url);
         take!(update.pubkey);

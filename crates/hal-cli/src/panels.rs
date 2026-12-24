@@ -124,6 +124,10 @@ impl CliPanels {
             let id = crate::improve::start_in_background(&args, &coach).await?;
             return Ok(Applied::msg(format!("started {id}")));
         }
+        if let Some(name) = key.strip_prefix("case\t") {
+            crate::improve::delete_case(name)?;
+            return Ok(Applied::msg(format!("deleted the case {name}")));
+        }
         if let Some(model) = key.strip_prefix("lessons\t") {
             let l = crate::improve::undo(model)?;
             return Ok(Applied::msg(format!(
@@ -638,6 +642,19 @@ impl CliPanels {
                 },
                 "off: only domains you approve, through HAL's proxy",
             );
+        if self.access.can("research") {
+            data = data.choice(
+                "offer test cases",
+                "offer_cases",
+                &["on", "off"],
+                if cfg.improve.offer_cases.unwrap_or(true) {
+                    "on"
+                } else {
+                    "off"
+                },
+                "after a turn that taught something; saved only when you say so, on this machine",
+            );
+        }
         if org {
             data = data.choice(
                 "session sync",
@@ -810,6 +827,10 @@ impl CliPanels {
             "network" => {
                 set_bool(&["allow_network"], v == "allowed")?;
                 saved(&format!("network {v}"))
+            }
+            "offer_cases" => {
+                set_bool(&["improve", "offer_cases"], on)?;
+                saved(&format!("offers of test cases {v}"))
             }
             "sync" => {
                 set_bool(&["sync", "sessions"], on)?;
@@ -1156,6 +1177,30 @@ impl CliPanels {
                     },
                 ));
             }
+            let mut s = Section::new("Your test cases").empty(
+                "None yet. HAL offers one after a turn that taught it something; `hal improve case` makes one by hand.",
+            );
+            for c in crate::improve::own_cases() {
+                let side = if c.held { "held back" } else { "practice" };
+                s = s.row_with(
+                    vec![
+                        cell(c.name.clone(), Tone::Accent),
+                        cell(side, Tone::Dim),
+                        cell(crate::eco::trunc(&c.check, 50), Tone::Normal),
+                    ],
+                    hal_tui::panels::Control::Menu {
+                        key: format!("case\t{}", c.name),
+                        items: vec![item(
+                            "delete",
+                            Some(format!(
+                                "Delete the case {}? It isn't kept anywhere else.",
+                                c.name
+                            )),
+                        )],
+                    },
+                );
+            }
+            sections.push(s);
         } else if runs.is_empty() {
             sections.push(Section::new("No research runs yet").note(
                 "Type /research and a goal that has a number, e.g. \"/research make the parser faster\". HAL works out how to score it and asks you before starting. Then it tries one change after another on its own, and keeps only what beats the score by more than the noise.",
@@ -1242,7 +1287,8 @@ impl CliPanels {
             sections,
             hints: if improve {
                 vec![
-                    hint("hal improve case", "add a test case from your own work"),
+                    hint("/case", "keep the last turn that taught HAL something"),
+                    hint("hal improve case", "add a test case by hand"),
                     hint("hal improve start --help", "cases, target, budget"),
                 ]
             } else {
