@@ -49,6 +49,7 @@ struct Seen {
     /// Never answer the conflicts request.
     hang: bool,
     split: u32,
+    nudged: bool,
     tools: Vec<String>,
     checks: Vec<String>,
     results: Vec<String>,
@@ -87,7 +88,13 @@ fn answer(req: &Value, seen: &Mutex<Seen>) -> String {
             .collect();
         seen.results = done.clone();
         return match (user.contains("Question: Who"), done.len()) {
-            (true, _) => say("Nothing."),
+            (true, 0) => call("commons_search", json!({"question": "who chose the limit"})),
+            (true, _) => {
+                seen.nudged |= msgs
+                    .iter()
+                    .any(|m| text(m).contains("nothing new that can be quoted"));
+                say("Nothing.")
+            }
             (_, 0) => call("read_file", json!({"path": "src/retry.rs"})),
             (_, 1) => call("read_file", json!({"path": "docs/retry.md"})),
             (_, 2) => call(
@@ -122,6 +129,7 @@ fn answer(req: &Value, seen: &Mutex<Seen>) -> String {
             json!({"claim": "Retries back off exponentially.", "quotes": [{"source": code, "quote": "/// Tries before giving up."}]}),
             json!({"claim": "Right text, wrong source.", "quotes": [{"source": docs, "quote": "/// Tries before giving up."}]}),
             json!({"claim": "Five is probably enough.", "quotes": []}),
+            json!({"claim": "Is it five?", "quotes": [{"source": code, "quote": "MAX_RETRIES: u32 = 5;"}]}),
         ];
         if user.contains("mcp__docs__echo") {
             let id = id_of(&user, "mcp__docs__echo");
@@ -279,6 +287,11 @@ async fn only_checked_quotes_become_sources() {
     assert!(under(&out, "Still open").contains("Who chose it?"));
     {
         let s = w.seen.lock().unwrap();
+        assert!(
+            s.nudged && out.contains("2 sources read"),
+            "an empty search is no source"
+        );
+        assert!(!out.contains("Is it five?"));
         assert_eq!(s.split, 2, "broken JSON gets one more try");
         for t in [
             "write_file",

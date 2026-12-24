@@ -48,9 +48,15 @@ impl Source {
         let mut lines: Vec<&str> = self.text.lines().collect();
         if fenced && lines.len() > 2 {
             lines.pop();
-            // `eco` puts one more marker line on both sides.
-            let head = if self.text.starts_with("<eco ") { 3 } else { 2 };
-            if head == 3 {
+            // `eco` puts one more marker line on both sides, a findings
+            // search a line of advice above.
+            let eco = self.text.starts_with("<eco ");
+            let head = if eco || self.tool == "commons_search" {
+                3
+            } else {
+                2
+            };
+            if eco {
                 lines.pop();
             }
             lines.drain(..head.min(lines.len()));
@@ -179,6 +185,10 @@ fn words(v: &Value, out: &mut String) {
 
 /// Keep one result. The same text from the same place is kept once.
 pub fn keep(rec: &Shared, tool: &str, input: &Value, text: &str, ctx: &ToolCtx) {
+    // A search that found nothing says nothing.
+    if tool == "commons_search" && text.contains("decision=\"miss\"") {
+        return;
+    }
     let arg = |k: &str| input[k].as_str().unwrap_or("").to_string();
     let mut s = Source {
         tool: tool.into(),
