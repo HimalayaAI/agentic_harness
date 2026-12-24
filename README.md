@@ -205,7 +205,7 @@ hal study "How does this repo handle retries, and what does https://example.com/
 
 HAL splits the question, and for each part first opens the files that hold the question's own words. Then a fresh agent that can only read collects more evidence: files, read-only shell commands in the sandbox, your saved findings, pages, and the connection tools you name with `--allow-tool` (at most `--tool-calls` calls). HAL keeps every result word for word. The model then has to quote what it claims:
 
-- **HAL looks up each quote in the source it names.** Only white space may differ. A claim without a quote HAL found is listed under "Reasoned, not sourced".
+- **HAL looks up each quote in the source it names.** Only white space may differ. A claim without a quote HAL found is listed under "Not backed by a source".
 - **A second request checks each claim**, seeing only the claim and the quoted passage. What the passage doesn't support, or contradicts, is listed as that.
 - **The answer uses supported claims only**, with numbered sources (path, line and commit, address, command or tool). A matching file that no claim mentions is asked about on its own, because small models tend to drop what doesn't fit. Conflicts between claims are checked pair by pair and shown, and so are parts nobody answered. It says so when everything rests on one source or on second-hand claims.
 

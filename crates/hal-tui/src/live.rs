@@ -194,6 +194,8 @@ pub struct Live {
     case: Option<(crate::cases::Offer, bool)>,
     /// Finished studies (question, answer), shown between turns.
     pub arrived: Vec<(String, Vec<String>)>,
+    /// Columns of the terminal when it was last drawn.
+    cols: std::cell::Cell<i32>,
     pub frame: u32,
     pub focused: bool,
     pub reduce: bool,
@@ -268,15 +270,18 @@ fn idle_stage() -> StageView {
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut out = vec![];
     for para in text.lines() {
-        let mut line = String::new();
-        let mut w = 0usize;
-        for word in para.split(' ') {
+        // Code keeps its indent, also where a line goes on below.
+        let words = para.trim_start_matches(' ');
+        let indent = (para.len() - words.len()).min(width / 2);
+        let mut line = " ".repeat(indent);
+        let mut w = indent;
+        for word in words.split(' ') {
             let ww: usize = word.chars().map(|c| c.width().unwrap_or(0)).sum();
-            if w > 0 && w + 1 + ww > width {
-                out.push(std::mem::take(&mut line));
-                w = 0;
+            if w > indent && w + 1 + ww > width {
+                out.push(std::mem::replace(&mut line, " ".repeat(indent)));
+                w = indent;
             }
-            if w > 0 {
+            if w > indent {
                 line.push(' ');
                 w += 1;
             }
@@ -458,6 +463,7 @@ impl Live {
             cases_on: false,
             case: None,
             arrived: vec![],
+            cols: std::cell::Cell::new(112),
             frame: 0,
             focused: true,
             reduce: crate::showcase::reduce_motion(),
@@ -499,6 +505,11 @@ impl Live {
         self.s.busy
     }
 
+    /// Room for text in the transcript, as last drawn.
+    fn text_width(&self) -> usize {
+        (self.cols.get().min(112) - 6).max(20) as usize
+    }
+
     pub fn say(&mut self, msg: impl Into<String>) {
         self.flash = Some((msg.into(), Instant::now()));
     }
@@ -531,14 +542,10 @@ impl Live {
                 self.started = true;
                 let mut l = vec![format!("Study: {q}"), String::new()];
                 for line in a {
-                    // Quotes and their claims keep their indent.
-                    let text = line.trim_start();
-                    let pad = " ".repeat(line.len() - text.len());
-                    if text.is_empty() {
+                    if line.is_empty() {
                         l.push(String::new());
                     }
-                    let rows = wrap(text, 104 - pad.len().min(20));
-                    l.extend(rows.iter().map(|r| format!("{pad}{r}")));
+                    l.extend(wrap(&line, self.text_width()));
                 }
                 self.s.blocks.push(Block::Text(l));
             }
@@ -629,7 +636,7 @@ impl Live {
     fn end_thinking(&mut self) {
         if let Some((t0, text)) = self.thinking.take() {
             let secs = t0.elapsed().as_secs_f64();
-            let lines = wrap(text.trim(), 104);
+            let lines = wrap(text.trim(), self.text_width());
             let turn_start = self
                 .s
                 .blocks
@@ -657,7 +664,7 @@ impl Live {
     fn stream_text(&mut self, delta: &str) {
         self.end_thinking();
         self.text_buf.push_str(delta);
-        let lines = wrap(self.text_buf.trim_start_matches('\n'), 106);
+        let lines = wrap(self.text_buf.trim_start_matches('\n'), self.text_width());
         if self.streaming
             && let Some(Block::Text(l)) = self.s.blocks.last_mut()
         {
@@ -830,7 +837,7 @@ impl Live {
                 if commons_save {
                     let mut lines = vec![];
                     for l in detail.lines() {
-                        lines.extend(wrap(l, 104));
+                        lines.extend(wrap(l, self.text_width()));
                         if l.is_empty() {
                             lines.push(String::new());
                         }
@@ -1189,7 +1196,8 @@ impl Live {
             "Keep this as a test case for /improve? ctrl+s or /case saves it",
             first,
         );
-        let lines = lines.iter().flat_map(|l| wrap(l, 104)).collect();
+        let w = self.text_width();
+        let lines = lines.iter().flat_map(|l| wrap(l, w)).collect();
         self.s.blocks.push(Block::Text(lines));
     }
 
@@ -1965,6 +1973,7 @@ impl Live {
     /// Draw the whole screen.
     pub fn render(&self, cols: i32, rows: i32) -> Term {
         let frame = self.frame;
+        self.cols.set(cols);
         if let Some(v) = &self.panel {
             let mut t = Term::new(cols, rows);
             v.draw(&mut t);
@@ -1991,6 +2000,22 @@ impl Live {
         } else {
             let mut s = self.s.clone();
             (s.input, s.input_cursor) = self.shown_input();
+            // Text from before the window got narrower.
+            let room = self.text_width();
+            for b in &mut s.blocks {
+                if let Block::Text(l) | Block::Thought { lines: l, .. } = b
+                    && l.iter()
+                        .any(|x| unicode_width::UnicodeWidthStr::width(x.as_str()) > room)
+                {
+                    *l = l
+                        .iter()
+                        .flat_map(|x| match x.is_empty() {
+                            true => vec![String::new()],
+                            false => wrap(x, room),
+                        })
+                        .collect();
+                }
+            }
             if let Some(t0) = self.turn_start {
                 let secs = t0.elapsed().as_secs();
                 let el = if secs < 60 {
@@ -2630,6 +2655,28 @@ mod tests {
             t.len() == 5 && t[4].ends_with("end\"") && t[4].starts_with("    "),
             "{t:?}"
         );
+    }
+
+    #[test]
+    fn answers_fit_a_narrow_terminal_and_code_keeps_its_indent() {
+        let mut l = live();
+        l.started = true;
+        let long = format!("{}last\n\n    if x:\n        go()", "word ".repeat(40));
+        l.stream_text(&long);
+        // Written for a wide window, then drawn in a narrow one.
+        for _ in 0..2 {
+            let t = l.render(80, 40);
+            let all: Vec<String> = (0..t.rows).map(|y| t.row_text(y)).collect();
+            let all = all.join("\n");
+            assert!(all.contains("last"), "{all}");
+            assert!(
+                all.contains("      if x:\n") || all.contains("      if x: "),
+                "{all}"
+            );
+            assert!(all.contains("          go()"), "{all}");
+            assert!(!all.contains('…') || !all.contains("word…"), "{all}");
+            l.stream_text("");
+        }
     }
 
     #[test]

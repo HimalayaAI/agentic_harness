@@ -281,7 +281,7 @@ async fn only_checked_quotes_become_sources() {
     assert!(claims.contains("three retries") && !claims.contains("back off"));
     let no = under(&out, "Not supported by");
     assert!(no.contains("back off") && no.contains("nothing about backing off"));
-    let reasoned = under(&out, "Reasoned, not sourced");
+    let reasoned = under(&out, "Not backed by a source");
     for want in [
         "turned off. (the quote isn't in the source)",
         "wrong source. (the quote isn't",
@@ -390,7 +390,7 @@ async fn connection_tools_only_when_named_and_their_echo_is_no_source() {
             .any(|t| t == "mcp__docs__echo")
     );
     assert!(
-        under(&out, "Reasoned")
+        under(&out, "Not backed")
             .contains("The limit is nine. (the quote only repeats what HAL asked)"),
         "{out}"
     );

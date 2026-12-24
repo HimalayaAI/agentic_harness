@@ -469,7 +469,7 @@ impl Study {
             }
         }
         if self.with(Verdict::Unsourced).next().is_some() {
-            out.extend([String::new(), "Reasoned, not sourced".into()]);
+            out.extend([String::new(), "Not backed by a source".into()]);
             for (_, c) in self.with(Verdict::Unsourced) {
                 out.push(format!("- {} ({})", c.text, c.why));
             }

@@ -12,6 +12,8 @@ const MAX_BYTES: u64 = 512 << 10;
 const TIME: Duration = Duration::from_secs(5);
 /// Words this many lines apart belong together.
 const WINDOW: usize = 12;
+/// A word in no more files than this can point to one by itself.
+const FEW: usize = 5;
 
 /// A place worth reading: the file, and its best line (from 1).
 #[derive(Debug, PartialEq)]
@@ -49,7 +51,8 @@ fn wanted(question: &str) -> HashSet<String> {
 }
 
 /// The files that hold most of the question's words close together, best
-/// first. `secret` files are never opened.
+/// first; then, if there is room, files that share only one word with it, if
+/// few files have that word. `secret` files are never opened.
 pub fn places(
     root: &Path,
     question: &str,
@@ -95,7 +98,7 @@ pub fn places(
     }
     // A word in every file says little.
     let worth = |w: &String| (1.0 + seen as f64 / in_files[w] as f64).ln();
-    let mut ranked: Vec<(f64, usize, Place)> = hits
+    let mut ranked: Vec<(f64, bool, Place)> = hits
         .into_iter()
         .filter_map(|(path, found)| {
             let best = (0..found.len())
@@ -108,14 +111,21 @@ pub fn places(
                     (near.iter().map(|w| worth(w)).sum::<f64>(), near.len(), a)
                 })
                 .max_by(|a, b| a.0.total_cmp(&b.0).then(b.2.cmp(&a.2)))?;
-            // One shared word is chance, unless it's the only one.
-            (best.1 >= 2.min(want.len())).then(|| {
+            // One shared word is often chance, but a file that answers in
+            // other words may share no more ("climbing", "ascent").
+            let near = best.1 >= 2.min(want.len());
+            let rare = in_files[&found[best.2].1] <= FEW;
+            (near || rare).then(|| {
                 let line = found[best.2].0 + 1;
-                (best.0, best.1, Place { path, line })
+                (best.0, near, Place { path, line })
             })
         })
         .collect();
-    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.2.path.cmp(&b.2.path)));
+    ranked.sort_by(|a, b| {
+        (b.1.cmp(&a.1))
+            .then(b.0.total_cmp(&a.0))
+            .then_with(|| a.2.path.cmp(&b.2.path))
+    });
     ranked.into_iter().take(max).map(|(_, _, p)| p).collect()
 }
 
@@ -153,7 +163,15 @@ mod tests {
             .iter()
             .map(|p| (p.path.file_name().unwrap().to_str().unwrap(), p.line))
             .collect();
-        assert_eq!(names, [("storage.md", 2), ("faq.md", 1)]);
+        assert_eq!(names[..2], [("storage.md", 2), ("faq.md", 1)]);
+        assert!(!names.iter().any(|n| [".env", "read-1.txt"].contains(&n.0)));
+        // One shared word is enough while few files have it.
+        let one = |max| places(d.path(), "Is a filler ever kept?", &|_| false, max);
+        assert!(one(5).iter().any(|p| p.path.ends_with("docs/storage.md")));
+        for i in 0..FEW {
+            w(&format!("n{i}.md"), "kept\n");
+        }
+        assert!(!one(20).iter().any(|p| p.path.ends_with("docs/storage.md")));
         assert!(places(d.path(), "why is that?", &|_| false, 5).is_empty());
     }
 }
