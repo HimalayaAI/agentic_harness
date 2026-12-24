@@ -239,7 +239,7 @@ hal eval --backend anthropic          # run evals/tasks, results in evals/result
 
 Useful flags: `--mode ask|accept-edits|plan|auto`, `--effort low..max`, `--budget 2.00`, `--no-sandbox`, `--allow-network`, `-C <dir>`, `--yes` (headless: approve prompts once each; hard denies still apply).
 
-Config files are layered, with later ones winning: `~/.config/hal/config.toml`, then `<workspace>/.hal/config.toml`.
+Config files are layered, with later ones winning: `~/.config/hal/config.toml`, then `<workspace>/.hal/config.toml`. A repository's file can describe the project (`test_cmd`, model names, context size) and make HAL stricter. It can't choose where your code and API keys are sent, or loosen the mode, sandbox, network or budget: HAL ignores those and says so.
 
 ```toml
 backend = "anthropic"          # or "local"

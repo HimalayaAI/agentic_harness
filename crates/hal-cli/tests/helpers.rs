@@ -137,7 +137,7 @@ async fn read_only_helpers_use_the_model_from_the_users_config_only() {
     // A repo can't turn it on.
     let (_, reader, _, _, err) = run("", "[helpers]\nmodel = \"small\"\n", true);
     assert_eq!(reader, ["fake"]);
-    assert!(err.contains("ignoring [helpers]"), "{err}");
+    assert!(err.contains("ignoring helpers in"), "{err}");
 
     // What can't be used is said, and the main model does the work.
     let (_, reader, _, _, err) = run("[helpers]\nprovider = \"gone\"\n", "", false);
