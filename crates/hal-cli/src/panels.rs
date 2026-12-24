@@ -43,6 +43,33 @@ impl CliPanels {
 const NEXT: &str = "from your next session";
 const SIGN_IN: &str = "sign in (opens your browser)";
 
+const MAIN_SERVER: &str = "same as main";
+const CONNECTION: &str = "connection: ";
+
+/// Where read-only helpers can run, and the choice in effect.
+fn helper_servers(h: &crate::config::HelpersCfg) -> (Vec<String>, String) {
+    let mut all: Vec<String> = [MAIN_SERVER, "anthropic", "local"].map(String::from).into();
+    if let Ok(eco) = crate::eco::Eco::load() {
+        let servers = eco
+            .file
+            .adapter
+            .iter()
+            .filter(|(_, a)| a.kind.is_model_server());
+        all.extend(servers.map(|(n, _)| format!("{CONNECTION}{n}")));
+    }
+    let now = match (&h.provider, h.backend.as_deref()) {
+        (Some(p), _) => format!("{CONNECTION}{p}"),
+        (None, None) => MAIN_SERVER.into(),
+        (None, Some("claude" | "anthropic")) => "anthropic".into(),
+        (None, Some(_)) => "local".into(),
+    };
+    // A connection that was removed still shows as what's configured.
+    if !all.contains(&now) {
+        all.push(now.clone());
+    }
+    (all, now)
+}
+
 const KINDS: [Kind; 7] = [
     Kind::Openai,
     Kind::Ollama,
@@ -693,6 +720,30 @@ impl CliPanels {
                 },
                 "USD a session may spend on Claude; empty: no limit",
             );
+        let (servers, server) = helper_servers(&cfg.helpers);
+        let names: Vec<&str> = servers.iter().map(String::as_str).collect();
+        let model = cfg.helpers.model.clone().unwrap_or_default();
+        models = models
+            .choice(
+                "helpers run on",
+                "helpers_server",
+                &names,
+                &server,
+                "for /batch helpers that only read",
+            )
+            .text(
+                "helper model",
+                "helpers_model",
+                &model,
+                if !model.is_empty() {
+                    &model
+                } else if cfg.helpers.is_empty() {
+                    "the main model"
+                } else {
+                    "that server's default"
+                },
+                "a cheaper model for them; helpers that change files keep the main one",
+            );
         if let Ok(eco) = crate::eco::Eco::load() {
             models = models.kv(
                 "connections",
@@ -889,6 +940,25 @@ impl CliPanels {
                 }
                 crate::config_edit::set(&["budget_usd"], Some(toml_edit::value(b)))?;
                 saved(&format!("budget ${b} a session"))
+            }
+            "helpers_server" => {
+                let connection = v.strip_prefix(CONNECTION);
+                let backend = (connection.is_none() && v != MAIN_SERVER).then_some(v);
+                set_str(&["helpers", "provider"], connection)?;
+                set_str(&["helpers", "backend"], backend)?;
+                // A model name belongs to the server it was typed for.
+                set_str(&["helpers", "model"], None)?;
+                saved(&match (connection, backend) {
+                    (None, None) => "helpers on the main model".to_string(),
+                    _ => format!("read-only helpers on {v}, its default model"),
+                })
+            }
+            "helpers_model" => {
+                set_str(&["helpers", "model"], (!v.is_empty()).then_some(v))?;
+                saved(&match v {
+                    "" => "helper model cleared,".to_string(),
+                    m => format!("read-only helpers on {m}"),
+                })
             }
             "mode" => {
                 crate::parse_mode(v)?;
@@ -1920,6 +1990,11 @@ mod tests {
             Access::individual(),
             Default::default(),
         );
+        let (servers, now) = helper_servers(&crate::config::HelpersCfg {
+            provider: Some("removed".into()),
+            ..Default::default()
+        });
+        assert!(servers.contains(&now) && now == "connection: removed");
         for name in [
             "skills", "settings", "commons", "mcp", "eco", "research", "improve", "study", "chiya",
             "admin", "verify",

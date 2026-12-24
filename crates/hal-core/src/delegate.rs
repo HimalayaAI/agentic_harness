@@ -8,6 +8,9 @@
 //! edit, so two helpers never write the same file. Their approvals queue so
 //! the user answers one at a time, and their changes join the main turn, so
 //! the verification gate checks everything once the main agent is done.
+//!
+//! The user can stop one helper ([`HelperStops`]) while the rest go on, and
+//! may put helpers that only read on another model ([`HelperLane`]).
 
 use crate::agent::{Agent, WorkspaceSnapshot};
 use crate::events::{AgentEvent, ApprovalAnswer, EndReason, HelperInfo, HelperResult, NoticeLevel};
@@ -15,13 +18,15 @@ use crate::session::Record;
 use async_trait::async_trait;
 use hal_policy::{Grant, Mode};
 use hal_proto::{Effects, Role, ToolDef};
+use hal_providers::Provider;
 use hal_tools::scope::{Scope, Scoped};
 use hal_tools::{CallInfo, Tool, ToolCtx, ToolOutput, ToolSpec};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
 
 pub const NAME: &str = "delegate";
@@ -35,6 +40,9 @@ const REPORT_CHARS: usize = 6_000;
 /// Share of the remaining session budget helpers may spend; the main agent
 /// keeps the rest to check and combine their work.
 const HELPER_BUDGET: f64 = 0.75;
+
+/// How long a helper the user stopped may take to write up what it has.
+const STOP_REPORT: Duration = Duration::from_secs(20);
 
 /// Separates the user's words from HAL's instruction in a `/batch` message.
 const BATCH_NOTE: &str = "\n\n(Sent with /batch: ";
@@ -100,6 +108,85 @@ impl Default for Delegate {
     }
 }
 
+/// Another model for helpers that only read (`[helpers]` in the user's
+/// config). Helpers that change files always stay on the main model.
+#[derive(Clone)]
+pub struct HelperLane {
+    pub provider: Arc<dyn Provider>,
+    pub model: String,
+    pub effort: Option<String>,
+    /// Only the model was configured, so it runs wherever the main model
+    /// ran at startup. Picking another main model then drops the lane:
+    /// code must not keep going to a server the user moved away from.
+    pub follows_main: bool,
+    /// It couldn't be reached; the rest of the session uses the main model.
+    down: Arc<AtomicBool>,
+}
+
+impl HelperLane {
+    pub fn new(
+        provider: Arc<dyn Provider>,
+        model: String,
+        effort: Option<String>,
+        follows_main: bool,
+    ) -> Self {
+        Self {
+            provider,
+            model,
+            effort,
+            follows_main,
+            down: Default::default(),
+        }
+    }
+}
+
+/// Lets the client stop one running helper (sent with `HelpersStarted`).
+#[derive(Debug, Clone, Default)]
+pub struct HelperStops(Arc<Vec<Stop>>);
+
+#[derive(Debug)]
+struct Stop {
+    token: CancellationToken,
+    ended: AtomicBool,
+}
+
+impl HelperStops {
+    pub fn new(parent: &CancellationToken, helpers: usize) -> Self {
+        Self(Arc::new(
+            (0..helpers)
+                .map(|_| Stop {
+                    token: parent.child_token(),
+                    ended: AtomicBool::new(false),
+                })
+                .collect(),
+        ))
+    }
+
+    /// Waiting or working: it can still be stopped.
+    pub fn running(&self, index: usize) -> bool {
+        self.0
+            .get(index)
+            .is_some_and(|s| !s.token.is_cancelled() && !s.ended.load(Ordering::Relaxed))
+    }
+
+    /// Stop this helper; false when it already ended or was stopped.
+    pub fn stop(&self, index: usize) -> bool {
+        let running = self.running(index);
+        if running {
+            self.0[index].token.cancel();
+        }
+        running
+    }
+
+    fn token(&self, index: usize) -> CancellationToken {
+        self.0[index].token.clone()
+    }
+
+    fn ended(&self, index: usize) {
+        self.0[index].ended.store(true, Ordering::Relaxed);
+    }
+}
+
 /// One helper's part of the task.
 #[derive(Debug, Clone)]
 pub struct Task {
@@ -110,8 +197,10 @@ pub struct Task {
 }
 
 impl Task {
-    fn info(&self) -> HelperInfo {
+    fn info(&self, model: Option<String>, waits: bool) -> HelperInfo {
         HelperInfo {
+            model,
+            waits,
             label: self.label.clone(),
             task: self.brief.lines().next().unwrap_or("").trim().to_string(),
             files: self
@@ -306,89 +395,187 @@ fn report(a: &Agent, last: Option<String>) -> String {
 #[derive(Default)]
 struct Seen {
     steps: u32,
+    /// The last few steps, for a helper stopped before it could report.
+    recent: Vec<String>,
     detail: Option<String>,
     warnings: Vec<String>,
+    cost: f64,
+    tokens: u64,
+    /// The model replied at least once.
+    answered: bool,
 }
 
-/// Relays one helper's events: progress for the UI, approvals one at a time
-/// (the client shows one prompt), and the facts of its turn.
-#[allow(clippy::too_many_arguments)]
-async fn relay(
-    mut rx: UnboundedReceiver<AgentEvent>,
+/// Relays one helper's events: progress and cost for the UI, approvals one
+/// at a time (the client shows one prompt), and the facts of its turn.
+struct Relay {
     tx: UnboundedSender<AgentEvent>,
     id: String,
     index: usize,
     label: String,
+    /// The helper's model, when it isn't the main one.
+    model: Option<String>,
     gate: Arc<Mutex<Vec<Grant>>>,
+    /// The session's cost so far, all helpers included.
+    session: Arc<std::sync::Mutex<f64>>,
     cancel: CancellationToken,
-) -> Seen {
-    let mut seen = Seen::default();
-    while let Some(ev) = rx.recv().await {
-        match ev {
-            AgentEvent::ToolStarted { name, summary, .. } => {
-                seen.steps += 1;
-                let _ = tx.send(AgentEvent::HelperProgress {
-                    id: id.clone(),
-                    index,
-                    steps: seen.steps,
-                    tool: name,
-                    activity: summary,
-                });
-            }
-            AgentEvent::ApprovalNeeded {
-                id: call,
-                summary,
-                reason,
-                detail,
-                grant,
-                reply,
-            } => {
-                // Holds the prompt, and what was allowed for the session
-                // while this helper waited for it.
-                let mut granted = gate.lock().await;
-                if cancel.is_cancelled() {
-                    let _ = reply.send(ApprovalAnswer::Deny {
-                        note: Some("interrupted".into()),
+}
+
+impl Relay {
+    async fn run(self, mut rx: UnboundedReceiver<AgentEvent>) -> Seen {
+        let mut seen = Seen::default();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                AgentEvent::ToolStarted { name, summary, .. } => {
+                    seen.steps += 1;
+                    if seen.recent.len() == 5 {
+                        seen.recent.remove(0);
+                    }
+                    seen.recent.push(summary.chars().take(120).collect());
+                    let _ = self.tx.send(AgentEvent::HelperProgress {
+                        id: self.id.clone(),
+                        index: self.index,
+                        steps: seen.steps,
+                        tool: name,
+                        activity: summary,
                     });
-                    continue;
                 }
-                if granted.contains(&grant) {
-                    let _ = reply.send(ApprovalAnswer::Session);
-                    continue;
+                AgentEvent::Usage {
+                    usage, cost_usd, ..
+                } => {
+                    seen.answered = true;
+                    seen.cost += cost_usd;
+                    seen.tokens += usage.prompt_tokens() + usage.output_tokens;
+                    // Sent under the lock, so the total only ever grows.
+                    let mut session = self.session.lock().unwrap();
+                    *session += cost_usd;
+                    let _ = self.tx.send(AgentEvent::HelperUsage {
+                        id: self.id.clone(),
+                        index: self.index,
+                        model: self.model.clone(),
+                        cost_usd: seen.cost,
+                        tokens: seen.tokens,
+                        session_cost_usd: *session,
+                    });
                 }
-                let (rtx, rrx) = oneshot::channel();
-                let sent = tx.send(AgentEvent::ApprovalNeeded {
-                    id: format!("{id}/{index}/{call}"),
+                AgentEvent::ApprovalNeeded {
+                    id: call,
                     summary,
-                    reason: format!("helper '{label}': {reason}"),
+                    reason,
                     detail,
-                    grant: grant.clone(),
-                    reply: rtx,
-                });
-                let answer = if sent.is_err() {
-                    ApprovalAnswer::Deny {
-                        note: Some("no client attached to approve".into()),
-                    }
-                } else {
-                    tokio::select! {
-                        a = rrx => a.unwrap_or(ApprovalAnswer::Deny { note: None }),
-                        _ = cancel.cancelled() => ApprovalAnswer::Deny { note: Some("interrupted".into()) },
-                    }
-                };
-                if answer == ApprovalAnswer::Session {
-                    granted.push(grant);
+                    grant,
+                    reply,
+                } => {
+                    let a = self.approve(call, summary, reason, detail, grant).await;
+                    let _ = reply.send(a);
                 }
-                let _ = reply.send(answer);
+                AgentEvent::Notice {
+                    level: NoticeLevel::Warn | NoticeLevel::Error,
+                    text,
+                } => seen.warnings.push(text),
+                AgentEvent::TurnEnded { detail, .. } => seen.detail = detail,
+                _ => {}
             }
-            AgentEvent::Notice {
-                level: NoticeLevel::Warn | NoticeLevel::Error,
-                text,
-            } => seen.warnings.push(text),
-            AgentEvent::TurnEnded { detail, .. } => seen.detail = detail,
-            _ => {}
         }
+        seen
     }
-    seen
+
+    async fn approve(
+        &self,
+        call: String,
+        summary: String,
+        reason: String,
+        detail: String,
+        grant: Grant,
+    ) -> ApprovalAnswer {
+        let deny = |why: &str| ApprovalAnswer::Deny {
+            note: Some(why.into()),
+        };
+        // Holds the prompt, and what was allowed for the session while this
+        // helper waited for it.
+        let mut granted = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => return deny("interrupted"),
+            g = self.gate.lock() => g,
+        };
+        if granted.contains(&grant) {
+            return ApprovalAnswer::Session;
+        }
+        let (rtx, rrx) = oneshot::channel();
+        let sent = self.tx.send(AgentEvent::ApprovalNeeded {
+            id: format!("{}/{}/{call}", self.id, self.index),
+            summary,
+            reason: format!("helper '{}': {reason}", self.label),
+            detail,
+            grant: grant.clone(),
+            reply: rtx,
+        });
+        if sent.is_err() {
+            return deny("no client attached to approve");
+        }
+        let answer = tokio::select! {
+            a = rrx => a.unwrap_or(ApprovalAnswer::Deny { note: None }),
+            _ = self.cancel.cancelled() => deny("interrupted"),
+        };
+        if answer == ApprovalAnswer::Session {
+            granted.push(grant);
+        }
+        answer
+    }
+}
+
+/// How one helper's run went.
+struct Run {
+    reason: EndReason,
+    helper: Agent,
+    /// Its closing report, when it was cut off and asked for one.
+    last: Option<String>,
+    seen: Seen,
+    /// The user stopped this helper (and not the whole turn).
+    stopped: bool,
+}
+
+/// Run a helper to its end, waiting for a slot first if it needs one.
+async fn climb(
+    mut helper: Agent,
+    brief: &str,
+    relay: Relay,
+    slot: Option<Arc<Semaphore>>,
+    all: &CancellationToken,
+) -> Run {
+    let cancel = relay.cancel.clone();
+    let (htx, hrx) = unbounded_channel();
+    let run = async move {
+        let _slot = match slot {
+            Some(s) => tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return (EndReason::Interrupted, helper, None),
+                p = s.acquire_owned() => p.ok(),
+            },
+            None => None,
+        };
+        let r = helper.run_turn(brief, &htx, &cancel).await;
+        let last = match r {
+            EndReason::Done => None,
+            EndReason::MaxIterations | EndReason::BudgetExhausted => {
+                helper.wrap_up("You are out of steps.", &htx, &cancel).await
+            }
+            _ if cancel.is_cancelled() && !all.is_cancelled() && helper.cheap_to_ask() => {
+                let ask = helper.wrap_up("The user stopped you.", &htx, all);
+                tokio::time::timeout(STOP_REPORT, ask).await.ok().flatten()
+            }
+            _ => None,
+        };
+        (r, helper, last)
+    };
+    let cancel = relay.cancel.clone();
+    let ((reason, helper, last), seen) = tokio::join!(run, relay.run(hrx));
+    Run {
+        reason,
+        helper,
+        last,
+        seen,
+        stopped: reason != EndReason::Done && cancel.is_cancelled() && !all.is_cancelled(),
+    }
 }
 
 fn took(ms: u64) -> String {
@@ -401,6 +588,16 @@ fn took(ms: u64) -> String {
 }
 
 impl Agent {
+    /// The other model a helper runs on, if any. Only tasks without files:
+    /// what changes the repo stays on the model the user chose for that.
+    fn lane_for(&self, t: &Task) -> Option<&HelperLane> {
+        self.read_lane.as_ref().filter(|l| {
+            t.scope.is_none()
+                && !l.down.load(Ordering::Relaxed)
+                && (l.model != self.cfg.model || l.provider.label() != self.provider.label())
+        })
+    }
+
     pub(crate) async fn run_delegate(
         &self,
         call_id: &str,
@@ -426,20 +623,28 @@ impl Agent {
             .budget_usd
             .map(|b| (b - self.session_cost).max(0.0) * HELPER_BUDGET / tasks.len() as f64);
         // Ollama serves one request at a time by default: interleaved helpers
-        // would only evict each other's prompt cache.
-        let parallel = if self.provider.label().contains("ollama") {
-            1
-        } else {
-            tasks.len()
-        };
-        let slots = Arc::new(tokio::sync::Semaphore::new(parallel));
+        // would only evict each other's prompt cache. Only the helpers on it
+        // take turns.
+        let ollama = Arc::new(Semaphore::new(1));
+        let slot = |p: &Arc<dyn Provider>| p.label().contains("ollama").then(|| ollama.clone());
+        let mut queue = 0;
+        let mut helpers = vec![];
+        for t in &tasks {
+            let lane = self.lane_for(t);
+            let serial = slot(lane.map_or(&self.provider, |l| &l.provider)).is_some();
+            helpers.push(t.info(lane.map(|l| l.model.clone()), serial && queue > 0));
+            queue += serial as usize;
+        }
+        let stops = HelperStops::new(cancel, tasks.len());
         let before = WorkspaceSnapshot::take(&self.ctx.workspace);
         let _ = tx.send(AgentEvent::HelpersStarted {
             id: call_id.to_string(),
-            helpers: tasks.iter().map(Task::info).collect(),
-            parallel,
+            parallel: tasks.len() - queue + queue.min(1),
+            helpers,
+            stops: stops.clone(),
         });
         let gate = Arc::new(Mutex::new(Vec::new()));
+        let session = Arc::new(std::sync::Mutex::new(self.session_cost));
         let runs = tasks.iter().enumerate().map(|(i, t)| {
             let tools = match (&t.scope, read_only) {
                 (Some(s), false) => base.clone().map(|tool| Scoped::wrap(tool, s.clone())),
@@ -453,36 +658,49 @@ impl Agent {
                 ),
             };
             let scope = t.scope.as_deref().filter(|_| !read_only);
-            let helper = self.helper(tools, budget, &t.brief, scope);
             let brief = brief_for(t, scope.is_none());
-            let slots = slots.clone();
-            let cancel = cancel.child_token();
-            let (htx, hrx) = unbounded_channel();
-            let relay = relay(
-                hrx,
-                tx.clone(),
-                call_id.to_string(),
-                i,
-                t.label.clone(),
-                gate.clone(),
-                cancel.clone(),
-            );
+            let relay = |lane: Option<&HelperLane>| Relay {
+                tx: tx.clone(),
+                id: call_id.to_string(),
+                index: i,
+                label: t.label.clone(),
+                model: lane.map(|l| l.model.clone()),
+                gate: gate.clone(),
+                session: session.clone(),
+                cancel: stops.token(i),
+            };
+            let lane = self.lane_for(t);
+            let helper = self.helper(tools.clone(), budget, &t.brief, scope, lane);
+            let first = relay(lane);
+            let again = relay(None);
+            let (slot, stops) = (&slot, &stops);
             async move {
-                let run = async move {
-                    let mut helper = helper;
-                    let _slot = slots.acquire().await;
-                    let r = helper.run_turn(&brief, &htx, &cancel).await;
-                    drop(htx);
-                    let last = match r {
-                        EndReason::MaxIterations | EndReason::BudgetExhausted => {
-                            helper.wrap_up(&cancel).await
-                        }
-                        _ => None,
-                    };
-                    (r, helper, last)
-                };
-                let ((reason, helper, last), seen) = tokio::join!(run, relay);
-                (reason, helper, last, seen)
+                let s = slot(&helper.provider);
+                let mut run = climb(helper, &brief, first, s, cancel).await;
+                let mut model = lane.map(|l| l.model.clone());
+                if let Some(l) = lane
+                    && run.reason == EndReason::Error
+                    && !run.seen.answered
+                {
+                    // Its model never answered: say so once, and do the
+                    // work on the main model from now on.
+                    if !l.down.swap(true, Ordering::Relaxed) {
+                        let _ = tx.send(AgentEvent::Notice {
+                            level: NoticeLevel::Warn,
+                            text: format!(
+                                "couldn't use {} for helpers ({}): they use the main model for the rest of this session",
+                                l.model,
+                                run.seen.detail.as_deref().unwrap_or("no answer")
+                            ),
+                        });
+                    }
+                    model = None;
+                    let helper = self.helper(tools, budget, &t.brief, scope, None);
+                    let s = slot(&helper.provider);
+                    run = climb(helper, &brief, again, s, cancel).await;
+                }
+                stops.ended(i);
+                (run, model)
             }
         });
         let outs = futures::future::join_all(runs).await;
@@ -491,14 +709,22 @@ impl Agent {
         let mut results = vec![];
         let mut text = String::new();
         let mut ok = 0;
+        let mut stopped_by_user = vec![];
         // Each helper's own edits, plus what its commands changed in files it
         // owns. Anything else moved for another reason (the user saved a
         // file): say so rather than credit a helper.
         let mut moved = before
             .map(|b| b.changed_since(&self.ctx.workspace))
             .unwrap_or_default();
-        moved.retain(|p| !outs.iter().any(|(_, h, ..)| h.edited().contains(p)));
-        for (i, (t, (reason, mut helper, last, seen))) in tasks.iter().zip(outs).enumerate() {
+        moved.retain(|p| !outs.iter().any(|(r, _)| r.helper.edited().contains(p)));
+        for (i, (t, (run, model))) in tasks.iter().zip(outs).enumerate() {
+            let Run {
+                reason,
+                mut helper,
+                last,
+                seen,
+                stopped,
+            } = run;
             let mut changed = helper.edited();
             if let Some(s) = t.scope.as_ref().filter(|_| !read_only) {
                 changed.extend(moved.extract_if(.., |p| s.allows(p)));
@@ -529,14 +755,28 @@ impl Agent {
             let mut head = format!(
                 "## {}: {} · {} step{}",
                 t.label,
-                outcome(reason, seen.detail.as_deref()),
+                if stopped {
+                    "stopped by the user".into()
+                } else {
+                    outcome(reason, seen.detail.as_deref())
+                },
                 seen.steps,
                 if seen.steps == 1 { "" } else { "s" }
             );
             if !changed.is_empty() {
                 head.push_str(&format!(" · changed {}", changed.join(", ")));
             }
+            if let Some(m) = &model {
+                head.push_str(&format!(" · on {m}"));
+            }
+            let reported = last.is_some();
             text.push_str(&format!("{head}\n{}\n", report(&helper, last)));
+            if stopped {
+                stopped_by_user.push(format!("'{}'", t.label));
+                if !reported && !seen.recent.is_empty() {
+                    text.push_str(&format!("(its last steps: {})\n", seen.recent.join("; ")));
+                }
+            }
             for w in seen.warnings.iter().take(3) {
                 text.push_str(&format!("(HAL: {w})\n"));
             }
@@ -547,6 +787,9 @@ impl Agent {
                 steps: seen.steps,
                 changed,
                 cost_usd: helper.session_cost,
+                tokens: seen.tokens,
+                model,
+                stopped,
             });
         }
         let ms = started.elapsed().as_millis() as u64;
@@ -560,6 +803,13 @@ impl Agent {
             tasks.len(),
             took(ms)
         );
+        if !stopped_by_user.is_empty() {
+            out.push_str(&format!(
+                " The user stopped {}: don't start that work again or do it yourself unless they ask; \
+                 use what is there and say what's missing.",
+                stopped_by_user.join(" and ")
+            ));
+        }
         if !done.changed.is_empty() {
             out.push_str(
                 " Their changes are in the workspace now; HAL checks them when your turn ends.",
@@ -578,7 +828,8 @@ impl Agent {
         }
         out.push_str("\n\n");
         out.push_str(text.trim_end());
-        let out = if ok == 0 {
+        // All stopped on request is not a failure to work around.
+        let out = if ok == 0 && stopped_by_user.is_empty() {
             ToolOutput {
                 text: out,
                 is_error: true,
@@ -604,7 +855,7 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert!(t[0].scope.as_ref().unwrap().allows("src/lex.rs"));
         assert!(t[1].scope.is_none());
-        assert_eq!(t[0].info().task, "Fix the lexer.");
+        assert_eq!(t[0].info(None, false).task, "Fix the lexer.");
 
         let e = parse(&json!({"tasks":[
             {"label":"a","brief":"x","files":["src"]},

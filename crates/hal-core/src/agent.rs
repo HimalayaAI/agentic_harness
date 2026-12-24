@@ -129,6 +129,8 @@ pub struct Agent {
     /// What the last `delegate` call's helpers did (cost, files, grants),
     /// folded into this turn once the call's batch finishes.
     delegated: std::sync::Mutex<Option<crate::delegate::Delegated>>,
+    /// Another model for helpers that only read (the user's `[helpers]`).
+    pub read_lane: Option<crate::delegate::HelperLane>,
     /// Set for helpers: whether their own task asks for changes (their
     /// brief's boilerplate would fool the word check).
     asks_change: Option<bool>,
@@ -193,6 +195,7 @@ impl Agent {
             skills_index: None,
             turn_class: None,
             delegated: Default::default(),
+            read_lane: None,
             asks_change: None,
             tee: None,
             connections: None,
@@ -202,13 +205,15 @@ impl Agent {
 
     /// A helper for the `delegate` tool: the same model, workspace, sandbox,
     /// permissions and mode, a fresh context, no session log, and no checks
-    /// of its own (the main turn's gate covers its changes).
+    /// of its own (the main turn's gate covers its changes). `lane` puts it
+    /// on another model.
     pub(crate) fn helper(
         &self,
         tools: Registry,
         budget_usd: Option<f64>,
         task: &str,
         scope: Option<&hal_tools::scope::Scope>,
+        lane: Option<&crate::delegate::HelperLane>,
     ) -> Agent {
         // Commands see the whole repo but write only what the helper owns,
         // plus build output (what git ignores).
@@ -228,15 +233,13 @@ impl Agent {
         cfg.interactive = false;
         cfg.test_cmd = None;
         cfg.verify = None;
-        let mut a = Agent::new(
-            self.provider.clone(),
-            tools,
-            ctx,
-            self.policy.clone(),
-            cfg,
-            None,
-            vec![],
-        );
+        let mut provider = self.provider.clone();
+        if let Some(l) = lane {
+            provider = l.provider.clone();
+            cfg.model = l.model.clone();
+            cfg.effort = l.effort.clone();
+        }
+        let mut a = Agent::new(provider, tools, ctx, self.policy.clone(), cfg, None, vec![]);
         a.mode = self.mode.clone();
         a.playbook = self.playbook.clone();
         a.skills_index = self.skills_index.clone();
@@ -256,13 +259,26 @@ impl Agent {
         self.tee.take().unwrap_or_default()
     }
 
-    /// One last call for a helper cut off by its step or budget limit: say
-    /// what it has, so the work so far isn't lost. Tool calls are ignored.
-    pub(crate) async fn wrap_up(&mut self, cancel: &CancellationToken) -> Option<String> {
-        self.push_user(vec![Block::text(
-            "<system-reminder>You are out of steps. Do not call any more tools. Reply now with your report: \
+    /// Whether a last call costs little time and money: Claude reads the
+    /// conversation from its cache; a local model could take minutes.
+    pub(crate) fn cheap_to_ask(&self) -> bool {
+        self.provider.kind() == ProviderKind::Anthropic
+            && (1..50_000).contains(&self.last_usage.prompt_tokens())
+            && self.cfg.budget_usd.is_none_or(|b| self.session_cost < b)
+    }
+
+    /// One last call for a helper that was cut off (`why`): say what it has,
+    /// so the work so far isn't lost. Tool calls are ignored.
+    pub(crate) async fn wrap_up(
+        &mut self,
+        why: &str,
+        tx: &UnboundedSender<AgentEvent>,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        self.push_user(vec![Block::text(format!(
+            "<system-reminder>{why} Do not call any more tools. Reply now with your report: \
              what you found or changed (paths and lines), what you checked, and what is left to do.</system-reminder>",
-        )]);
+        ))]);
         let mut req = self.request();
         self.fit_request(&mut req);
         let sink = |_: StreamDelta| {};
@@ -276,6 +292,13 @@ impl Agent {
             model: turn.model.clone(),
             usage: turn.usage,
             cost_usd: cost,
+        });
+        let _ = tx.send(AgentEvent::Usage {
+            model: turn.model.clone(),
+            usage: turn.usage,
+            cost_usd: cost,
+            session_cost_usd: self.session_cost,
+            context_tokens: self.context_tokens(),
         });
         let text = turn.message.text().trim().to_string();
         (!text.is_empty()).then_some(text)
@@ -341,6 +364,7 @@ impl Agent {
         self.lane = if claude { Lane::Claude } else { Lane::Local };
         self.route = None;
         self.local_lane = None;
+        self.read_lane.take_if(|l| l.follows_main);
         self.force_claude = false;
         self.escalate_session = false;
         self.rebuild_system();

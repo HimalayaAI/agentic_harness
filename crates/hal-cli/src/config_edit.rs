@@ -200,6 +200,8 @@ mod tests {
         .unwrap();
         set_at(&p, &["sandbox"], Some(value(true))).unwrap();
         set_at(&p, &["backend"], None).unwrap();
+        set_at(&p, &["helpers", "provider"], None).unwrap();
+        set_at(&p, &["helpers", "model"], Some(value("small"))).unwrap();
         let docs = ServerCfg {
             command: "docs-mcp".into(),
             args: vec!["--stdio".into()],
@@ -222,6 +224,8 @@ mod tests {
         assert_eq!(c.local.base_url.as_deref(), Some("http://box:8000/v1"));
         assert_eq!(c.local.model.as_deref(), Some("qwen3:8b"));
         assert_eq!(c.sandbox, Some(true));
+        assert_eq!(c.helpers.model.as_deref(), Some("small"));
+        assert!(c.helpers.follows_main());
         let servers = c.mcp.servers.unwrap();
         assert_eq!(servers["docs"], docs);
         assert_eq!(servers["remote"], remote);

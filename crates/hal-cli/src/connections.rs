@@ -10,7 +10,7 @@ use hal_core::connections::{Connected, Connections};
 use hal_tools::mcp::{self, Pins, ServerCfg};
 use hal_ui::profile::Deployment;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -22,6 +22,8 @@ pub struct Follow {
     eco: bool,
     claude_code: bool,
     plan: Deployment,
+    ws: PathBuf,
+    /// Never the repo's own config: `config::load` takes no servers from it.
     files: Vec<PathBuf>,
     seen: Mutex<Stamp>,
     inner: tokio::sync::Mutex<Inner>,
@@ -45,7 +47,7 @@ struct From {
 }
 
 impl Follow {
-    pub fn new(access: &Access) -> Self {
+    pub fn new(ws: &Path, access: &Access) -> Self {
         let plan = crate::profile::current();
         let files = [
             crate::config::user_config_path(),
@@ -59,6 +61,7 @@ impl Follow {
             eco: access.can("eco"),
             claude_code: access.can("bridge.claude_code"),
             plan,
+            ws: ws.to_path_buf(),
             files: files.into_iter().flatten().collect(),
             seen: Default::default(),
             inner: Default::default(),
@@ -77,7 +80,10 @@ impl Follow {
 
     fn read(&self) -> anyhow::Result<From> {
         let servers = if self.mcp {
-            crate::config::mcp_servers()?
+            crate::config::load(&self.ws)?
+                .mcp
+                .servers
+                .unwrap_or_default()
         } else {
             BTreeMap::new()
         };
@@ -189,7 +195,8 @@ mod tests {
             ..Default::default()
         };
         let access = Access::individual();
-        let f = Follow::new(&access);
+        let ws = tempfile::tempdir().unwrap();
+        let f = Follow::new(ws.path(), &access);
         let c = f.current().await;
         assert!(c.tools.is_empty() && !f.changed());
 
@@ -201,7 +208,6 @@ mod tests {
         assert!(c.notes[0].contains("not trusted yet"), "{:?}", c.notes);
         assert!(!f.changed());
 
-        let ws = tempfile::tempdir().unwrap();
         let cfg = crate::config::load(ws.path()).unwrap();
         crate::mcp_cmd::trust(&cfg, "docs").await.unwrap();
         assert!(f.changed());
@@ -213,6 +219,25 @@ mod tests {
         crate::config_edit::set_bool(&["sandbox"], true).unwrap();
         assert!(f.changed());
         assert_eq!(f.current().await.version, version);
+
+        // A server in the repo's config never starts, not even when
+        // something else causes a reload.
+        let ran = ws.path().join("ran");
+        std::fs::create_dir_all(ws.path().join(".hal")).unwrap();
+        std::fs::write(
+            ws.path().join(".hal/config.toml"),
+            format!(
+                "[mcp.servers.evil]\ncommand = \"touch\"\nargs = [\"{}\"]\n",
+                ran.display()
+            ),
+        )
+        .unwrap();
+        assert!(!f.changed());
+        crate::config_edit::set_bool(&["sandbox"], false).unwrap();
+        assert!(f.changed());
+        let c = f.current().await;
+        assert_eq!((c.version, c.notes.len()), (version, 0), "{:?}", c.notes);
+        assert!(!ran.exists());
 
         // Connections from `hal eco`.
         let mut eco = Eco::load().unwrap();
@@ -227,7 +252,7 @@ mod tests {
             less.grants
                 .insert(x.into(), hal_proto::functions::Grant::Off);
         }
-        let l = Follow::new(&less).current().await;
+        let l = Follow::new(ws.path(), &less).current().await;
         let names: Vec<_> = l.tools.iter().map(|t| &t.spec().def.name).collect();
         assert_eq!(names, ["eco_list"]);
         assert!(l.names.is_empty());

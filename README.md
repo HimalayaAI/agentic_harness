@@ -147,12 +147,24 @@ When you correct how the agent writes code, it offers to save the correction as 
 
 `/batch <task>` (or `/summit`) asks the main agent to split a task into up to 4 independent parts and hand each to a helper agent; it then checks and combines their reports. The main agent can also do this by itself with the `delegate` tool.
 
-- Each helper starts with only its brief, on the same model and permissions, and can't delegate further. They run in parallel, except on Ollama, where they take turns.
+- Each helper starts with only its brief, with the same permissions, and can't delegate further. They run in parallel, except on Ollama, where they take turns.
+- The view shows what each helper has spent (tokens only, on a local model) and the session's running total.
+- `tab` picks a helper and `ctrl+k` stops it; the others go on. On an approval prompt, `ctrl+k` stops the helper that asks. A stopped helper hands back what it has (Claude gets one short last call for that; a local model's last words and steps are used as they are), its changes stay, and the main agent is told not to start it again.
 - A helper that changes files owns specific paths, and no two helpers can own the same file. The edit tools refuse anything else, and in the sandbox its commands can write only those paths and git-ignored build folders. Helpers without files only read.
 - Approvals come one at a time and name the helper. "Allow for this session" covers the others too.
 - With a session budget, helpers share at most 75% of what's left. One that runs out of steps still reports what it has.
 - HAL runs the repo's checks on all their changes when the main turn ends.
 - Org admins control it with the `agents` function ("Helper agents").
+
+Helpers run on the main model unless you choose another one for those that only read, in `/settings` or your own config:
+
+```toml
+[helpers]                     # ~/.config/hal/config.toml only; ignored in a repo's config
+backend = "anthropic"         # or "local", or provider = "<a hal eco connection>"
+model = "claude-haiku-5-5"
+```
+
+With only `model`, they stay on the main model's server, and picking another model in `/model` turns the setting off for that session. Helpers that change files always keep the main model. If the helper model can't be used, HAL says so once and uses the main one. Your org role's rules for local models and connections apply. Job runs ignore this setting.
 
 Without bubblewrap, commands aren't limited to a helper's paths: they ask for approval as usual, and read-only helpers get no shell.
 
@@ -246,7 +258,7 @@ hal eval --backend anthropic          # run evals/tasks, results in evals/result
 
 Useful flags: `--mode ask|accept-edits|plan|auto`, `--effort low..max`, `--budget 2.00`, `--no-sandbox`, `--allow-network`, `-C <dir>`, `--yes` (headless: approve prompts once each; hard denies still apply).
 
-Config files are layered, with later ones winning: `~/.config/hal/config.toml`, then `<workspace>/.hal/config.toml`.
+Config files are layered, with later ones winning: `~/.config/hal/config.toml`, then `<workspace>/.hal/config.toml`. A repository's file can describe the project (`test_cmd`, model names, context size) and make HAL stricter. It can't choose where your code and API keys are sent, or loosen the mode, sandbox, network or budget: HAL ignores those and says so.
 
 ```toml
 backend = "anthropic"          # or "local"
