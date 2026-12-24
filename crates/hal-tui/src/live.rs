@@ -2,6 +2,7 @@
 //! (`hal_ui::model`), handles keys, and renders through `hal_ui` screens so a
 //! real session looks exactly like the mockups.
 
+use crate::helpers::{self, Helpers};
 use crate::input::Input;
 use crate::palette;
 use crate::trek_row;
@@ -55,6 +56,8 @@ struct Pending {
     reply: Option<oneshot::Sender<ApprovalAnswer>>,
     /// No "don't ask again" option (Commons saves): choice 1 declines.
     once_only: bool,
+    /// The helper that asks (its place in the summit view).
+    helper: Option<usize>,
 }
 
 /// The gateway budget for this user and team, from `hald`.
@@ -160,7 +163,8 @@ pub const HELP: &str = "commands
 keys
   ⏎ send (queued while HAL works) · ⇧⏎ ctrl+j newline · esc interrupt
   ⇧tab mode · ctrl+o expand thoughts · ctrl+t toggle plan · ctrl+g teams
-  approvals: ↑↓ or a number to choose · ⏎ confirm · esc decline (type first to say why)";
+  approvals: ↑↓ or a number to choose · ⏎ confirm · esc decline (type first to say why)
+  helpers: tab picks one · ctrl+k stops it, or the one asking for approval · the rest go on";
 
 pub struct Live {
     pub s: Session,
@@ -172,7 +176,7 @@ pub struct Live {
     approval: Option<Pending>,
     /// Helpers running for a `delegate` call (the summit view), kept so the
     /// view comes back after an approval prompt.
-    helpers: Option<Vec<Sherpa>>,
+    helpers: Option<Helpers>,
     pub queued: Vec<String>,
     /// The agent has the `delegate` tool (role and engine allow it).
     pub batch_on: bool,
@@ -199,6 +203,8 @@ pub struct Live {
     text_buf: String,
     turn_start: Option<Instant>,
     turn_tokens: u64,
+    /// What the session has cost so far, running helpers included.
+    session_cost: f64,
     pub window: u64,
     pub admin: bool,
     /// Org functions the role hides (their slash commands are hidden too).
@@ -362,7 +368,7 @@ fn thinking_stage() -> StageView {
 }
 
 /// "read src/x.py" → "src/x.py"; "bash: cargo test" → "cargo test".
-fn args_from_summary(name: &str, summary: &str) -> String {
+pub(crate) fn args_from_summary(name: &str, summary: &str) -> String {
     let shown = display_name(name);
     for p in [
         format!("{shown} "),
@@ -453,6 +459,7 @@ impl Live {
             text_buf: String::new(),
             turn_start: None,
             turn_tokens: 0,
+            session_cost: 0.0,
             window: 200_000,
             admin: false,
             hidden: vec![],
@@ -701,35 +708,19 @@ impl Live {
                 }
             }
             AgentEvent::HelpersStarted {
-                helpers, parallel, ..
+                id, helpers, stops, ..
             } => {
                 self.end_thinking();
-                let sherpas: Vec<Sherpa> = helpers
-                    .iter()
-                    .enumerate()
-                    .map(|(i, h)| Sherpa {
-                        label: format!("s{}", i + 1),
-                        dataset: h.label.chars().take(20).collect(),
-                        progress: 0.02,
-                        activity: if i >= parallel {
-                            "waiting for its turn".into()
-                        } else if h.files.is_empty() {
-                            "reading only".into()
-                        } else {
-                            format!("owns {}", h.files.join(", "))
-                        },
-                        pose: Pose::Think,
-                    })
-                    .collect();
-                let n = sherpas.len();
+                let h = Helpers::new(id, &helpers, stops);
+                let n = h.rows.len();
                 self.s.apply(UiEvent::SummitStart {
                     note: format!(
                         "sending {n} helper{} up in parallel, each with its own context",
                         if n == 1 { "" } else { "s" }
                     ),
-                    sherpas: sherpas.clone(),
+                    sherpas: h.rows.clone(),
                 });
-                self.helpers = Some(sherpas);
+                self.helpers = Some(h);
             }
             AgentEvent::HelperProgress {
                 index,
@@ -738,39 +729,38 @@ impl Live {
                 activity,
                 ..
             } => {
-                if let Some(h) = self.helpers.as_mut().and_then(|v| v.get_mut(index)) {
-                    // Steps toward the cap, eased: early steps climb fastest.
-                    h.progress = (1.0 - 1.0 / (1.0 + steps as f64 / 8.0)).min(0.95);
-                    h.pose = pose_for_tool(&tool);
-                    h.activity = args_from_summary(&tool, &activity);
-                    let s = h.clone();
-                    self.s.apply(UiEvent::SubagentProgress(s));
+                if let Some(h) = &mut self.helpers {
+                    h.progress(index, steps, &tool, &activity);
+                    self.redraw_helpers();
+                }
+            }
+            AgentEvent::HelperUsage {
+                index,
+                model,
+                cost_usd,
+                tokens,
+                session_cost_usd,
+                ..
+            } => {
+                if let Some(h) = &mut self.helpers {
+                    self.turn_tokens += h.usage(index, model, cost_usd, tokens);
+                    self.session_cost = session_cost_usd;
+                    self.s.status.tokens = Some(if session_cost_usd > 0.0 {
+                        format!(
+                            "session ${session_cost_usd:.2}  ·  {}",
+                            ktok(self.turn_tokens)
+                        )
+                    } else {
+                        ktok(self.turn_tokens)
+                    });
+                    self.redraw_helpers();
                 }
             }
             AgentEvent::HelpersFinished { results, ms, .. } => {
-                let sherpas = results
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| SherpaDone {
-                        label: format!("s{}", i + 1),
-                        name: if r.reason == EndReason::Done {
-                            r.label.clone()
-                        } else {
-                            format!("{} (stopped)", r.label)
-                        },
-                    })
-                    .collect::<Vec<_>>();
-                let secs = ms / 1000;
-                let took = if secs >= 60 {
-                    format!("{}m {:02}s", secs / 60, secs % 60)
-                } else {
-                    format!("{secs}s")
-                };
-                self.s.blocks.push(Block::SummitDone {
-                    note: format!("{} helpers · {took}", sherpas.len()),
-                    sherpas,
-                });
+                let (note, sherpas) = helpers::done(&results, ms);
+                self.s.blocks.push(Block::SummitDone { note, sherpas });
                 self.helpers = None;
+                self.s.status.tokens = None;
                 if matches!(self.s.dock, Dock::Summit(_)) {
                     self.s.dock = Dock::None;
                 }
@@ -783,6 +773,13 @@ impl Live {
                 grant,
                 reply,
             } => {
+                let helper = self.helpers.as_ref().and_then(|h| h.asking(&id));
+                if let (Some(h), Some(i)) = (&self.helpers, helper)
+                    && !h.running(i)
+                {
+                    // Asked just before the user stopped it.
+                    return None;
+                }
                 self.end_thinking();
                 // A Commons save shows the full text the team will see.
                 let commons_save = summary.starts_with("save to Commons");
@@ -882,7 +879,13 @@ impl Live {
                         "teammates will see the text above · trust t0 until someone verifies it"
                             .into();
                 }
+                if helper.is_some()
+                    && let Dock::Permission(p) = &mut self.s.dock
+                {
+                    p.footer = format!("ctrl+k stops this helper · {}", p.footer);
+                }
                 self.approval = Some(Pending {
+                    helper,
                     grant,
                     reply: Some(reply),
                     once_only: commons_save,
@@ -891,8 +894,10 @@ impl Live {
             AgentEvent::Usage {
                 usage,
                 context_tokens,
+                session_cost_usd,
                 ..
             } => {
+                self.session_cost = session_cost_usd;
                 self.turn_tokens +=
                     usage.input_tokens + usage.output_tokens + usage.cache_read_input_tokens;
                 self.s.status.ctx = context_tokens as f64 / self.window.max(1) as f64;
@@ -1214,10 +1219,43 @@ impl Live {
             self.s.apply(UiEvent::PermissionAnswer { id, choice });
         }
         match &self.helpers {
-            Some(h) => self.s.dock = Dock::Summit(h.clone()),
+            Some(h) => self.s.dock = Dock::Summit(h.rows.clone()),
             None => self.s.apply(UiEvent::StageProgress(thinking_stage())),
         }
         self.say(label);
+    }
+
+    /// The summit view shows the helpers' latest state (unless an approval
+    /// prompt has its place).
+    fn redraw_helpers(&mut self) {
+        if let (Some(h), Dock::Summit(v)) = (&self.helpers, &mut self.s.dock) {
+            v.clone_from(&h.rows);
+        }
+    }
+
+    /// ctrl+k: stop the helper whose approval prompt is up, else the one
+    /// chosen with tab. Without either, nothing stops: the key is easy to
+    /// press by habit while typing.
+    fn stop_helper(&mut self) {
+        let asking = self.approval.as_ref().and_then(|p| p.helper);
+        let Some(h) = &mut self.helpers else {
+            return;
+        };
+        let Some(i) = asking.or(h.focus()) else {
+            if self.approval.is_none() {
+                self.say("tab picks a helper, then ctrl+k stops it");
+            }
+            return;
+        };
+        let msg = h.stop(i);
+        if asking.is_some() {
+            // Its prompt has nobody waiting for the answer any more.
+            self.approval = None;
+            self.s.status.attention = false;
+            self.s.dock = Dock::Summit(h.rows.clone());
+        }
+        self.redraw_helpers();
+        self.say(msg);
     }
 
     fn palette_items(&self) -> Option<Vec<palette::Item>> {
@@ -1313,6 +1351,7 @@ impl Live {
                 KeyCode::Esc if self.route_reply.is_some() => self.answer_approval(2),
                 KeyCode::Esc => self.answer_approval(n - 1),
                 KeyCode::Char('c') if ctrl => return Action::Interrupt,
+                KeyCode::Char('k') if ctrl => self.stop_helper(),
                 KeyCode::Backspace => self.input.backspace(),
                 KeyCode::Char(c) if !ctrl => self.input.insert(c),
                 _ => {}
@@ -1390,6 +1429,13 @@ impl Live {
             KeyCode::Char('j') if ctrl => self.input.insert('\n'),
             KeyCode::Char('u') if ctrl => self.input.clear(),
             KeyCode::Char('w') if ctrl => self.input.delete_word(),
+            KeyCode::Char('k') if ctrl => self.stop_helper(),
+            KeyCode::Tab => {
+                if let Some(h) = &mut self.helpers {
+                    h.focus_next();
+                    self.redraw_helpers();
+                }
+            }
             KeyCode::BackTab => {
                 let m = self.next_mode();
                 if m == self.mode.get() {
@@ -1641,9 +1687,10 @@ impl Live {
                 Tone::Info,
                 format!("{} · {}", self.s.model, self.s.status.mode),
                 format!(
-                    "sandbox {} · context {:.0}%",
+                    "sandbox {} · context {:.0}% · ${:.2} this session",
                     if self.sandbox { "on" } else { "off" },
-                    self.s.status.ctx * 100.0
+                    self.s.status.ctx * 100.0,
+                    self.session_cost
                 ),
             ),
             other => self.say(format!("unknown command /{other} · /help lists them")),
@@ -2457,11 +2504,14 @@ mod tests {
             label: label.into(),
             task: "t".into(),
             files: files.iter().map(|f| f.to_string()).collect(),
+            model: None,
+            waits: false,
         };
         l.on_agent_event(AgentEvent::HelpersStarted {
             id: "d".into(),
             helpers: vec![h("parsers", &[]), h("tests", &["tests/dates.rs"])],
             parallel: 2,
+            stops: hal_core::delegate::HelperStops::new(&Default::default(), 2),
         });
         assert!(
             matches!(&l.s.dock, Dock::Summit(v) if v.len() == 2 && v[1].activity == "owns tests/dates.rs")
@@ -2509,6 +2559,9 @@ mod tests {
                     steps: 9,
                     changed: vec![],
                     cost_usd: 0.0,
+                    tokens: 0,
+                    model: None,
+                    stopped: false,
                 },
                 hal_core::HelperResult {
                     label: "tests".into(),
@@ -2516,6 +2569,9 @@ mod tests {
                     steps: 40,
                     changed: vec!["tests/dates.rs".into()],
                     cost_usd: 0.0,
+                    tokens: 0,
+                    model: None,
+                    stopped: false,
                 },
             ],
             ms: 72_000,
@@ -2527,6 +2583,162 @@ mod tests {
                 .any(|b| matches!(b, Block::SummitDone { note, sherpas }
             if note == "2 helpers · 1m 12s" && sherpas[1].name == "tests (stopped)"))
         );
+    }
+
+    /// Two helpers at work: `parsers` on another model, `tests` writing.
+    fn climbing(l: &mut Live) -> hal_core::delegate::HelperStops {
+        let stops = hal_core::delegate::HelperStops::new(&Default::default(), 2);
+        let h = |label: &str, file: Option<&str>, model: Option<&str>| hal_core::HelperInfo {
+            label: label.into(),
+            task: "t".into(),
+            files: file.map(str::to_string).into_iter().collect(),
+            model: model.map(str::to_string),
+            waits: false,
+        };
+        l.begin_turn("/batch x");
+        l.on_agent_event(AgentEvent::HelpersStarted {
+            id: "d/x".into(),
+            helpers: vec![
+                h("parsers", None, Some("claude-haiku-5-5")),
+                h("tests", Some("tests/a.rs"), None),
+            ],
+            parallel: 2,
+            stops: stops.clone(),
+        });
+        stops
+    }
+
+    fn screen(l: &Live) -> String {
+        let t = l.render(112, 44);
+        (0..t.rows).map(|r| t.row_text(r) + "\n").collect()
+    }
+
+    #[test]
+    fn helpers_show_their_model_and_running_cost() {
+        let mut l = live();
+        climbing(&mut l);
+        let usage = |index, model: Option<&str>, cost_usd, tokens, session_cost_usd| {
+            AgentEvent::HelperUsage {
+                id: "d/x".into(),
+                index,
+                model: model.map(str::to_string),
+                cost_usd,
+                tokens,
+                session_cost_usd,
+            }
+        };
+        l.on_agent_event(usage(0, Some("claude-haiku-5-5"), 0.012, 34_100, 1.012));
+        l.on_agent_event(usage(1, None, 0.25, 9_000, 1.262));
+        l.on_agent_event(usage(0, Some("claude-haiku-5-5"), 0.02, 50_000, 1.27));
+        let s = screen(&l);
+        for want in [
+            "$0.020 · 50k tok",
+            "$0.25 · 9k tok",
+            "· haiku-5-5",
+            "session $1.27",
+            "59.0k tokens",
+            "ctrl+k stop one",
+        ] {
+            assert!(s.contains(want), "no {want:?} in\n{s}");
+        }
+        // Nothing charged: tokens still show.
+        l.on_agent_event(usage(1, None, 0.0, 9_500, 1.27));
+        assert!(matches!(&l.s.dock, Dock::Summit(v) if v[1].spend == "10k tok"));
+        let r = |label: &str, model: Option<&str>, stopped| hal_core::HelperResult {
+            label: label.into(),
+            reason: if stopped {
+                EndReason::Interrupted
+            } else {
+                EndReason::Done
+            },
+            steps: 1,
+            changed: vec![],
+            cost_usd: 0.25,
+            tokens: 50_000,
+            model: model.map(str::to_string),
+            stopped,
+        };
+        l.on_agent_event(AgentEvent::HelpersFinished {
+            id: "d/x".into(),
+            results: vec![
+                r("parsers", Some("claude-haiku-5-5"), false),
+                r("tests", None, true),
+            ],
+            ms: 5_000,
+        });
+        let s = screen(&l);
+        for want in [
+            "2 helpers · 5s · $0.50 · 100k tok",
+            "✓ s1 parsers · $0.25 · 50k tok · claude-haiku-5-5",
+            "✓ s2 tests (you stopped it) · $0.25 · 50k tok",
+        ] {
+            assert!(s.contains(want), "no {want:?} in\n{s}");
+        }
+    }
+
+    #[test]
+    fn tab_and_ctrl_k_stop_one_helper_while_typing_and_from_its_prompt() {
+        let ctrl_k = KeyEvent {
+            modifiers: KeyModifiers::CONTROL,
+            ..key(KeyCode::Char('k'))
+        };
+        let mut l = live();
+        let stops = climbing(&mut l);
+        // A message half typed: ctrl+k alone stops nothing.
+        l.input.insert_str("then also");
+        l.on_key(ctrl_k);
+        assert!(stops.running(0) && stops.running(1));
+        l.on_key(key(KeyCode::Tab));
+        l.on_key(key(KeyCode::Tab));
+        assert!(screen(&l).contains("▸s2 tests"), "{}", screen(&l));
+        l.on_key(ctrl_k);
+        assert!(stops.running(0) && !stops.running(1));
+        assert_eq!(l.input.text, "then also");
+        assert!(screen(&l).contains("you stopped it"));
+        // Steps still in flight don't bring it back, and tab skips it.
+        l.on_agent_event(AgentEvent::HelperProgress {
+            id: "d/x".into(),
+            index: 1,
+            steps: 3,
+            tool: "bash".into(),
+            activity: "bash: ls".into(),
+        });
+        l.on_key(key(KeyCode::Tab));
+        l.on_key(key(KeyCode::Tab));
+        assert!(
+            matches!(&l.s.dock, Dock::Summit(v) if v[0].focused && v[1].activity == "you stopped it")
+        );
+
+        // From an approval prompt: the helper that asks.
+        let mut l = live();
+        let stops = climbing(&mut l);
+        let ask = |i: usize| {
+            let (tx, rx) = oneshot::channel();
+            let ev = AgentEvent::ApprovalNeeded {
+                id: format!("d/x/{i}/call"),
+                summary: "bash: make".into(),
+                reason: "helper: asks".into(),
+                detail: "make".into(),
+                grant: Grant {
+                    tool: "bash".into(),
+                    pattern: None,
+                },
+                reply: tx,
+            };
+            (ev, rx)
+        };
+        let (ev, mut rx) = ask(1);
+        l.on_agent_event(ev);
+        assert!(screen(&l).contains("ctrl+k stops this helper"));
+        l.on_key(ctrl_k);
+        assert!(stops.running(0) && !stops.running(1));
+        assert!(rx.try_recv().is_err(), "not approved");
+        assert!(matches!(l.s.dock, Dock::Summit(_)) && l.approval.is_none());
+        // A prompt it sent just before being stopped never shows.
+        l.on_agent_event(ask(1).0);
+        assert!(matches!(l.s.dock, Dock::Summit(_)));
+        l.on_agent_event(ask(0).0);
+        assert!(matches!(l.s.dock, Dock::Permission(_)));
     }
 
     #[test]

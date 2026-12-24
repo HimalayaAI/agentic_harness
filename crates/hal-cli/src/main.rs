@@ -9,6 +9,7 @@ mod eval;
 mod findings;
 mod gateway;
 mod headless;
+mod helper_lane;
 mod improve;
 mod jobs;
 mod mcp_cmd;
@@ -589,6 +590,21 @@ pub async fn build_provider(
     }
 }
 
+/// The role's say on where a model runs: a connection, or a local server.
+pub fn require_provider(
+    access: &access::Access,
+    connection: bool,
+    kind: Option<hal_providers::ProviderKind>,
+) -> Result<()> {
+    if connection {
+        access.require("eco", "running on a connection (--provider)")
+    } else if kind == Some(hal_providers::ProviderKind::OpenAiCompat) {
+        access.require("local_models", "running local models")
+    } else {
+        Ok(())
+    }
+}
+
 /// A provider for an OpenAI-compatible server at `base` (`.../v1`): Ollama's
 /// native API with an auto-tuned context window when it's Ollama and there's
 /// no key, else plain OpenAI-compatible.
@@ -789,11 +805,7 @@ pub async fn build_agent_with(
         Some(p) => p,
         None => build_provider(args, &cfg, !args.json).await?,
     };
-    if args.provider.is_some() {
-        access.require("eco", "running on a connection (--provider)")?;
-    } else if provider.kind() == hal_providers::ProviderKind::OpenAiCompat {
-        access.require("local_models", "running local models")?;
-    }
+    require_provider(&access, args.provider.is_some(), Some(provider.kind()))?;
 
     let mut sandbox = SandboxConfig::new(&ws);
     sandbox.enabled = !args.no_sandbox && cfg.sandbox.unwrap_or(true);
@@ -1098,6 +1110,15 @@ pub async fn build_agent_with(
             ));
         }
         o => bail!("unknown engine '{o}' (hal | claude-code)"),
+    }
+    // Read-only helpers on another model, if the user set one. Not for job
+    // runs: they carry their owner's identity, not this machine's.
+    if own_identity && agent.bridge.is_none() && agent.tools.get(hal_core::delegate::NAME).is_some()
+    {
+        match helper_lane::connect(args, &cfg, &access).await {
+            Ok(l) => agent.read_lane = l,
+            Err(note) => agent.notes.push(note),
+        }
     }
     if let Some(id) = agent.session_id() {
         if let Some(c) = &commons {

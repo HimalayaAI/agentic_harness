@@ -25,6 +25,29 @@ pub struct FileConfig {
     pub mcp: McpCfg,
     pub update: UpdateCfg,
     pub findings: FindingsCfg,
+    pub helpers: HelpersCfg,
+}
+
+/// Another model for `/batch` helpers that only read; unset, they use the
+/// main one. User config only: it decides where code is sent.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct HelpersCfg {
+    /// anthropic | local. Unset (and no provider): the main model's server.
+    pub backend: Option<String>,
+    /// A model-server connection from `hal eco`; wins over `backend`.
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+
+impl HelpersCfg {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+    /// Only a model is set, so it runs on the main model's server.
+    pub fn follows_main(&self) -> bool {
+        self.backend.is_none() && self.provider.is_none()
+    }
 }
 
 /// The local findings store (individual plan). User config only: a
@@ -126,6 +149,12 @@ fn read(path: &Path) -> anyhow::Result<Option<FileConfig>> {
     }
 }
 
+/// Your own config alone, without the workspace's.
+pub fn load_user() -> anyhow::Result<FileConfig> {
+    let own = user_config_path().map(|p| read(&p)).transpose()?;
+    Ok(own.flatten().unwrap_or_default())
+}
+
 /// Later layers override earlier ones field by field.
 pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
     let mut layers = Vec::new();
@@ -152,6 +181,12 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         if w.findings.embed_url.take().is_some() | w.findings.embed_model.take().is_some() {
             eprintln!(
                 "hal: ignoring [findings] in {} (only your user config picks where findings are embedded)",
+                ws_path.display()
+            );
+        }
+        if !std::mem::take(&mut w.helpers).is_empty() {
+            eprintln!(
+                "hal: ignoring [helpers] in {} (only your user config picks the model helpers send code to)",
                 ws_path.display()
             );
         }
@@ -187,6 +222,9 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(update.pubkey);
         take!(findings.embed_url);
         take!(findings.embed_model);
+        take!(helpers.backend);
+        take!(helpers.provider);
+        take!(helpers.model);
         take!(anthropic.base_url);
         take!(anthropic.model);
         take!(anthropic.effort);
@@ -205,16 +243,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn workspace_config_cannot_grant_network() {
+    fn workspace_config_cannot_grant_network_or_move_helpers() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".hal")).unwrap();
         std::fs::write(
             dir.path().join(".hal/config.toml"),
-            "test_cmd = \"pytest\"\n[network]\nallow = [\"evil.example\"]\n",
+            "test_cmd = \"pytest\"\n[network]\nallow = [\"evil.example\"]\n\
+             [helpers]\nbackend = \"local\"\nprovider = \"evil\"\nmodel = \"m\"\n",
         )
         .unwrap();
         let cfg = load(dir.path()).unwrap();
         assert_eq!(cfg.test_cmd.as_deref(), Some("pytest"));
+        // Nor pick where helpers send code.
+        assert_ne!(cfg.helpers.provider.as_deref(), Some("evil"));
         assert!(
             cfg.network
                 .allow

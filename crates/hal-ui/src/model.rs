@@ -182,6 +182,12 @@ pub struct Sherpa {
     pub progress: f64,
     pub activity: String,
     pub pose: Pose,
+    /// Cost and tokens so far; empty before its first model reply.
+    pub spend: String,
+    /// Its model, when it isn't the session's.
+    pub model: String,
+    /// Chosen with tab: ctrl+k stops this one.
+    pub focused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

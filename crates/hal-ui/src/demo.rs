@@ -323,6 +323,9 @@ pub fn sherpas(f: u32) -> Vec<Sherpa> {
         progress: p + f as f64 * 0.03,
         activity: s(act),
         pose,
+        spend: String::new(),
+        model: String::new(),
+        focused: false,
     };
     vec![
         sh(
