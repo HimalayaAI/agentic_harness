@@ -97,6 +97,8 @@ pub enum AgentEvent {
         helpers: Vec<HelperInfo>,
         /// How many run at once; the rest wait their turn.
         parallel: usize,
+        /// Stops one helper while the others go on.
+        stops: crate::delegate::HelperStops,
     },
     /// A helper started a tool call (`steps` so far, the call's summary).
     HelperProgress {
@@ -105,6 +107,18 @@ pub enum AgentEvent {
         steps: u32,
         tool: String,
         activity: String,
+    },
+    /// A helper's model answered: its totals so far. `session_cost_usd`
+    /// already includes every helper; the main agent's next `Usage` carries
+    /// the same total on.
+    HelperUsage {
+        id: String,
+        index: usize,
+        /// Its model, when it isn't the main one.
+        model: Option<String>,
+        cost_usd: f64,
+        tokens: u64,
+        session_cost_usd: f64,
     },
     HelpersFinished {
         id: String,
@@ -126,6 +140,10 @@ pub struct HelperInfo {
     pub task: String,
     /// The files it may change; empty for a read-only helper.
     pub files: Vec<String>,
+    /// Its model, when it isn't the main one.
+    pub model: Option<String>,
+    /// It starts once an earlier helper is done (one at a time on Ollama).
+    pub waits: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,6 +153,11 @@ pub struct HelperResult {
     pub steps: u32,
     pub changed: Vec<String>,
     pub cost_usd: f64,
+    pub tokens: u64,
+    /// Its model, when it wasn't the main one.
+    pub model: Option<String>,
+    /// The user stopped this one.
+    pub stopped: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

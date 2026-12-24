@@ -133,7 +133,13 @@ pub fn block_height_x(b: &Block, expand: bool) -> i32 {
         Block::Plan { items, .. } => 1 + items.len() as i32,
         Block::Diff(lines) => lines.len() as i32 + 2,
         Block::Text(lines) => lines.len() as i32,
-        Block::SummitDone { .. } => 2,
+        Block::SummitDone { sherpas, .. } => {
+            1 + if one_line(sherpas) {
+                1
+            } else {
+                sherpas.len() as i32
+            }
+        }
         Block::Card(_) => 16,
         Block::Notice { body, .. } => {
             if body.is_empty() {
@@ -284,6 +290,7 @@ pub fn draw_block_x(t: &mut Term, y: i32, b: &Block, frame: u32, yeti: bool, exp
             );
         }
         Block::SummitDone { note, sherpas } => {
+            let one = one_line(sherpas);
             let n = format!("  {note}");
             t.segs(
                 2,
@@ -299,13 +306,21 @@ pub fn draw_block_x(t: &mut Term, y: i32, b: &Block, frame: u32, yeti: bool, exp
                 .iter()
                 .enumerate()
                 .map(|(i, s)| {
-                    if i == 0 {
+                    if i == 0 || !one {
                         format!("✓ {} ", s.label)
                     } else {
                         format!("    ✓ {} ", s.label)
                     }
                 })
                 .collect();
+            if !one {
+                for (i, (l, s)) in labels.iter().zip(sherpas).enumerate() {
+                    let name = fit(&s.name, t.cols - 12);
+                    let segs = [(l.as_str(), LEAF_L, false, None), (&name, DIM, false, None)];
+                    t.segs(4, y + 1 + i as i32, &segs);
+                }
+                return;
+            }
             let mut segs: Vec<Seg> = vec![];
             for (l, s) in labels.iter().zip(sherpas) {
                 segs.push((l, LEAF_L, false, None));
@@ -325,6 +340,13 @@ pub fn draw_block_x(t: &mut Term, y: i32, b: &Block, frame: u32, yeti: bool, exp
             kit::toast(t, 2, y, t.cols - 4, tone, title, body);
         }
     }
+}
+
+/// Whether the finished sherpas fit on one row of the narrowest screen;
+/// otherwise each gets its own.
+fn one_line(sherpas: &[SherpaDone]) -> bool {
+    let w = |s: &SherpaDone| s.label.chars().count() + s.name.chars().count() + 7;
+    sherpas.iter().map(w).sum::<usize>() <= 78
 }
 
 fn pad(s: &str, w: usize, right: bool) -> String {
@@ -860,13 +882,24 @@ fn legend(t: &mut Term, y: i32, sherpas: &[Sherpa], lx: i32) {
         let p = s.progress.min(0.99);
         sprites::mini(t, lx - 3, yy);
         t.put(lx + 6, yy, &s.label, NAVY, Some(TURQ), true);
-        t.put(lx + 9, yy, &s.dataset, FG, None, false);
+        if s.focused {
+            t.put(lx + 5, yy, "▸", WHITE, None, true);
+            t.put(lx + 9, yy, &s.dataset, WHITE, None, true);
+        } else {
+            t.put(lx + 9, yy, &s.dataset, FG, None, false);
+        }
         let alt = format!("{} m", thousands((p * 8848.0) as i64));
-        t.segs(
+        let x = t.segs(
             lx + 6,
             yy + 1,
             &[("▲ ", TURQ, false, None), (&alt, WHITE, true, None)],
         );
+        if !s.model.is_empty() {
+            // The prefix every Claude model shares says nothing here.
+            let m = s.model.strip_prefix("claude-").unwrap_or(&s.model);
+            let m = fit(&format!(" · {m}"), t.cols - 2 - x);
+            t.put(x, yy + 1, &m, CYAN, None, false);
+        }
         let bw = 22;
         let n = (bw as f64 * p) as i32;
         t.put(lx + 6, yy + 2, &"━".repeat(n as usize), TURQ, None, false);
@@ -878,14 +911,13 @@ fn legend(t: &mut Term, y: i32, sherpas: &[Sherpa], lx: i32) {
             None,
             false,
         );
-        t.put(
-            lx + 6,
-            yy + 3,
-            &s.pose.info().verb.to_lowercase(),
-            CYAN,
-            None,
-            false,
-        );
+        // What it has spent, once it has; until then what it's doing.
+        if s.spend.is_empty() {
+            let verb = s.pose.info().verb.to_lowercase();
+            t.put(lx + 6, yy + 3, &verb, CYAN, None, false);
+        } else {
+            t.put(lx + 6, yy + 3, &s.spend, CYAN, None, false);
+        }
         let act: String = s.activity.chars().take(23).collect();
         t.put(lx + 6, yy + 4, &act, DIM, None, false);
     }

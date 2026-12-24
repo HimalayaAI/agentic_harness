@@ -856,12 +856,19 @@ impl hal_providers::Provider for Router {
             .unwrap_or_default();
         for (part, s) in &self.helpers {
             if first.contains(&format!("## Your part: {part}\n")) {
-                return s.send(req, on_delta).await;
+                let t = s.send(req, on_delta).await?;
+                if t.message.text() == HANG {
+                    std::future::pending::<()>().await;
+                }
+                return Ok(t);
             }
         }
         self.main.send(req, on_delta).await
     }
 }
+
+/// A helper's scripted reply that never arrives.
+const HANG: &str = "(hang)";
 
 struct Seen {
     events: Vec<String>,
@@ -1347,4 +1354,396 @@ fn batch_wording_does_not_change_the_route() {
     let p = delegate::batch_prompt(task);
     assert_eq!(delegate::user_task(&p), task);
     assert_ne!(routing::classify(task).0, routing::classify(&p).0);
+}
+
+/// `Router` as a local server under another label (Ollama, say).
+struct Labelled(&'static str, Router);
+
+#[async_trait::async_trait]
+impl hal_providers::Provider for Labelled {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::OpenAiCompat
+    }
+    fn label(&self) -> String {
+        self.0.into()
+    }
+    async fn send(
+        &self,
+        req: &hal_providers::ModelRequest,
+        on_delta: hal_providers::DeltaSink<'_>,
+    ) -> Result<hal_proto::AssistantTurn, hal_providers::ProviderError> {
+        self.1.send(req, on_delta).await
+    }
+}
+
+/// Run a turn, showing `watch` every event; it may answer or stop things.
+async fn watch_helpers(
+    agent: &mut Agent,
+    mut watch: impl FnMut(AgentEvent) + Send + 'static,
+) -> EndReason {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let watcher = tokio::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            watch(ev);
+        }
+    });
+    let cancel = CancellationToken::new();
+    let run = agent.run_turn("go", &tx, &cancel);
+    let r = tokio::time::timeout(std::time::Duration::from_secs(20), run)
+        .await
+        .expect("a stopped helper must not hold up the turn");
+    drop(tx);
+    watcher.await.unwrap();
+    r
+}
+
+type Shared<T> = Arc<std::sync::Mutex<T>>;
+
+#[tokio::test]
+async fn one_helper_stops_and_the_other_finishes_and_cost_is_counted_once() {
+    let router = Router {
+        main: Scripted::new(vec![
+            delegate_call(json!([
+                {"label":"alpha","brief":"Edit a.txt","files":["a.txt"]},
+                {"label":"beta","brief":"Read b.txt"}
+            ])),
+            turn("combined", &[]),
+        ]),
+        helpers: vec![
+            (
+                "alpha",
+                Scripted::new(vec![
+                    turn("", &[("read_file", json!({"path":"a.txt"}))]),
+                    turn(
+                        "",
+                        &[(
+                            "edit_file",
+                            json!({"path":"a.txt","old_string":"alpha","new_string":"half"}),
+                        )],
+                    ),
+                    turn(HANG, &[]),
+                    turn("Changed a.txt:1; the rest is open.", &[]),
+                ]),
+            ),
+            (
+                "beta",
+                Scripted::new(vec![
+                    turn("", &[("read_file", json!({"path":"b.txt"}))]),
+                    turn("b.txt says beta.", &[]),
+                ]),
+            ),
+        ],
+    };
+    let (dir, mut agent, _r) = helper_agent(router, Mode::AcceptEdits);
+    let totals: Shared<Vec<f64>> = Default::default();
+    let ends: Shared<Vec<HelperResult>> = Default::default();
+    let (t2, e2) = (totals.clone(), ends.clone());
+    let mut handle = delegate::HelperStops::default();
+    let r = watch_helpers(&mut agent, move |ev| match ev {
+        AgentEvent::HelpersStarted { stops, .. } => handle = stops,
+        AgentEvent::HelperProgress {
+            index: 0, steps: 2, ..
+        } => {
+            // Once the edit is in and it waits for the model.
+            let h = handle.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                assert!(h.stop(0));
+                assert!(!h.stop(0), "only once");
+                assert!(!h.stop(1), "beta already finished");
+            });
+        }
+        AgentEvent::HelperUsage {
+            session_cost_usd, ..
+        }
+        | AgentEvent::Usage {
+            session_cost_usd, ..
+        } => t2.lock().unwrap().push(session_cost_usd),
+        AgentEvent::HelpersFinished { results, .. } => *e2.lock().unwrap() = results,
+        _ => {}
+    })
+    .await;
+    assert_eq!(r, EndReason::Done);
+    let report = tool_results(&agent.messages[2])[0].1.clone();
+    for want in [
+        "1 of 2 helpers finished",
+        "The user stopped 'alpha': don't start that work again",
+        "## alpha: stopped by the user · 2 steps · changed a.txt",
+        "Changed a.txt:1; the rest is open.",
+        "## beta: done",
+    ] {
+        assert!(report.contains(want), "no {want:?} in {report}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "half\n"
+    );
+    let ends = ends.lock().unwrap();
+    assert!(ends[0].stopped && !ends[1].stopped);
+    // Every scripted reply costs the same: main 2, alpha 2 + its last
+    // report, beta 2. The total moves with each and never jumps.
+    let one = ends[1].cost_usd / 2.0;
+    assert!(one > 0.0);
+    assert_eq!(ends[1].tokens, 240);
+    let totals = totals.lock().unwrap();
+    assert_eq!(totals.len(), 7);
+    for (i, t) in totals.iter().enumerate() {
+        assert!((t - one * (i + 1) as f64).abs() < 1e-9, "{totals:?}");
+    }
+    assert!((agent.session_cost - one * 7.0).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn a_helper_waiting_for_approval_can_be_stopped() {
+    let edit = |f: &str, from: &str| {
+        Scripted::new(vec![
+            turn("", &[("read_file", json!({"path": f}))]),
+            turn(
+                "",
+                &[(
+                    "edit_file",
+                    json!({"path": f, "old_string": from, "new_string": "done"}),
+                )],
+            ),
+            turn("report", &[]),
+        ])
+    };
+    // Stop the one whose prompt is up, or the one queued behind it.
+    for stop_asking in [true, false] {
+        let router = Router {
+            main: Scripted::new(vec![
+                delegate_call(json!([
+                    {"label":"alpha","brief":"Edit a.txt","files":["a.txt"]},
+                    {"label":"beta","brief":"Edit b.txt","files":["b.txt"]}
+                ])),
+                turn("ok", &[]),
+            ]),
+            helpers: vec![
+                ("alpha", edit("a.txt", "alpha")),
+                ("beta", edit("b.txt", "beta")),
+            ],
+        };
+        let (dir, mut agent, _r) = helper_agent(router, Mode::Ask);
+        let mut handle = delegate::HelperStops::default();
+        let asked: Shared<Vec<usize>> = Default::default();
+        let a2 = asked.clone();
+        let r = watch_helpers(&mut agent, move |ev| match ev {
+            AgentEvent::HelpersStarted { stops, .. } => handle = stops,
+            AgentEvent::ApprovalNeeded { id, reply, .. } => {
+                let i: usize = id.split('/').nth(1).unwrap().parse().unwrap();
+                a2.lock().unwrap().push(i);
+                if a2.lock().unwrap().len() > 1 {
+                    let _ = reply.send(ApprovalAnswer::Once);
+                    return;
+                }
+                let h = handle.clone();
+                tokio::spawn(async move {
+                    // Let the other one queue for its prompt.
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    assert!(h.stop(if stop_asking { i } else { 1 - i }));
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    let _ = reply.send(ApprovalAnswer::Once);
+                });
+            }
+            _ => {}
+        })
+        .await;
+        assert_eq!(r, EndReason::Done);
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), if stop_asking { 2 } else { 1 });
+        let files = [("a.txt", "alpha\n"), ("b.txt", "beta\n")];
+        let stopped = if stop_asking { asked[0] } else { 1 - asked[0] };
+        for (i, (f, before)) in files.iter().enumerate() {
+            let now = std::fs::read_to_string(dir.path().join(f)).unwrap();
+            assert_eq!(now, if i == stopped { *before } else { "done\n" }, "{f}");
+        }
+        let report = tool_results(&agent.messages[2])[0].1.clone();
+        assert!(report.contains(": stopped by the user"), "{report}");
+        assert!(report.contains(": done"), "{report}");
+    }
+}
+
+#[tokio::test]
+async fn a_helper_waiting_for_its_slot_can_be_stopped() {
+    let router = Router {
+        main: Scripted::new(vec![
+            delegate_call(json!([
+                {"label":"alpha","brief":"Look"},
+                {"label":"beta","brief":"Look"}
+            ])),
+            turn("ok", &[]),
+        ]),
+        helpers: vec![
+            (
+                "alpha",
+                Scripted::new(vec![
+                    turn("Looking at a", &[("read_file", json!({"path":"a.txt"}))]),
+                    turn(HANG, &[]),
+                ]),
+            ),
+            ("beta", Scripted::new(vec![])),
+        ],
+    };
+    let none = Router {
+        main: Scripted::new(vec![]),
+        helpers: vec![],
+    };
+    let (_dir, mut agent, _r) = helper_agent(none, Mode::Ask);
+    agent.provider = Arc::new(Labelled("ollama · ctx 16K", router));
+    let waits: Shared<Vec<bool>> = Default::default();
+    let w2 = waits.clone();
+    let r = watch_helpers(&mut agent, move |ev| {
+        if let AgentEvent::HelpersStarted {
+            stops,
+            helpers,
+            parallel,
+            ..
+        } = ev
+        {
+            assert_eq!(parallel, 1);
+            *w2.lock().unwrap() = helpers.iter().map(|h| h.waits).collect();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                assert!(stops.stop(1));
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                assert!(stops.stop(0));
+            });
+        }
+    })
+    .await;
+    assert_eq!(r, EndReason::Done);
+    assert_eq!(*waits.lock().unwrap(), vec![false, true]);
+    let res = tool_results(&agent.messages[2]);
+    let report = &res[0].1;
+    assert!(!res[0].2, "stopping is not an error: {report}");
+    // A local model isn't asked for a last report: its last words and steps.
+    assert!(
+        report.contains("Looking at a\n(its last steps: read a.txt"),
+        "{report}"
+    );
+    assert!(
+        report.contains("## beta: stopped by the user · 0 steps\n(no report)"),
+        "{report}"
+    );
+}
+
+fn lane_agent(cheap: Labelled, main: Router) -> (tempfile::TempDir, Agent, Arc<Labelled>) {
+    let (dir, mut agent, _r) = helper_agent(main, Mode::AcceptEdits);
+    agent.cfg.retry.max_attempts = 1;
+    let cheap = Arc::new(cheap);
+    agent.read_lane = Some(delegate::HelperLane::new(
+        cheap.clone(),
+        "small-model".into(),
+        None,
+        true,
+    ));
+    (dir, agent, cheap)
+}
+
+#[tokio::test]
+async fn read_only_helpers_use_the_configured_model_and_writers_the_main_one() {
+    let main = Router {
+        main: Scripted::new(vec![
+            delegate_call(json!([
+                {"label":"alpha","brief":"Check a.txt","files":["a.txt"]},
+                {"label":"beta","brief":"Read b.txt"},
+                {"label":"gamma","brief":"Read a.txt"}
+            ])),
+            turn("ok", &[]),
+        ]),
+        helpers: vec![("alpha", Scripted::new(vec![turn("nothing to do", &[])]))],
+    };
+    let cheap = Labelled(
+        "ollama · ctx 16K",
+        Router {
+            main: Scripted::new(vec![]),
+            helpers: vec![
+                ("beta", Scripted::new(vec![turn("beta", &[])])),
+                ("gamma", Scripted::new(vec![turn("gamma", &[])])),
+            ],
+        },
+    );
+    let (_dir, mut agent, cheap) = lane_agent(cheap, main);
+    let ends: Shared<Vec<HelperResult>> = Default::default();
+    let e2 = ends.clone();
+    watch_helpers(&mut agent, move |ev| match ev {
+        AgentEvent::HelpersStarted {
+            helpers, parallel, ..
+        } => {
+            let m: Vec<_> = helpers.iter().map(|h| h.model.as_deref()).collect();
+            assert_eq!(m, [None, Some("small-model"), Some("small-model")]);
+            // Only the two on Ollama take turns.
+            let w: Vec<_> = helpers.iter().map(|h| h.waits).collect();
+            assert_eq!((parallel, w), (2, vec![false, false, true]));
+        }
+        AgentEvent::HelperUsage { index, model, .. } => assert_eq!(model.is_some(), index > 0),
+        AgentEvent::HelpersFinished { results, .. } => *e2.lock().unwrap() = results,
+        _ => {}
+    })
+    .await;
+    assert_eq!(ends.lock().unwrap().len(), 3);
+    assert!(
+        ends.lock()
+            .unwrap()
+            .iter()
+            .all(|r| r.reason == EndReason::Done)
+    );
+    assert_eq!(
+        cheap.1.helpers[0].1.requests.lock().unwrap()[0].model,
+        "small-model"
+    );
+    let report = tool_results(&agent.messages[2])[0].1.clone();
+    assert!(
+        report.contains("## beta: done · 0 steps · on small-model"),
+        "{report}"
+    );
+    assert!(report.contains("## alpha: done · 0 steps\n"), "{report}");
+    // Another main model: a lane that only named a model goes with the old one.
+    let p = agent.provider.clone();
+    agent.set_provider(p, "other".into());
+    assert!(agent.read_lane.is_none());
+}
+
+#[tokio::test]
+async fn an_unreachable_helper_model_is_reported_once_and_the_main_one_used() {
+    let two = json!([{"label":"beta","brief":"Read"},{"label":"gamma","brief":"Read"}]);
+    let script = || Scripted::new(vec![turn("read it", &[]), turn("read it again", &[])]);
+    let main = Router {
+        main: Scripted::new(vec![
+            delegate_call(two.clone()),
+            delegate_call(two),
+            turn("ok", &[]),
+        ]),
+        helpers: vec![("beta", script()), ("gamma", script())],
+    };
+    // Every request to it fails.
+    let cheap = Labelled(
+        "small",
+        Router {
+            main: Scripted::new(vec![]),
+            helpers: vec![],
+        },
+    );
+    let (_dir, mut agent, cheap) = lane_agent(cheap, main);
+    let notes: Shared<Vec<String>> = Default::default();
+    let n2 = notes.clone();
+    let r = watch_helpers(&mut agent, move |ev| {
+        if let AgentEvent::Notice { text, .. } = ev {
+            n2.lock().unwrap().push(text);
+        }
+    })
+    .await;
+    assert_eq!(r, EndReason::Done);
+    let notes = notes.lock().unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("couldn't use small-model"), "{notes:?}");
+    assert_eq!(cheap.1.main.requests.lock().unwrap().len(), 2);
+    for (m, want) in [(2, "read it"), (4, "read it again")] {
+        let report = tool_results(&agent.messages[m])[0].1.clone();
+        assert!(
+            report.starts_with("2 of 2") && report.contains(want),
+            "{report}"
+        );
+        assert!(!report.contains("small-model"), "{report}");
+    }
 }

@@ -469,7 +469,8 @@ async fn execute(
                         match &ev {
                             AgentEvent::ApprovalNeeded { .. } | AgentEvent::EscalationNeeded { .. } => {}
                             AgentEvent::AssistantDone { text: t } => text = t.clone(),
-                            AgentEvent::Usage { session_cost_usd, .. } => cost = *session_cost_usd,
+                            AgentEvent::Usage { session_cost_usd, .. }
+                            | AgentEvent::HelperUsage { session_cost_usd, .. } => cost = *session_cost_usd,
                             AgentEvent::TurnEnded { reason, detail, facts } => {
                                 end = Some((*reason, detail.clone(), serde_json::to_value(facts).unwrap_or(Value::Null)));
                             }
