@@ -115,10 +115,15 @@ impl Grant {
     pub fn describe(&self) -> String {
         match &self.pattern {
             Some(p) if self.tool == "web_read" => format!("web pages on {p}"),
+            Some(p) if searches(&self.tool) => format!("searches on {p}"),
             Some(p) => format!("{} `{}`", self.tool, p),
             None => format!("all {} calls", self.tool),
         }
     }
+}
+
+fn searches(tool: &str) -> bool {
+    matches!(tool, "paper_search" | "web_search")
 }
 
 /// What the policy needs to know about one call.
@@ -214,8 +219,13 @@ impl Policy {
             if self.grants.iter().any(|g| g.matches(call)) {
                 return Decision::Allow;
             }
+            let what = if searches(&call.tool) {
+                "these words"
+            } else {
+                "this address"
+            };
             return Decision::Ask {
-                reason: format!("sends this address to {h} and reads the answer"),
+                reason: format!("sends {what} to {h} and reads the answer"),
             };
         }
 

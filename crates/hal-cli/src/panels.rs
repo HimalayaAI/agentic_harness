@@ -174,6 +174,13 @@ impl CliPanels {
                 crate::study::find(id)?.request_stop()?;
                 format!("stopping {id}; what it has is kept")
             }
+            "write a report" => {
+                let (md, bib) = crate::study::report::write(
+                    &crate::study::find(id)?,
+                    &self.ws.join(format!("study-{id}.md")),
+                )?;
+                format!("wrote {} and {}", md.display(), bib.display())
+            }
             "forget it" => {
                 crate::study::forget(id)?;
                 format!("forgot {id}")
@@ -217,10 +224,13 @@ impl CliPanels {
                     ),
                 ]
             } else {
-                vec![item(
-                    "forget it",
-                    Some("Delete this study's record? A saved finding stays.".into()),
-                )]
+                vec![
+                    item("write a report", None),
+                    item(
+                        "forget it",
+                        Some("Delete this study's record? A saved finding stays.".into()),
+                    ),
+                ]
             };
             sections.push(s.row_with(
                 vec![cell("› actions", Tone::Accent)],
@@ -236,6 +246,10 @@ impl CliPanels {
             sections,
             hints: vec![
                 hint("/study <question>", "start one"),
+                hint(
+                    "/study --papers <question>",
+                    "search papers too (--web: the web)",
+                ),
                 hint("hal study --help", "limits, connection tools, sites"),
             ],
         }

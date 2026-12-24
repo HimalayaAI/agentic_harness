@@ -205,13 +205,36 @@ hal study "How does this repo handle retries, and what does https://example.com/
 
 HAL splits the question, and for each part first opens the files that hold the question's own words. Then a fresh agent that can only read collects more evidence: files, read-only shell commands in the sandbox, your saved findings, pages, and the connection tools you name with `--allow-tool` (at most `--tool-calls` calls). HAL keeps every result word for word. The model then has to quote what it claims:
 
-- **HAL looks up each quote in the source it names.** Only white space may differ. A claim without a quote HAL found is listed under "Not backed by a source".
-- **A second request checks each claim**, seeing only the claim and the quoted passage. What the passage doesn't support, or contradicts, is listed as that.
-- **The answer uses supported claims only**, with numbered sources (path, line and commit, address, command or tool). A matching file that no claim mentions is asked about on its own, because small models tend to drop what doesn't fit. Conflicts between claims are checked pair by pair and shown, and so are parts nobody answered. It says so when everything rests on one source or on second-hand claims.
+- **HAL looks up each quote in the source it names.** Only white space may differ. If the model named the wrong source but the quote is in another one, HAL cites the one that has it. A claim without a quote HAL found is listed under "Not backed by a source".
+- **A second request checks each claim**, seeing only the claim and the quoted passage. When a question is about something named after a person ("Naismith's rule"), a passage that never mentions it doesn't count, so namesakes don't slip in. What the passage doesn't support, or contradicts, is listed as that.
+- **The answer uses supported claims only**, with numbered sources (path, line and commit, address, paper and page, command or tool). A matching file that no claim mentions is asked about on its own, because small models tend to drop what doesn't fit. Conflicts between claims are checked pair by pair and shown, and so are parts nobody answered. It says so when everything rests on one source or on second-hand claims.
 
 This proves that a quote exists, not that its source is right, and the check is itself a model's. So on the individual plan the answer is saved as an unverified finding; `hal findings verify` is yours. `ctrl+c`, or stop in the `/study` panel, keeps what is there. `hal study` lists studies, `--show ID` shows one. Limits: `--max-usd`, `--steps` (model calls), `--minutes`. A study started with `/study` uses the model HAL was started with, not one picked later with `/model`.
 
-**Web pages.** `web_read` reads one public https page as text, in sessions and studies. HAL asks once per site and shows the full address, because an address can carry data out. Unattended runs only reach sites given with `--allow-domain` (or `network.allow` in your user config); a study also reads addresses written in the question. Private, loopback, link-local and metadata addresses are refused after DNS and on every redirect, and a redirect to another site is asked for separately. It sends no cookies or keys, refuses addresses that carry what looks like a secret, and doesn't use a proxy. HAL has no web search: pages come from you or from your MCP servers.
+**Web pages.** `web_read` reads one public https page as text, in sessions and studies. HAL asks once per site and shows the full address, because an address can carry data out. Unattended runs only reach sites given with `--allow-domain` (or `network.allow` in your user config); a study also reads addresses written in the question. Private, loopback, link-local and metadata addresses are refused after DNS and on every redirect, and a redirect to another site is asked for separately. It sends no cookies or keys, refuses addresses that carry what looks like a secret, and doesn't use a proxy. A page can be a PDF.
+
+**Papers and web search.** `paper_search` looks in arXiv and OpenAlex, and `web_search` in the engine you choose. In a session HAL asks first and shows the words it would send, because they leave your machine. Studies search only when told to:
+
+```sh
+hal study --papers "How does slope change hiking speed?" --report slope.md   # also writes slope.bib
+hal study --web "Who worked out Naismith's rule?"
+hal study --show ID --report slope.md                                        # a report of an earlier one
+```
+
+- The model turns your question into one or two short searches, without seeing any of your files. The exact words are printed and listed with the answer.
+- `--papers` reads the abstracts of the best matches and up to two full papers per part, from arXiv only. Quotes name the page. Papers marked as retracted are left out, and the answer says so.
+- `--web` reads the top three pages. Without setup it searches the English Wikipedia only. For the whole web, use your own SearXNG server (its settings must allow the `json` format) or a Brave Search key:
+
+  ```toml
+  [search]                      # ~/.config/hal/config.toml only; ignored in a repo's config
+  engine = "searxng"            # or "brave", with the key in BRAVE_API_KEY
+  url = "http://127.0.0.1:8888"
+  ```
+
+- `--report FILE.md` writes the answer, the quotes, what wasn't established, what was searched, and references with a BibTeX file. Code puts it together from the checked record; no model writes any of it, so it can't invent a reference. "Write a report" in the `/study` panel does the same.
+- OpenAlex works without a key, with a small shared daily limit; set `OPENALEX_API_KEY` for your own.
+
+**PDFs** are read with `pdftotext` (package `poppler` or `poppler-utils`) in a sandbox of its own, without network or your files. That needs bubblewrap. `read_file` opens PDFs in the workspace too, and studies search them. Scanned pages have no text and can't be read.
 
 ## HAL improves itself: `/improve`
 

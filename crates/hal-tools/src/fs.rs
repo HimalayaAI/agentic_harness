@@ -43,7 +43,7 @@ impl ReadFile {
     pub fn new() -> Self {
         Self(spec(
             "read_file",
-            "Read a text file, with line numbers. Reads 400 lines from `offset` (1-based) by default; \
+            "Read a text file, with line numbers, or a PDF, where offset and limit count pages. Reads 400 lines from `offset` (1-based) by default; \
              use offset/limit to page through large files. Read a file before editing it: edits are \
              rejected for files you haven't read since they last changed.",
             json!({"type":"object","additionalProperties":false,"required":["path"],"properties":{
@@ -107,6 +107,26 @@ impl Tool for ReadFile {
             }
             Err(e) => return ToolOutput::err("IO_ERROR", e.to_string(), ""),
         };
+        if crate::pdf::is_pdf(&bytes) {
+            let got = tokio::task::spawn_blocking(move || crate::pdf::pages(&bytes)).await;
+            return match got.unwrap_or_else(|_| Err("the PDF reader failed".into())) {
+                Err(e) => ToolOutput::err("PDF", e, "go on without it"),
+                Ok(p) if offset > p.len() => {
+                    ToolOutput::err("NO_PAGE", format!("it has {} pages", p.len()), "")
+                }
+                Ok(p) => {
+                    let mut out = crate::pdf::paged(&p, offset, limit);
+                    let last = (offset - 1).saturating_add(limit).min(p.len());
+                    if offset > 1 || last < p.len() {
+                        out.push_str(&format!(
+                            "[showing pages {offset}-{last} of {}; use offset/limit for more]\n",
+                            p.len()
+                        ));
+                    }
+                    ToolOutput::ok(cap_output(&out, self.0.max_result_tokens, ctx, "read"))
+                }
+            };
+        }
         if bytes.iter().take(8000).any(|&b| b == 0) {
             return ToolOutput::err(
                 "BINARY_FILE",

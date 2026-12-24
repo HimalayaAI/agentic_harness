@@ -160,6 +160,7 @@ pub const HELP: &str = "commands
   /batch <task>             split a task across helpers that run in parallel
   /research <goal>          improve a score over many tries, unattended
   /study <question>         answer a question from checked sources
+                            (--papers, --web: search online too)
   /improve                  practise on test cases, tune HAL's lessons
   /case                     keep the last turn that taught HAL something
   /skills /chiya            skills, background jobs
@@ -844,11 +845,18 @@ impl Live {
                     }
                     self.s.blocks.push(Block::Text(lines));
                 }
-                // A web address, in full: the card would cut it short, and
-                // it can carry data out.
+                // A web address or the words of a search, in full: the card
+                // would cut them short, and they can carry data out.
                 let page = summary
                     .rfind("read web page ")
-                    .map(|i| summary[i + "read web page ".len()..].to_string());
+                    .map(|i| summary[i + "read web page ".len()..].to_string())
+                    .or_else(|| {
+                        let search = ["search papers for ", "search Wikipedia for "]
+                            .iter()
+                            .chain(&["search SearXNG for ", "search Brave Search for "])
+                            .any(|s| summary.contains(s));
+                        search.then(|| summary.clone())
+                    });
                 if let Some(url) = &page {
                     let url: Vec<char> = url.chars().collect();
                     self.s.blocks.push(Block::Text(

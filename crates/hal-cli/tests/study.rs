@@ -279,12 +279,14 @@ async fn only_checked_quotes_become_sources() {
         "{out}"
     );
     assert!(claims.contains("three retries") && !claims.contains("back off"));
+    // The model named docs/retry.md; the quote is in the code, and that is cited.
+    assert!(claims.contains("- Right text, wrong source. [3]"), "{out}");
+    assert!(under(&out, "Sources\n").contains("[3] src/retry.rs:1"));
     let no = under(&out, "Not supported by");
     assert!(no.contains("back off") && no.contains("nothing about backing off"));
     let reasoned = under(&out, "Not backed by a source");
     for want in [
         "turned off. (the quote isn't in the source)",
-        "wrong source. (the quote isn't",
         "enough. (no quote",
     ] {
         assert!(reasoned.contains(want), "{want}: {out}");

@@ -887,6 +887,15 @@ pub async fn build_agent_with(
             headless.then(|| domains.clone()),
         )));
     }
+    // Searches ask each time, so somebody has to be there. `hal study` does
+    // its own, when told to.
+    if access.can("tools.web") && !guest && !headless {
+        extra.push(std::sync::Arc::new(hal_tools::search::Search::papers()));
+        match cfg.search.engine() {
+            Ok(e) => extra.push(std::sync::Arc::new(hal_tools::search::Search::web(e))),
+            Err(e) => eprintln!("hal: no web search: {e:#}"),
+        }
+    }
     // MCP servers (only tools whose pins hold) and the user's connections
     // (hal eco): list / ask / fetch.
     let follow = connections::Follow::new(&ws, &access);

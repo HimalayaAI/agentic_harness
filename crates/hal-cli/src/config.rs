@@ -27,6 +27,37 @@ pub struct FileConfig {
     pub findings: FindingsCfg,
     pub improve: ImproveCfg,
     pub helpers: HelpersCfg,
+    pub search: SearchCfg,
+}
+
+/// `web_search`. User config only: it decides where your words are sent.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct SearchCfg {
+    /// wikipedia (default) | searxng | brave (key in BRAVE_API_KEY).
+    pub engine: Option<String>,
+    /// Your SearXNG server, e.g. http://127.0.0.1:8888.
+    pub url: Option<String>,
+}
+
+impl SearchCfg {
+    pub fn engine(&self) -> anyhow::Result<hal_tools::search::Engine> {
+        use hal_tools::search::Engine;
+        Ok(match (self.engine.as_deref(), &self.url) {
+            (Some("searxng") | None, Some(u)) => Engine::SearxNg(u.clone()),
+            (Some("wikipedia") | None, _) => Engine::Wikipedia,
+            (Some("searxng"), None) => {
+                anyhow::bail!("search.engine = \"searxng\" needs search.url")
+            }
+            (Some("brave"), _) => match std::env::var("BRAVE_API_KEY") {
+                Ok(k) if !k.is_empty() => Engine::Brave(k),
+                _ => anyhow::bail!("search.engine = \"brave\" needs a key in BRAVE_API_KEY"),
+            },
+            (Some(o), _) => {
+                anyhow::bail!("search.engine is wikipedia, searxng or brave, not '{o}'")
+            }
+        })
+    }
 }
 
 /// `hal improve`.
@@ -215,6 +246,7 @@ fn from_repo(w: FileConfig, own: &FileConfig) -> (FileConfig, Vec<&'static str>)
         "findings",
     );
     drop(!w.helpers.is_empty(), "helpers");
+    drop(w.search != SearchCfg::default(), "search");
     // It may turn the offers off for itself, not back on for you.
     drop(w.improve.offer_cases == Some(true), "improve.offer_cases");
     let kept = FileConfig {
@@ -304,6 +336,8 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(helpers.backend);
         take!(helpers.provider);
         take!(helpers.model);
+        take!(search.engine);
+        take!(search.url);
         take!(anthropic.base_url);
         take!(anthropic.model);
         take!(anthropic.effort);

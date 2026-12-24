@@ -127,7 +127,7 @@ pub const FUNCTIONS: &[Function] = &[
         "tools.web",
         "tools",
         "Network access",
-        "Let sandboxed commands reach allowlisted domains, and read web pages you approve (web_read)",
+        "Let sandboxed commands reach allowlisted domains, and read web pages and search papers and the web when you approve (web_read, paper_search, web_search)",
         Client,
         [O, O, F, H],
     ),

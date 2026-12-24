@@ -13,13 +13,13 @@ use std::sync::{Arc, Mutex};
 /// A quote shorter than this proves nothing.
 const MIN_QUOTE: usize = 8;
 /// Text around a quote that the second reader sees, in bytes each way.
-const AROUND: usize = 400;
+const AROUND: usize = 700;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Source {
     pub id: String,
     pub tool: String,
-    /// "git_blob", "file", "url", "command", "tool" or "finding".
+    /// "git_blob", "file", "url", "command", "tool", "finding" or "paper".
     pub kind: String,
     /// The path, address, command or call.
     pub origin: String,
@@ -32,6 +32,9 @@ pub struct Source {
     /// Somebody's claim (a model, a saved finding), not the thing itself.
     #[serde(default)]
     pub second_hand: bool,
+    /// What is known about a paper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<Box<hal_tools::search::Paper>>,
     /// What the call itself said; repeating it proves nothing.
     pub asked: String,
     /// The result, word for word.
@@ -63,7 +66,23 @@ impl Source {
         }
         let mut nums = vec![];
         let mut out = String::new();
+        // A PDF: its markers say which page each line is on.
+        let paged = lines
+            .first()
+            .is_some_and(|l| hal_tools::pdf::page_of(l).is_some());
+        let mut page = None;
         for l in lines {
+            if paged {
+                match hal_tools::pdf::page_of(l) {
+                    Some(p) => page = Some(p),
+                    None => {
+                        nums.push(page);
+                        out.push_str(l);
+                        out.push('\n');
+                    }
+                }
+                continue;
+            }
             let (n, l) = match (self.tool.as_str(), l.split_once('\t')) {
                 ("read_file", Some((n, rest))) if n.trim().parse::<usize>().is_ok() => {
                     (n.trim().parse().ok(), rest)
@@ -110,8 +129,30 @@ impl Source {
         })
     }
 
+    /// Whether `line` counts pages.
+    fn paged(&self) -> bool {
+        self.text
+            .lines()
+            .take(3)
+            .any(|l| hal_tools::pdf::page_of(l).is_some())
+    }
+
+    /// "p. 3" or "line 3".
+    pub fn place(&self, line: Option<usize>) -> Option<String> {
+        match line {
+            Some(l) if self.paged() => Some(format!("p. {l}")),
+            Some(l) => Some(format!("line {l}")),
+            None if self.kind == "paper" => Some("abstract".into()),
+            None => None,
+        }
+    }
+
     pub fn label(&self, line: Option<usize>) -> String {
         let mut s = match line {
+            Some(l) if self.paged() => format!("{}, p. {l}", self.origin),
+            None if self.kind == "paper" && !self.paged() => {
+                format!("{}, abstract", self.origin)
+            }
             Some(l) => format!("{}:{l}", self.origin),
             None if self.kind == "command" => format!("`{}`", self.origin),
             None => self.origin.clone(),
@@ -256,7 +297,6 @@ pub fn keep(rec: &Shared, tool: &str, input: &Value, text: &str, ctx: &ToolCtx) 
     {
         return;
     }
-    s.id = format!("S{}", r.sources.len() + 1);
     let dir = ctx.artifacts_dir.display().to_string();
     if let Some(i) = text.find(&dir) {
         let path = text[i..].split([';', ' ', '\n']).next().unwrap_or_default();
@@ -265,6 +305,29 @@ pub fn keep(rec: &Shared, tool: &str, input: &Value, text: &str, ctx: &ToolCtx) 
             r.whole.push((name.to_string_lossy().into_owned(), n));
         }
     }
+    add(&mut r, s);
+}
+
+/// Keep a paper's abstract or its full text, by page.
+pub fn keep_paper(rec: &Shared, p: &hal_tools::search::Paper, text: &str) {
+    let mut title = p.title.clone();
+    if title.chars().count() > 90 {
+        title = crate::eco::trunc(&title, 90);
+    }
+    let s = Source {
+        tool: hal_tools::search::PAPERS.into(),
+        kind: "paper".into(),
+        origin: format!("{}, {title}, {}", p.short(), p.url),
+        pinned: hash(text),
+        text: text.into(),
+        paper: Some(Box::new(p.clone())),
+        ..Default::default()
+    };
+    add(&mut rec.lock().unwrap(), s);
+}
+
+fn add(r: &mut Record, mut s: Source) {
+    s.id = format!("S{}", r.sources.len() + 1);
     if let Some(p) = &r.file {
         use std::io::Write;
         let f = std::fs::OpenOptions::new()
