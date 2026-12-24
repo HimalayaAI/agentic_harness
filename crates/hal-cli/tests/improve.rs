@@ -146,9 +146,13 @@ async fn practises_keeps_what_helps_and_waits_for_a_person() {
         "0.200000 → 1.000000",
         "no worse on cases it never saw",
         "the target",
+        "scoring the current playbook",
+        "round 3: it looks better, scoring it again",
     ] {
         assert!(out.contains(want), "no {want:?} in:\n{out}");
     }
+    // The log says each step once, not every case.
+    assert_eq!(out.matches("scoring the current playbook").count(), 1);
     // Nothing changes until a person adopts it.
     let lessons = h.join("c/hal/playbooks/fake.md");
     assert!(!lessons.exists());

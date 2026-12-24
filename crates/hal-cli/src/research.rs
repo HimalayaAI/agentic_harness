@@ -14,6 +14,7 @@
 
 use crate::RunArgs;
 use crate::improve::{self, Suite};
+use crate::progress::{self, Console, Step as Doing, Times, unix};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use hal_core::EndReason;
@@ -33,6 +34,8 @@ use std::time::{Duration, Instant};
 pub const TOOL: &str = "research_start";
 /// Errors in a row (provider down, bad model) before the run gives up.
 const MAX_ERRORS: u32 = 3;
+/// The unit that stands for one round's thinking and editing.
+const IDEA: &str = "idea";
 
 // ------------------------------------------------------------------- spec
 
@@ -426,6 +429,11 @@ pub struct State {
     /// What it's doing now.
     #[serde(default)]
     pub now: String,
+    /// How far that is, and what earlier steps took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step: Option<Doing>,
+    #[serde(default, skip_serializing_if = "Times::is_empty")]
+    times: Times,
 }
 
 pub struct Run {
@@ -435,6 +443,10 @@ pub struct Run {
     pub attempts: Vec<Attempt>,
     /// What the last scoring spent and got wrong, until the loop takes it.
     tally: Mutex<Tally>,
+    /// The step under way and the times measured so far. `save` puts them
+    /// in the state, where other processes read them.
+    meter: Mutex<(Option<Doing>, Times)>,
+    console: Console,
 }
 
 #[derive(Default)]
@@ -746,6 +758,8 @@ impl Run {
             spec,
             attempts: vec![],
             tally: Default::default(),
+            meter: Default::default(),
+            console: Default::default(),
         };
         let made = (|| {
             let (w, s) = (r.work(), r.score_tree());
@@ -788,9 +802,11 @@ impl Run {
             std::fs::read_to_string(dir.join(n))
                 .with_context(|| format!("{}", dir.join(n).display()))
         };
+        let mut state: State = serde_json::from_str(&read("state.json")?)?;
+        let meter = (state.step.take(), std::mem::take(&mut state.times));
         Ok(Self {
             spec: toml::from_str(&read("spec.toml")?)?,
-            state: serde_json::from_str(&read("state.json")?)?,
+            state,
             attempts: read("attempts.jsonl")
                 .unwrap_or_default()
                 .lines()
@@ -798,24 +814,124 @@ impl Run {
                 .collect(),
             dir: dir.to_path_buf(),
             tally: Default::default(),
+            meter: Mutex::new(meter),
+            console: Default::default(),
         })
     }
 
-    fn save(&self) -> Result<()> {
+    pub(crate) fn save(&self) -> Result<()> {
+        let mut s = self.state.clone();
+        (s.step, s.times) = self.meter.lock().unwrap().clone();
+        if let Some(d) = &s.step {
+            s.now = d.what.clone();
+        }
         write(
             &self.dir.join("state.json"),
-            &serde_json::to_string_pretty(&self.state)?,
+            &serde_json::to_string_pretty(&s)?,
         )
     }
 
-    fn now(&mut self, what: impl Into<String>) -> Result<()> {
-        self.state.now = what.into();
-        eprintln!(
+    /// The units one scoring pass is made of.
+    fn units(&self, held_out: bool) -> Vec<String> {
+        match (&self.spec.suite, held_out) {
+            (Some(s), _) => s.units(held_out),
+            (None, false) => vec!["score".into()],
+            (None, true) => vec!["held-score".into()],
+        }
+    }
+
+    /// Say what comes now: `passes` scoring passes.
+    fn scoring(&self, what: &str, held_out: bool, passes: u32) -> Result<()> {
+        let (unit, parallel) = match &self.spec.suite {
+            Some(s) => ("case", s.parallel),
+            None => ("run", 1),
+        };
+        self.begin(Doing::new(
+            what,
+            unit,
+            &self.units(held_out),
+            passes as usize,
+            parallel,
+        ))
+    }
+
+    fn begin(&self, d: Doing) -> Result<()> {
+        self.console.say(&format!(
             "{}  {}",
             chrono::Local::now().format("%H:%M:%S"),
-            self.state.now
-        );
+            d.what
+        ));
+        self.meter.lock().unwrap().0 = Some(d);
         self.save()
+    }
+
+    pub fn unit_started(&self, unit: &str) {
+        if let Some(d) = &mut self.meter.lock().unwrap().0 {
+            d.start(unit, unix());
+        }
+        // Only the display depends on it.
+        let _ = self.save();
+    }
+
+    /// `measured`: it ran as it should, so its time says something.
+    pub fn unit_ended(&self, unit: &str, measured: bool) {
+        {
+            let mut m = self.meter.lock().unwrap();
+            let took = m.0.as_mut().and_then(|d| d.finish(unit, unix()));
+            if let Some(t) = took.filter(|_| measured) {
+                let e = m.1.entry(unit.into()).or_default();
+                *e = (e.0 + 1, e.1 + t);
+            }
+        }
+        let _ = self.save();
+        self.console.update(|| self.doing());
+    }
+
+    /// What it's doing, how far that is, and how long it still takes.
+    pub fn doing(&self) -> String {
+        let m = self.meter.lock().unwrap();
+        match &m.0 {
+            Some(d) => d.line(&m.1, unix()),
+            None => self.state.now.clone(),
+        }
+    }
+
+    /// A rough time for the whole run, once a round was measured.
+    pub fn outlook(&self) -> Option<String> {
+        let m = self.meter.lock().unwrap();
+        let (d, times) = (m.0.as_ref()?, &m.1);
+        self.state.base_score?;
+        let round = self.attempts.len() as u32 + 1;
+        if d.last || round > self.spec.rounds {
+            return None;
+        }
+        let parallel = self.spec.suite.as_ref().map_or(1, |s| s.parallel);
+        let pass = progress::pass(times, &self.units(false), parallel)?;
+        let idea = progress::expect(times, IDEA)?;
+        let again = f64::from(self.spec.repeats);
+        // This round still has to be scored, or (as a winner) scored again.
+        let here = if d.unit.is_empty() {
+            again
+        } else {
+            again - 1.0
+        };
+        let one = idea + again * pass;
+        let mut left =
+            d.left(times, unix())? + here * pass + f64::from(self.spec.rounds - round) * one;
+        if let Some(h) = self.spec.hours {
+            // Out of time still finishes the round.
+            left = left.min((h * 3600.0 - self.state.secs).max(0.0) + one);
+        }
+        Some(format!(
+            "whole run: {} more if all {} rounds run{}; it may end sooner",
+            progress::about(left),
+            self.spec.rounds,
+            if self.spec.confirm.is_some() {
+                ", plus the held-out check"
+            } else {
+                ""
+            }
+        ))
     }
 
     // Unique names: git names a worktree's metadata after its folder.
@@ -875,6 +991,7 @@ impl Run {
         let stop = async {
             while !self.stop_wanted() {
                 tokio::time::sleep(Duration::from_millis(500)).await;
+                self.console.update(|| self.doing());
             }
         };
         tokio::select! {
@@ -987,7 +1104,13 @@ impl Run {
                 .map_err(|e| format!("{e:#}"))?;
             v.push(match &self.spec.suite {
                 Some(s) => self.score_suite(s, held_out).await?,
-                None => self.score_once(cmd, held_out).await?,
+                None => {
+                    let unit = &self.units(held_out)[0];
+                    self.unit_started(unit);
+                    let r = self.score_once(cmd, held_out).await;
+                    self.unit_ended(unit, r.is_ok());
+                    r?
+                }
             });
         }
         Ok(v)
@@ -1183,6 +1306,8 @@ impl Run {
         self.state.status = status;
         self.state.reason = reason;
         self.state.now.clear();
+        self.meter.lock().unwrap().0 = None;
+        self.console.clear();
         let won = self.state.best_commit != self.state.base_commit;
         self.clean_up(won);
         self.save()
@@ -1197,8 +1322,15 @@ impl Run {
         let stopped = || Ok((Status::Stopped, "you stopped it".to_string()));
         let (cmd, n) = (self.spec.score.clone(), self.spec.repeats);
         if self.state.base_score.is_none() {
-            self.now(format!("scoring the unchanged code {n} times"))?;
             // At least twice: one run says nothing about noise.
+            self.scoring(
+                match self.spec.suite {
+                    Some(_) => "scoring the current playbook",
+                    None => "scoring the unchanged code",
+                },
+                false,
+                n.max(2),
+            )?;
             let base = self.state.base_commit.clone();
             let v = match self.or_stop(self.score(&base, &cmd, false, n.max(2))).await {
                 Step::Stop => return stopped(),
@@ -1262,7 +1394,16 @@ impl Run {
                     format!("the model failed {errors} times in a row: {why}"),
                 ));
             }
-            self.now(format!("round {round}: trying an idea"))?;
+            self.begin(Doing::new(
+                &match self.spec.suite {
+                    Some(_) => format!("round {round}: writing a new playbook"),
+                    None => format!("round {round}: trying an idea"),
+                },
+                "",
+                &[IDEA.into()],
+                1,
+                1,
+            ))?;
             let t = Instant::now();
             self.reset(&self.work(), &self.state.best_commit)?;
             let (mut a, commit) = match self.round(who, round, left).await? {
@@ -1282,7 +1423,12 @@ impl Run {
             } else {
                 0
             };
-            eprintln!("          {}: {} {}", a.outcome.label(), a.change, a.detail);
+            self.console.say(&format!(
+                "          {}: {} {}",
+                a.outcome.label(),
+                a.change,
+                a.detail
+            ));
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new()
                 .create(true)
@@ -1295,7 +1441,10 @@ impl Run {
         if let Some(cmd) = self.spec.confirm.clone()
             && self.state.best_commit != self.state.base_commit
         {
-            self.now("checking the winner on held-out data")?;
+            self.scoring("checking the winner on held-out data", true, n.max(2) + n)?;
+            if let Some(d) = &mut self.meter.lock().unwrap().0 {
+                d.last = true;
+            }
             let (base, best) = (
                 self.state.base_commit.clone(),
                 self.state.best_commit.clone(),
@@ -1352,7 +1501,11 @@ impl Run {
         let prompt = self.prompt();
         // No single round may spend everything.
         let cap = left.min(self.spec.max_usd / 3.0);
-        let p = match self.or_stop(who.propose(self, &prompt, cap)).await {
+        self.unit_started(IDEA);
+        let p = self.or_stop(who.propose(self, &prompt, cap)).await;
+        let worked = matches!(&p, Step::Go(Ok(p)) if p.error.is_none());
+        self.unit_ended(IDEA, worked);
+        let p = match p {
             Step::Stop => return Ok(Step::Stop),
             Step::Go(Ok(p)) => p,
             Step::Go(Err(e)) => {
@@ -1388,7 +1541,7 @@ impl Run {
             a.change = format!("{}, changed {}", a.change, files.join(", "));
         }
         a.files = files;
-        self.now(format!("round {round}: scoring"))?;
+        self.scoring(&format!("round {round}: scoring it"), false, 1)?;
         let (cmd, best, noise) = (
             self.spec.score.clone(),
             self.state.best_score.unwrap_or_default(),
@@ -1398,6 +1551,12 @@ impl Run {
             let mut v = self.score(&commit, &cmd, false, 1).await?;
             // Only a would-be winner is worth scoring again.
             if self.spec.repeats > 1 && self.clears(v[0], best, noise) {
+                self.scoring(
+                    &format!("round {round}: it looks better, scoring it again"),
+                    false,
+                    self.spec.repeats - 1,
+                )
+                .map_err(|e| format!("{e:#}"))?;
                 v.extend(
                     self.score(&commit, &cmd, false, self.spec.repeats - 1)
                         .await?,
@@ -1631,8 +1790,15 @@ fn print(r: &Run) {
             }
         );
     }
-    if !r.state.now.is_empty() {
-        println!("  now: {}", r.state.now);
+    match r.status() {
+        "running" => {
+            println!("  now: {}", r.doing());
+            if let Some(o) = r.outlook() {
+                println!("  {o}");
+            }
+        }
+        _ if !r.state.now.is_empty() => println!("  it was at: {}", r.state.now),
+        _ => {}
     }
     for l in r.result() {
         println!("  {l}");
@@ -1904,12 +2070,20 @@ mod tests {
     }
 
     /// Plays one edit per round: (path, content, report).
-    struct Script(Mutex<Vec<(&'static str, &'static str)>>, Mutex<Vec<String>>);
+    /// Keeps the prompts, and what another process sees meanwhile.
+    struct Script(
+        Mutex<Vec<(&'static str, &'static str)>>,
+        Mutex<Vec<String>>,
+        Mutex<Vec<(String, Option<String>)>>,
+    );
 
     #[async_trait]
     impl Proposer for Script {
         async fn propose(&self, run: &Run, prompt: &str, _b: f64) -> Result<Proposal> {
             self.1.lock().unwrap().push(prompt.into());
+            let seen = Run::load(&run.dir)?;
+            assert_eq!(seen.status(), "running");
+            self.2.lock().unwrap().push((seen.doing(), seen.outlook()));
             let (path, text) = self.0.lock().unwrap().remove(0);
             if path == "fail" {
                 return Err(anyhow::anyhow!("model down"));
@@ -1991,6 +2165,7 @@ mod tests {
                 ("src/n.txt", "5"),
             ]),
             Default::default(),
+            Default::default(),
         );
         r.go(&who).await.unwrap();
         use Outcome::*;
@@ -2009,6 +2184,21 @@ mod tests {
         );
         assert_eq!(r.state.confirmed, Some((2.0, 10.0, true)));
         assert!((r.state.spent_usd - 0.6).abs() < 1e-9);
+        // Progress is readable from outside; the first round has no basis
+        // for an estimate, later ones do.
+        let seen = who.2.lock().unwrap();
+        assert_eq!(seen[0], ("round 1: trying an idea".into(), None));
+        assert_eq!(
+            seen[1].0,
+            "round 2: trying an idea, under a minute left".to_string()
+        );
+        assert_eq!(
+            seen[1].1.as_deref(),
+            Some(
+                "whole run: under a minute more if all 7 rounds run, plus the held-out check; it may end sooner"
+            )
+        );
+        assert!(r.outlook().is_none() && r.doing().is_empty());
         // The next round hears what failed, and starts from the best so far.
         assert!(who.1.lock().unwrap()[2].contains("discarded, score 2.000000"));
         // The user's checkout is untouched; the winner is on the branch.
@@ -2044,7 +2234,11 @@ mod tests {
         r.state.base_score = Some(1.0);
         r.state.best_score = Some(1.0);
         r.state.noise = 1.5;
-        let who = Script(Mutex::new(vec![("src/n.txt", "2")]), Default::default());
+        let who = Script(
+            Mutex::new(vec![("src/n.txt", "2")]),
+            Default::default(),
+            Default::default(),
+        );
         r.go(&who).await.unwrap();
         assert_eq!(r.attempts[0].outcome, Outcome::Discarded);
         assert!(r.state.reason.contains("no gain"), "{}", r.state.reason);

@@ -465,6 +465,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     let mode_c = draw::ColorMode::detect();
     // The yeti runs at ~4 fps (the reference GIFs use 260 ms frames).
     let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut follow = tokio::time::interval(Duration::from_secs(3));
     let result: Result<()> = async {
         loop {
             let mut raws = vec![];
@@ -650,6 +651,15 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                     }
                 },
                 _ = tick.tick() => app.tick(),
+                _ = follow.tick() => {
+                    if let (Some(v), Some(src)) = (app.panel.as_ref().filter(|v| v.follows()), panel_source.clone()) {
+                        let (tx, name, arg) = (ui_tx.clone(), v.name.clone(), v.arg.clone());
+                        tokio::spawn(async move {
+                            let p = src.panel(&name, arg).await;
+                            let _ = tx.send(UiMsg::Panel(name, p));
+                        });
+                    }
+                }
                 // ~30 fps redraws while the stage grows or shrinks.
                 _ = tokio::time::sleep(Duration::from_millis(33)), if app.animating() => {}
             }

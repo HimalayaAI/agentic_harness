@@ -362,6 +362,15 @@ impl View {
         self.sel = self.sel.min(n.saturating_sub(1));
     }
 
+    /// Shows runs in progress, and nothing is being edited: reload it now
+    /// and then.
+    pub fn follows(&self) -> bool {
+        matches!(self.name.as_str(), "research" | "improve")
+            && self.panel.is_some()
+            && self.edit.is_none()
+            && !self.busy
+    }
+
     /// The result of a change: closes the editor when it worked.
     pub fn applied(&mut self, r: &Result<Applied, String>) {
         self.busy = false;

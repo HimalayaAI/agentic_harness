@@ -77,6 +77,10 @@ fn name(p: &Path) -> String {
         .to_string()
 }
 
+fn unit(case: &Path) -> String {
+    format!("case/{}", name(case))
+}
+
 /// Held back unless the case says: about a third, chosen by name, so a case
 /// never moves from one side to the other between runs.
 fn held_by_name(name: &str) -> bool {
@@ -110,6 +114,12 @@ impl Suite {
         Ok(s)
     }
 
+    /// The cases of one pass, as the run's progress names them.
+    pub fn units(&self, held: bool) -> Vec<String> {
+        let cases = if held { &self.held } else { &self.practice };
+        cases.iter().map(|t| unit(t)).collect()
+    }
+
     /// Run the cases once with this playbook.
     pub async fn pass(&self, run: &Run, playbook: &Path, held: bool) -> Result<Pass> {
         let args = RunArgs {
@@ -123,8 +133,10 @@ impl Suite {
         let done: Vec<_> = futures::stream::iter(cases.clone())
             .map(|t| async move {
                 let spec = crate::eval::spec(&t)?;
-                let r = crate::eval::run_trial(&name(&t), &t, &spec, 1, args).await?;
-                Ok::<_, anyhow::Error>((spec, r))
+                run.unit_started(&unit(&t));
+                let r = crate::eval::run_trial(&name(&t), &t, &spec, 1, args).await;
+                run.unit_ended(&unit(&t), r.as_ref().is_ok_and(|r| r.end != "Error"));
+                Ok::<_, anyhow::Error>((spec, r?))
             })
             .buffered(self.parallel.max(1))
             .collect()

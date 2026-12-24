@@ -1107,8 +1107,7 @@ impl CliPanels {
         }
     }
 
-    /// Research runs, newest first.
-    /// Research runs, or (`improve`) the runs that tune HAL itself.
+    /// Research runs, newest first, or (`improve`) the runs that tune HAL itself.
     fn research(&self, improve: bool) -> Panel {
         use crate::research::Outcome;
         let mut sections = vec![];
@@ -1163,7 +1162,15 @@ impl CliPanels {
                 r.spec.goal,
                 r.state.repo.display()
             ));
-            s = s.kv("status", format!("{status} {}", r.state.now), tone);
+            s = match status {
+                "running" => s
+                    .kv("status", status, tone)
+                    .kv("now", r.doing(), Tone::Normal),
+                _ => s.kv("status", format!("{status} {}", r.state.now), tone),
+            };
+            if let Some(o) = r.outlook().filter(|_| status == "running") {
+                s = s.kv("", o, Tone::Dim);
+            }
             for l in r.result() {
                 s = s.kv("", l, Tone::Normal);
             }

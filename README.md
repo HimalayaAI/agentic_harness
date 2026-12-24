@@ -172,7 +172,7 @@ hal research list | show ID | stop ID | resume ID | forget ID
 4. **Confirm.** `--confirm` scores the winner once on held-out data. `--hidden` keeps that data from the agent (it must be git-ignored, or history would show it).
 5. **You merge.** The winner is on the branch `research/<id>`. Your checkout is never touched. On the individual plan the results are also saved as a finding.
 
-A run ends when it reaches its rounds, budget or hours, when nothing has helped for `--patience` rounds, or when you stop it. `/research` alone shows every run.
+A run ends when it reaches its rounds, budget or hours, when nothing has helped for `--patience` rounds, or when you stop it. `/research` alone shows every run. While one is going, it and `hal research show` say how far it is, for example "case 3 of 6, about 5 min left". The times come only from what this run measured, so there are none at the start.
 
 - The scoring command prints `score: NUMBER`. The files it names are locked unless you list them yourself, as `train.py` is above. It runs in the sandbox, without your keys (`--env NAME` passes one) and without the network unless you add `--network`.
 - Calls to MCP servers and connections need your approval, so an unattended run can't make them unless you name the tools with `--allow-tool`; `--tool-calls` caps the total.

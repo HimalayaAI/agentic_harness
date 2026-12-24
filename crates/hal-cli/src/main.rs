@@ -15,6 +15,7 @@ mod mcp_cmd;
 mod models;
 mod panels;
 mod profile;
+mod progress;
 mod research;
 mod update;
 mod verify_cmd;
