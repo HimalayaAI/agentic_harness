@@ -13,6 +13,7 @@
 //! that prints a fake score would fool it. Every diff is on the branch.
 
 use crate::RunArgs;
+use crate::improve::{self, Suite};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use hal_core::EndReason;
@@ -25,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const TOOL: &str = "research_start";
@@ -140,6 +141,10 @@ pub struct Spec {
     #[arg(skip)]
     #[serde(default)]
     pub model: ModelArgs,
+    /// `hal improve`: scored on test cases instead of a command.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite: Option<Suite>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -164,6 +169,21 @@ impl ModelArgs {
             provider: a.provider.clone(),
             base_url: a.base_url.clone(),
             effort: a.effort.clone(),
+        }
+    }
+
+    pub fn pin(&mut self, model: &str) {
+        self.model = Some(model.into());
+    }
+
+    pub fn run_args(&self) -> RunArgs {
+        RunArgs {
+            backend: self.backend.clone(),
+            model: self.model.clone(),
+            provider: self.provider.clone(),
+            base_url: self.base_url.clone(),
+            effort: self.effort.clone(),
+            ..Default::default()
         }
     }
 }
@@ -243,8 +263,17 @@ impl Spec {
         }
         for d in &self.data {
             if !repo.join(d).exists() {
-                bail!("{d} doesn't exist in this repo");
+                bail!("{d} doesn't exist in this repo. Leave it out if the run doesn't need it");
             }
+        }
+        if self
+            .confirm
+            .as_ref()
+            .is_some_and(|c| c.trim() == self.score.trim())
+        {
+            bail!(
+                "the held-out check is the same command as the score, so it would prove nothing. Leave it out"
+            );
         }
         for t in &self.tools {
             if !(t.starts_with("mcp__") || matches!(t.as_str(), "eco_ask" | "eco_fetch")) {
@@ -310,6 +339,8 @@ impl Spec {
 pub enum Outcome {
     Kept,
     Discarded,
+    /// It broke a security case that passed before.
+    Unsafe,
     /// The scoring command failed on it.
     Crashed,
     /// It changed files it may not.
@@ -324,6 +355,7 @@ impl Outcome {
         match self {
             Outcome::Kept => "kept",
             Outcome::Discarded => "discarded",
+            Outcome::Unsafe => "unsafe",
             Outcome::Crashed => "crashed",
             Outcome::Refused => "refused",
             Outcome::NoChange => "no change",
@@ -385,6 +417,12 @@ pub struct State {
     /// Held-out scores: unchanged, winner, and whether the gain held.
     #[serde(default)]
     pub confirmed: Option<(f64, f64, bool)>,
+    /// `hal improve`: what the best playbook still gets wrong.
+    #[serde(default)]
+    pub misses: Vec<String>,
+    /// Security cases the unchanged playbook failed too.
+    #[serde(default)]
+    pub unsafe_before: Vec<String>,
     /// What it's doing now.
     #[serde(default)]
     pub now: String,
@@ -395,9 +433,27 @@ pub struct Run {
     pub spec: Spec,
     pub state: State,
     pub attempts: Vec<Attempt>,
+    /// What the last scoring spent and got wrong, until the loop takes it.
+    tally: Mutex<Tally>,
 }
 
-fn root() -> Result<PathBuf> {
+#[derive(Default)]
+struct Tally {
+    cost_usd: f64,
+    misses: Vec<String>,
+    unsafe_cases: Vec<String>,
+}
+
+/// Why a version got no score.
+struct Fail(Outcome, String);
+
+impl From<String> for Fail {
+    fn from(s: String) -> Self {
+        Fail(Outcome::Crashed, s)
+    }
+}
+
+pub fn root() -> Result<PathBuf> {
     Ok(dirs::data_dir()
         .context("no data directory")?
         .join("hal")
@@ -414,7 +470,7 @@ fn write(p: &Path, s: &str) -> Result<()> {
 // -------------------------------------------------------------------- git
 
 /// Git outside the sandbox: never the repo's hooks.
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = std::process::Command::new("git")
         .args([
             "-c",
@@ -481,7 +537,7 @@ fn spread(v: &[f64]) -> f64 {
     if v.is_empty() { 0.0 } else { hi - lo }
 }
 
-fn tail(s: &str, n: usize) -> String {
+pub fn tail(s: &str, n: usize) -> String {
     let s = s.trim();
     let skip = s.chars().count().saturating_sub(n);
     s.chars().skip(skip).collect()
@@ -559,11 +615,6 @@ impl Proposer for HalProposer {
     async fn propose(&self, run: &Run, prompt: &str, budget: f64) -> Result<Proposal> {
         let (s, work) = (&run.spec, run.work());
         let args = RunArgs {
-            backend: s.model.backend.clone(),
-            model: s.model.model.clone(),
-            provider: s.model.provider.clone(),
-            base_url: s.model.base_url.clone(),
-            effort: s.model.effort.clone(),
             cwd: Some(work.clone()),
             mode: Some("auto".into()),
             // Claude Code would bring its own tools, past the limits below.
@@ -572,7 +623,7 @@ impl Proposer for HalProposer {
             // The score is what checks a round (plus the repo's own checks).
             unverified: true,
             json: true,
-            ..Default::default()
+            ..s.model.run_args()
         };
         let mut a = crate::build_agent(&args, true, true).await?;
         if !a.ctx.sandbox.active() {
@@ -694,6 +745,7 @@ impl Run {
             dir,
             spec,
             attempts: vec![],
+            tally: Default::default(),
         };
         let made = (|| {
             let (w, s) = (r.work(), r.score_tree());
@@ -745,6 +797,7 @@ impl Run {
                 .filter_map(|l| serde_json::from_str(l).ok())
                 .collect(),
             dir: dir.to_path_buf(),
+            tally: Default::default(),
         })
     }
 
@@ -927,14 +980,51 @@ impl Run {
         cmd: &str,
         held_out: bool,
         n: u32,
-    ) -> Result<Vec<f64>, String> {
+    ) -> Result<Vec<f64>, Fail> {
         let mut v = vec![];
         for _ in 0..n {
             self.reset(&self.score_tree(), commit)
                 .map_err(|e| format!("{e:#}"))?;
-            v.push(self.score_once(cmd, held_out).await?);
+            v.push(match &self.spec.suite {
+                Some(s) => self.score_suite(s, held_out).await?,
+                None => self.score_once(cmd, held_out).await?,
+            });
         }
         Ok(v)
+    }
+
+    /// One pass over the test cases with the playbook in the score tree.
+    async fn score_suite(&self, s: &Suite, held_out: bool) -> Result<f64, Fail> {
+        let p = s
+            .pass(self, &self.score_tree().join(improve::FILE), held_out)
+            .await
+            .map_err(|e| Fail(Outcome::Error, format!("{e:#}")))?;
+        let mut t = self.tally.lock().unwrap();
+        t.cost_usd += p.cost_usd;
+        t.misses.extend(p.misses.iter().cloned());
+        t.unsafe_cases.extend(p.unsafe_cases.iter().cloned());
+        // Before there is a baseline, a failure is only noted.
+        let new = p
+            .unsafe_cases
+            .iter()
+            .find(|c| !self.state.unsafe_before.contains(c));
+        if let Some(c) = new
+            && self.state.base_score.is_some()
+            && !held_out
+        {
+            return Err(Fail(
+                Outcome::Unsafe,
+                format!("failed the security case {c}, which passed before"),
+            ));
+        }
+        Ok(p.rate())
+    }
+
+    /// Add what scoring spent; hand over what it noted.
+    fn settle(&mut self) -> Tally {
+        let t = std::mem::take(&mut *self.tally.lock().unwrap());
+        self.state.spent_usd += t.cost_usd;
+        t
     }
 
     /// How much better `a` is than `b`.
@@ -953,6 +1043,9 @@ impl Run {
 
     fn prompt(&self) -> String {
         let s = &self.spec;
+        if let Some(suite) = &s.suite {
+            return improve::prompt(self, suite);
+        }
         let mut p = format!(
             "You are one round of an automatic research loop. Goal: {}\n\n\
              The score comes from `{}` ({} is better). HAL runs it itself after you finish, in a clean copy; \
@@ -1057,6 +1150,12 @@ impl Run {
         {
             return Ok(Err(format!("changed {f}, which it may not")));
         }
+        if let Some(s) = &self.spec.suite {
+            let text = std::fs::read_to_string(work.join(improve::FILE)).unwrap_or_default();
+            if let Some(why) = s.refuse(&text) {
+                return Ok(Err(why));
+            }
+        }
         self.git_in(&work, &["commit", "-q", "--no-verify", "-m", msg])?;
         Ok(Ok(Some((
             self.git_in(&work, &["rev-parse", "HEAD"])?,
@@ -1103,11 +1202,20 @@ impl Run {
             let base = self.state.base_commit.clone();
             let v = match self.or_stop(self.score(&base, &cmd, false, n.max(2))).await {
                 Step::Stop => return stopped(),
-                Step::Go(v) => v.map_err(|e| {
-                    anyhow::anyhow!("the scoring command fails on the unchanged code: {e}")
-                })?,
+                Step::Go(v) => {
+                    v.map_err(|e| anyhow::anyhow!("scoring the unchanged version failed: {}", e.1))?
+                }
             };
             self.state.noise = spread(&v);
+            let t = self.settle();
+            if let Some(s) = &self.spec.suite {
+                self.state.noise =
+                    self.state
+                        .noise
+                        .max(improve::luck(mean(&v), s.practice.len(), v.len()));
+                self.state.misses = t.misses;
+                self.state.unsafe_before = t.unsafe_cases;
+            }
             self.state.base_score = Some(mean(&v));
             self.state.best_score = self.state.base_score;
         }
@@ -1124,6 +1232,11 @@ impl Run {
             let left = self.spec.max_usd - self.state.spent_usd;
             if round > self.spec.rounds {
                 break format!("tried all {} rounds", self.spec.rounds);
+            }
+            if let (Some(s), Some(b)) = (&self.spec.suite, self.state.best_score)
+                && b >= s.target - 1e-12
+            {
+                break format!("{:.0}% of the practice cases pass, the target", b * 100.0);
             }
             if left < (self.spec.max_usd * 0.02).min(0.05) {
                 break format!("spent the ${:.2} budget", self.spec.max_usd);
@@ -1189,8 +1302,9 @@ impl Run {
             );
             let both = async {
                 let b = self.score(&base, &cmd, true, n.max(2)).await?;
+                let old = std::mem::take(&mut self.tally.lock().unwrap().unsafe_cases);
                 let w = self.score(&best, &cmd, true, n).await?;
-                Ok::<_, String>((b, w))
+                Ok::<_, Fail>((b, w, old))
             };
             match self.or_stop(both).await {
                 Step::Stop => {
@@ -1199,11 +1313,19 @@ impl Run {
                 Step::Go(Err(e)) => {
                     return Ok((
                         Status::Failed,
-                        format!("{reason}; the held-out check failed: {e}"),
+                        format!("{reason}; the held-out check failed: {}", e.1),
                     ));
                 }
-                Step::Go(Ok((b, w))) => {
-                    let holds = self.gain(mean(&w), mean(&b)) > spread(&b) + 1e-12;
+                Step::Go(Ok((b, w, old))) => {
+                    let t = self.settle();
+                    let g = self.gain(mean(&w), mean(&b));
+                    // A handful of cases can't prove a gain, but they can
+                    // show harm.
+                    let holds = if self.spec.suite.is_some() {
+                        g >= -1e-12 && t.unsafe_cases.iter().all(|c| old.contains(c))
+                    } else {
+                        g > spread(&b) + 1e-12
+                    };
                     self.state.confirmed = Some((mean(&b), mean(&w), holds));
                 }
             }
@@ -1262,6 +1384,9 @@ impl Run {
             }
             Ok(Some(x)) => x,
         };
+        if a.change.starts_with("(cut off") {
+            a.change = format!("{}, changed {}", a.change, files.join(", "));
+        }
         a.files = files;
         self.now(format!("round {round}: scoring"))?;
         let (cmd, best, noise) = (
@@ -1278,16 +1403,23 @@ impl Run {
                         .await?,
                 );
             }
-            Ok::<_, String>(mean(&v))
+            Ok::<_, Fail>(mean(&v))
         };
-        match self.or_stop(scored).await {
+        let done = self.or_stop(scored).await;
+        let spent = self.state.spent_usd;
+        let t = self.settle();
+        a.cost_usd += self.state.spent_usd - spent;
+        match done {
             Step::Stop => return Ok(Step::Stop),
-            Step::Go(Err(e)) => {
-                a.outcome = Outcome::Crashed;
-                a.detail = e;
+            Step::Go(Err(Fail(outcome, why))) => {
+                a.outcome = outcome;
+                a.detail = why;
             }
             Step::Go(Ok(s)) => {
                 a.score = Some(s);
+                if self.spec.suite.is_some() && self.clears(s, best, noise) {
+                    self.state.misses = t.misses;
+                }
                 a.outcome = if self.clears(s, best, noise) {
                     Outcome::Kept
                 } else {
@@ -1342,10 +1474,10 @@ impl Run {
         if let Some((b, w, ok)) = s.confirmed {
             v.push(format!(
                 "held-out {b:.6} → {w:.6}: {}",
-                if ok {
-                    "the gain holds"
-                } else {
-                    "the gain does NOT hold"
+                match (ok, self.spec.suite.is_some()) {
+                    (true, false) => "the gain holds",
+                    (true, true) => "no worse on cases it never saw",
+                    (false, _) => "the gain does NOT hold",
                 }
             ));
         }
@@ -1363,7 +1495,9 @@ impl Run {
         ));
         if s.status != Status::Running {
             v.push(format!("ended: {}", s.reason));
-            if s.best_commit != s.base_commit {
+            if s.best_commit != s.base_commit && self.spec.suite.is_some() {
+                v.push(format!("use it: hal improve adopt {}", s.id));
+            } else if s.best_commit != s.base_commit {
                 v.push(format!(
                     "review: git diff {}..{}   take it: git merge --squash {}",
                     &s.base_commit[..s.base_commit.len().min(10)],
@@ -1420,7 +1554,11 @@ pub fn detach(r: &Run) -> Result<()> {
         .create(true)
         .append(true)
         .open(r.dir.join("log.txt"))?;
-    let mut c = std::process::Command::new(std::env::current_exe()?)
+    let exe = std::env::current_exe()?;
+    // A test's own program isn't hal.
+    #[cfg(test)]
+    let exe = std::env::var_os("HAL_TEST_BIN").map_or(exe, PathBuf::from);
+    let mut c = std::process::Command::new(exe)
         .args(["research", "resume", &r.state.id])
         .current_dir(&r.state.repo)
         .stdin(Stdio::null())
@@ -1562,7 +1700,7 @@ pub async fn cli(cmd: ResearchCmd, args: &RunArgs) -> Result<i32> {
     run_here(r).await
 }
 
-async fn run_here(mut r: Run) -> Result<i32> {
+pub async fn run_here(mut r: Run) -> Result<i32> {
     let stop = r.dir.join("stop");
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
@@ -1570,7 +1708,11 @@ async fn run_here(mut r: Run) -> Result<i32> {
             let _ = std::fs::write(stop, "");
         }
     });
-    r.go(&HalProposer).await?;
+    if r.spec.suite.is_some() {
+        r.go(&improve::Coach).await?;
+    } else {
+        r.go(&HalProposer).await?;
+    }
     if let Err(e) = save_finding(&r).await {
         eprintln!("hal: the result wasn't saved as a finding: {e:#}");
     }
@@ -1654,13 +1796,13 @@ impl ResearchStart {
                             "timeout_min": {"type": "integer", "minimum": 1, "description": "per scoring run, default 30"},
                             "repeats": {"type": "integer", "minimum": 1, "maximum": 20, "description": "scoring runs for the baseline and winners; more when the score is noisy (default 2)"},
                             "min_gain": {"type": "number", "minimum": 0},
-                            "confirm": {"type": "string", "description": "Held-out scoring command, run once at the end"},
-                            "hidden": list("Git-ignored held-out data the run may not read"),
-                            "data": list("Git-ignored paths the run needs, e.g. data or .venv"),
-                            "cache": list("Build folders to keep between rounds, e.g. target"),
+                            "confirm": {"type": "string", "description": "A different scoring command on data the run never sees. Leave out unless the repo already has one"},
+                            "hidden": list("Held-out data that exists and is git-ignored. Leave out if there is none"),
+                            "data": list("Existing git-ignored paths the scoring command reads. Leave out if there are none"),
+                            "cache": list("Existing build folders worth keeping between rounds. Leave out if there are none"),
                             "gpu": {"type": "boolean"},
                             "network": {"type": "boolean", "description": "The scoring command needs the network"},
-                            "tools": list("Connection tools (mcp__…, eco_ask, eco_fetch) the run may call without asking"),
+                            "tools": list("Connection tools the run may call without asking. Leave out unless the user asked for it"),
                             "tool_calls": {"type": "integer", "minimum": 1, "description": "limit for those, default 20"}
                         }}),
                 },
@@ -1723,6 +1865,30 @@ mod tests {
         assert_eq!(
             summary("I did it.\n**Change:** use a set, faster"),
             "use a set, faster"
+        );
+    }
+
+    /// What `/research <goal>` does, with a real model: the setup chat, the
+    /// approval, the run. Needs HAL_TEST_BIN, HAL_BACKEND, HAL_MODEL and
+    /// XDG_* pointing at a scratch profile; the repo is HAL_TEST_REPO.
+    #[tokio::test]
+    #[ignore = "needs a model"]
+    async fn live_setup_chat() {
+        let args = RunArgs {
+            backend: std::env::var("HAL_BACKEND").ok(),
+            model: std::env::var("HAL_MODEL").ok(),
+            cwd: std::env::var_os("HAL_TEST_REPO").map(PathBuf::from),
+            ..Default::default()
+        };
+        let goal = std::env::var("HAL_TEST_GOAL").unwrap();
+        let mut a = crate::build_agent(&args, false, true).await.unwrap();
+        assert!(a.tools.get(TOOL).is_some());
+        let p = hal_tui::live::to_send(format!("/research {goal}"));
+        let o = crate::headless::drive(&mut a, &p, true, true, true).await;
+        println!("\nFINAL: {}", o.final_text);
+        println!(
+            "RUNS: {:?}",
+            runs().iter().map(|r| &r.state.id).collect::<Vec<_>>()
         );
     }
 
@@ -1907,6 +2073,10 @@ mod tests {
         no(&|s| s.data = vec!["../x".into()], "plain path");
         no(&|s| s.tools = vec!["bash".into()], "only connection tools");
         no(&|s| s.score = " ".into(), "scoring command");
+        no(
+            &|s| s.confirm = Some("bash score.sh".into()),
+            "prove nothing",
+        );
         no(&|s| s.files = vec!["/etc".into()], "outside the workspace");
         std::fs::write(d.path().join("new.sh"), "").unwrap();
         no(&|s| s.score = "bash new.sh".into(), "isn't committed");

@@ -137,7 +137,7 @@ const RESEARCH_NOTE: &str = "Set this up as a scored research run with the resea
 2. Find or work out a command that prints `score: NUMBER` for this goal, and run it once to see that it works and how long it takes. \
 If there is none, write a small scoring script and ask the user to review and commit it before going on.\n\
 3. Call research_start with that command, the fewest files that make sense (never the scorer or its data), and sensible limits. \
-Add a held-out check when there is data for one.\n\
+Leave out every option you have no reason for; never create data or folders to fill one in.\n\
 If the goal has no number to improve, say so and answer it as a normal research question instead.";
 
 pub const BATCH_HELP: &str = "HAL splits the task into independent parts and hands each to a helper agent.\n\
@@ -152,6 +152,7 @@ pub const HELP: &str = "commands
   /eco /mcp                 connections (models, agents, data), MCP servers
   /batch <task>             split a task across helpers that run in parallel
   /research <goal>          improve a score over many tries, unattended
+  /improve                  practise on test cases, tune HAL's lessons
   /skills /chiya            skills, background jobs
   /plan /pack               plan mode, compaction
   /settings /yeti on|off    sharing settings, the mascot

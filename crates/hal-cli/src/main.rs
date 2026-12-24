@@ -9,6 +9,7 @@ mod eval;
 mod findings;
 mod gateway;
 mod headless;
+mod improve;
 mod jobs;
 mod mcp_cmd;
 mod models;
@@ -107,6 +108,9 @@ pub struct RunArgs {
     /// gateway, with HAL deciding permissions).
     #[arg(long, global = true)]
     pub engine: Option<String>,
+    /// Use the lessons in this file instead of the adopted ones (for testing a playbook).
+    #[arg(long, global = true, value_name = "FILE")]
+    pub playbook: Option<PathBuf>,
     /// Resume a session: a path to its .jsonl, or no value for the latest in this workspace.
     #[arg(long, num_args = 0..=1, default_missing_value = "latest")]
     pub resume: Option<String>,
@@ -212,6 +216,11 @@ enum Cmd {
     Research {
         #[command(subcommand)]
         cmd: research::ResearchCmd,
+    },
+    /// Make HAL better at your work: practise on test cases, keep what helps.
+    Improve {
+        #[command(subcommand)]
+        cmd: improve::ImproveCmd,
     },
     /// MCP servers: list their tools, and pin (trust) their definitions.
     #[command(subcommand)]
@@ -339,6 +348,7 @@ async fn run(cli: Cli) -> Result<i32> {
         Some(Cmd::Jobs(cmd)) => jobs::jobs(cmd).await,
         Some(Cmd::Attach { run }) => jobs::attach(&run).await,
         Some(Cmd::Research { cmd }) => research::cli(cmd, &cli.run).await,
+        Some(Cmd::Improve { cmd }) => improve::cli(cmd, &cli.run).await,
         Some(Cmd::Mcp(cmd)) => mcp_cmd::run(cmd).await,
         Some(Cmd::Update { check }) => {
             let cfg = config::load(&workspace(&None)?)?;
@@ -1021,15 +1031,26 @@ pub async fn build_agent_with(
     }
     agent.notes = notes;
     agent.set_skills_index(skills_index);
-    // The team's playbook and routing switch, accepted in the console
-    // (findings/00 §8). Fetched once, so the prompt cache holds all session.
-    if let Some(team) = team {
-        if !team.playbook.is_empty() {
-            agent.set_playbook(team.playbook);
-        }
-        if let Some(r) = agent.route.as_mut() {
-            r.routine_local |= team.routine_local;
-        }
+    // Lessons: the team's, accepted in the console (findings/00 §8), or on
+    // the individual plan the ones adopted from `hal improve`. Read once, so
+    // the prompt cache holds all session.
+    let mut lessons = match &args.playbook {
+        Some(p) => improve::lessons(
+            &std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?,
+        ),
+        None if !access.org => improve::accepted(&model),
+        None => vec![],
+    };
+    if let Some(t) = &team {
+        lessons.splice(0..0, t.playbook.iter().cloned());
+    }
+    if !lessons.is_empty() {
+        agent.set_playbook(lessons);
+    }
+    if let Some(team) = team
+        && let Some(r) = agent.route.as_mut()
+    {
+        r.routine_local |= team.routine_local;
     }
     // The Claude Code engine (findings/00 §10).
     let engine = args

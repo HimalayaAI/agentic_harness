@@ -3,3 +3,4 @@ check = "! grep -rn 'calc_total' --include='*.py' . && grep -q 'def compute_tota
 timeout_s = 300
 budget_usd = 1.00
 tags = ["refactor", "python"]
+held = false

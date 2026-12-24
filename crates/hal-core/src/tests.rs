@@ -806,7 +806,7 @@ async fn team_playbook_reaches_the_cached_system_prompt() {
     let sys: Vec<&str> = reqs[0].system.iter().map(|b| b.text.as_str()).collect();
     let pb = sys
         .iter()
-        .position(|t| t.starts_with("# Team playbook"))
+        .position(|t| t.starts_with("# Playbook"))
         .expect("playbook block");
     assert!(sys[pb].contains("- To verify a change here, run `cargo test`"));
     // It sits inside the cached prefix: the breakpoint is on the last block.

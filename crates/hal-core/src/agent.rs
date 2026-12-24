@@ -293,6 +293,11 @@ impl Agent {
         self.rebuild_system();
     }
 
+    /// The next turn is answered in text: don't push for file changes.
+    pub fn text_only(&mut self) {
+        self.asks_change = Some(false);
+    }
+
     /// Use the team's playbook (set before the first turn).
     pub fn set_playbook(&mut self, lines: Vec<String>) {
         self.playbook = lines;

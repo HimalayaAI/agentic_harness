@@ -182,6 +182,26 @@ A run ends when it reaches its rounds, budget or hours, when nothing has helped 
 
 The rules come from Karpathy's autoresearch and [auto-hillclimb](https://github.com/interstellarninja/auto-hillclimb).
 
+## HAL improves itself: `/improve`
+
+HAL practises on test cases and rewrites its **playbook**: a few short lessons added to its instructions, kept separately for each model. It works with hosted and local models.
+
+```bash
+hal improve start                       # evals/tasks here plus your own cases; 5 rounds, $5 at most
+hal improve adopt ID                    # use the result (hal improve undo MODEL goes back)
+hal improve case fix-parser --prompt "Fix the date parser" --check "pytest -q tests/test_dates.py" --commit HEAD~1
+```
+
+1. **Cases.** Each has a request and a command that checks the result. `hal improve case` makes one from work you just did, starting from the commit before it. Those that went wrong teach the most.
+2. **Held back.** Some cases are set aside, always the same ones, and only used for the final check.
+3. **Rounds.** HAL reads what failed, writes a new playbook without tools or access to the cases, and runs the practice cases again. Lessons that name a file from a case are refused: that's an answer, not a lesson.
+4. **Keep or drop.** A playbook is kept only if more cases pass than luck explains. One that fails a security case that passed before is dropped at once. With few cases only big gains count, so add more.
+5. **You decide.** `adopt` accepts only a playbook that did no worse on the held-back cases. On an organization plan the playbook is the team's, accepted in the console.
+
+The loop follows Palantir's [AutoResearch and the Fine-Tuning Ontology](https://www.palantir.com/assets/xrfr7uokpv1b/71GBpNOzMizxDnonP5d7ea/67a9967e58df7b8703269d0b60a33401/AutoResearch_and_the_Fine-Tuning_Ontology.pdf): held-back cases, thresholds set first, failures steering the next try, a person approving, real work adding cases. Theirs trains model weights; HAL changes only its instructions.
+
+To run HAL on auto-hillclimb's own benchmarks, see [adapters/auto-hillclimb](adapters/auto-hillclimb/README.md).
+
 ## Build and run
 
 ```bash
@@ -280,7 +300,7 @@ Who may see what (roles, teams, sealed teams, guests) is decided in one place, `
 
 `enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `/model` picks the model (`ctrl+f` favorite, `ctrl+a` connect a provider).
 
-Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/eco` (your connections and their last test), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/batch <task>` splits a task across helper agents, and `/research <goal>` runs a scored research loop (both below). `/pack` isn't built yet and says so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
+Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/eco` (your connections and their last test), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/batch <task>` splits a task across helper agents, and `/research <goal>` runs a scored research loop, and `/improve` tunes HAL on your own test cases (all below). `/pack` isn't built yet and says so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
 
 The panels are editable in place. `↑↓` selects a row, `←→` changes a choice (it saves at once), and `enter` edits a value, opens a row's actions or opens a form. Each change is written to your config, keeping your comments, and checked before it's saved. Then the panel reloads to show it. What you can change:
 - `/settings`: theme and accent (applied at once), backend, effort (applies to the running session), local server URL, escalation to Claude, the session budget, the mode HAL starts in, sandbox, network, embeddings, and on the org plan session sync and switching plans.

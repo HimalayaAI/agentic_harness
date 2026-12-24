@@ -339,7 +339,8 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     app.models_on = opts.models.is_some();
     let panel_source = opts.panels.clone();
     app.panel_names = [
-        "skills", "settings", "commons", "mcp", "eco", "research", "chiya", "admin", "verify",
+        "skills", "settings", "commons", "mcp", "eco", "research", "improve", "chiya", "admin",
+        "verify",
     ]
     .into_iter()
     .filter(|n| panel_source.as_ref().is_some_and(|p| p.has(n)))

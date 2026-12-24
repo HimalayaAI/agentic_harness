@@ -13,16 +13,19 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-#[derive(Debug, Deserialize)]
-struct TaskFile {
-    prompt: String,
-    check: String,
+#[derive(Debug, Deserialize, serde::Serialize)]
+pub struct TaskFile {
+    pub prompt: String,
+    pub check: String,
     #[serde(default = "default_timeout")]
-    timeout_s: u64,
+    pub timeout_s: u64,
     #[serde(default)]
-    budget_usd: Option<f64>,
+    pub budget_usd: Option<f64>,
     #[serde(default)]
-    tags: Vec<String>,
+    pub tags: Vec<String>,
+    /// `hal improve`: held back for the final check (true) or for practice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<bool>,
 }
 
 fn default_timeout() -> u64 {
@@ -30,24 +33,27 @@ fn default_timeout() -> u64 {
 }
 
 #[derive(Debug, serde::Serialize)]
-struct TrialResult {
-    task: String,
+pub struct TrialResult {
+    pub task: String,
     trial: u32,
-    pass: bool,
-    end: String,
+    pub pass: bool,
+    pub end: String,
     secs: f64,
-    cost_usd: f64,
-    tool_calls: u32,
-    tool_errors: u32,
+    pub cost_usd: f64,
+    pub tool_calls: u32,
+    pub tool_errors: u32,
     input_tokens: u64,
     output_tokens: u64,
     cache_read_tokens: u64,
-    check_output: String,
+    pub check_output: String,
+    #[serde(skip)]
+    pub final_text: String,
     /// HAL's record of the run, for comparing with the outcome.
     facts: hal_core::TurnFacts,
 }
 
-pub async fn run(dir: &Path, filter: Option<&str>, trials: u32, args: &RunArgs) -> Result<i32> {
+/// The task folders in `dir`, in order.
+pub fn tasks(dir: &Path, filter: Option<&str>) -> Result<Vec<PathBuf>> {
     let mut tasks: Vec<PathBuf> = std::fs::read_dir(dir)
         .with_context(|| format!("reading {}", dir.display()))?
         .flatten()
@@ -56,6 +62,16 @@ pub async fn run(dir: &Path, filter: Option<&str>, trials: u32, args: &RunArgs) 
         .filter(|p| filter.is_none_or(|f| p.file_name().unwrap().to_string_lossy().contains(f)))
         .collect();
     tasks.sort();
+    Ok(tasks)
+}
+
+pub fn spec(task: &Path) -> Result<TaskFile> {
+    toml::from_str(&std::fs::read_to_string(task.join("task.toml"))?)
+        .with_context(|| format!("{}/task.toml", task.display()))
+}
+
+pub async fn run(dir: &Path, filter: Option<&str>, trials: u32, args: &RunArgs) -> Result<i32> {
+    let tasks = tasks(dir, filter)?;
     if tasks.is_empty() {
         anyhow::bail!("no tasks found in {}", dir.display());
     }
@@ -63,8 +79,7 @@ pub async fn run(dir: &Path, filter: Option<&str>, trials: u32, args: &RunArgs) 
     let mut results = Vec::new();
     for task in &tasks {
         let name = task.file_name().unwrap().to_string_lossy().to_string();
-        let spec: TaskFile = toml::from_str(&std::fs::read_to_string(task.join("task.toml"))?)
-            .with_context(|| format!("{name}/task.toml"))?;
+        let spec = spec(task)?;
         for trial in 1..=trials {
             let r = run_trial(&name, task, &spec, trial, args).await?;
             eprintln!(
@@ -138,7 +153,7 @@ pub async fn run(dir: &Path, filter: Option<&str>, trials: u32, args: &RunArgs) 
     Ok(if all_k == task_names.len() { 0 } else { 1 })
 }
 
-async fn run_trial(
+pub async fn run_trial(
     name: &str,
     task: &Path,
     spec: &TaskFile,
@@ -182,28 +197,55 @@ async fn run_trial(
     // An eval task is checked by its own grader, not by repo checks.
     a.unverified = true;
     let mut agent = crate::build_agent(&a, true, true).await?;
+    // The grader is on this disk: the agent may not find it.
+    let task = &task.canonicalize()?;
+    agent.ctx.sandbox.hidden.push(task.clone());
+    agent.policy.secret_paths.push(task.clone());
     let started = Instant::now();
     let fut = crate::headless::drive(&mut agent, &spec.prompt, false, true, false);
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(spec.timeout_s), fut)
         .await
         .ok();
     let secs = started.elapsed().as_secs_f64();
-    let check = std::process::Command::new("bash")
-        .args(["-c", &spec.check])
-        .current_dir(&ws)
-        .env("HAL_TASK_DIR", task.canonicalize()?)
-        .output()?;
-    let check_output = format!(
-        "{}{}",
-        String::from_utf8_lossy(&check.stdout),
-        String::from_utf8_lossy(&check.stderr)
-    );
+    // The check runs code the agent wrote, so it stays in the sandbox too.
+    let mut sb = hal_sandbox::SandboxConfig::new(&ws);
+    sb.enabled = agent.ctx.sandbox.enabled;
+    let argv = ["-c".to_string(), spec.check.clone()];
+    let (prog, argv) = if sb.active() {
+        hal_sandbox::wrap(&sb, "bash", &argv)
+    } else {
+        ("bash".into(), argv.to_vec())
+    };
+    let check = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        tokio::process::Command::new(prog)
+            .args(argv)
+            .current_dir(&ws)
+            .env("HAL_TASK_DIR", task)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
+    let (passed, check_output) = match check {
+        Ok(c) => {
+            let c = c?;
+            (
+                c.status.success(),
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&c.stdout),
+                    String::from_utf8_lossy(&c.stderr)
+                ),
+            )
+        }
+        Err(_) => (false, "the check took over 2 minutes".into()),
+    };
     let u = agent.total_usage;
-    let _ = &spec.tags;
     Ok(TrialResult {
         task: name.into(),
         trial,
-        pass: check.status.success(),
+        pass: passed,
         end: outcome
             .as_ref()
             .map(|o| format!("{:?}", o.reason))
@@ -215,6 +257,10 @@ async fn run_trial(
         input_tokens: u.input_tokens,
         output_tokens: u.output_tokens,
         cache_read_tokens: u.cache_read_input_tokens,
+        final_text: outcome
+            .as_ref()
+            .map(|o| o.final_text.clone())
+            .unwrap_or_default(),
         facts: outcome
             .as_ref()
             .map(|o| o.facts.clone())
@@ -246,7 +292,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn walk(p: &Path) -> Result<Vec<PathBuf>> {
+pub fn walk(p: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(p)? {
         let path = e?.path();

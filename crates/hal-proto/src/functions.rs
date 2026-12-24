@@ -143,7 +143,7 @@ pub const FUNCTIONS: &[Function] = &[
         "research",
         "tools",
         "Research runs",
-        "Improve something with a score over many unattended attempts (/research, hal research)",
+        "Improve something with a score over many unattended attempts (/research, /improve)",
         Client,
         [O, O, F, H],
     ),

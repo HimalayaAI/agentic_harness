@@ -105,7 +105,7 @@ pub fn system_blocks_with(
             .collect();
         blocks.push(SystemBlock {
             text: format!(
-                "# Team playbook\nLessons your team accepted from past sessions. Follow them unless the user says otherwise.\n\n{}",
+                "# Playbook\nLessons accepted from past work. Follow them unless the user says otherwise.\n\n{}",
                 lines.join("\n")
             ),
             cache: None,
@@ -184,7 +184,7 @@ mod skill_prompt_tests {
             .unwrap();
         let pi = texts
             .iter()
-            .position(|t| t.starts_with("# Team playbook"))
+            .position(|t| t.starts_with("# Playbook"))
             .unwrap();
         assert!(si < pi);
         assert!(b.last().unwrap().cache.is_some());
