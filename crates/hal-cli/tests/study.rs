@@ -466,7 +466,13 @@ async fn a_follow_up_reads_files_again_and_another_model_checks() {
     let dir = std::fs::read_dir(w.home.path().join("d/hal/study"))
         .unwrap()
         .map(|e| e.unwrap().path())
-        .max()
+        // By time: two studies of one second have ids in any order.
+        .max_by_key(|d| {
+            std::fs::metadata(d.join("study.json"))
+                .unwrap()
+                .modified()
+                .unwrap()
+        })
         .unwrap();
     let kept = std::fs::read_to_string(dir.join("sources.jsonl")).unwrap();
     assert!(

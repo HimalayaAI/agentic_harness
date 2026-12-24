@@ -1810,6 +1810,33 @@ fn named_in(title: &str, about: &str) -> bool {
     t.len() > 1 && q.windows(t.len()).any(|w| w == t)
 }
 
+/// What things named after people are called. The first four are often
+/// used for each other: "the Naismith function" is Naismith's rule.
+const NAMED: [&str; 22] = [
+    "rule",
+    "function",
+    "formula",
+    "equation",
+    "law",
+    "theorem",
+    "method",
+    "model",
+    "correction",
+    "principle",
+    "effect",
+    "test",
+    "algorithm",
+    "number",
+    "constant",
+    "paradox",
+    "theory",
+    "index",
+    "scale",
+    "conjecture",
+    "hypothesis",
+    "criterion",
+];
+
 /// "Naismith's rule", "Tobler's hiking function": a thing named after
 /// somebody, as the question says it. Others share the name.
 fn eponym(q: &str) -> Option<Vec<String>> {
@@ -1819,24 +1846,35 @@ fn eponym(q: &str) -> Option<Vec<String>> {
         .split_whitespace()
         .skip_while(|w| !(w.ends_with("'s") && w.starts_with(char::is_uppercase)));
     let mut out = plain_words(words.next()?);
-    for w in words {
-        if out.len() == 4 || !crate::seek::words(w).any(|s| want.contains(&s)) {
+    let mut rest = vec![];
+    for w in words.take(3) {
+        if !crate::seek::words(w).any(|s| want.contains(&s)) {
             break;
         }
-        out.extend(plain_words(w));
+        rest.extend(plain_words(w));
         if w.ends_with(|c: char| !c.is_alphanumeric()) {
             break;
         }
     }
+    // The name ends with what the thing is; "predict" in "Naismith's rule
+    // predict" isn't part of it.
+    let n = rest.iter().position(|w| NAMED.contains(&w.as_str()));
+    rest.truncate(n.map_or(1, |n| n + 1));
+    out.extend(rest);
     (out.len() > 1).then_some(out)
 }
 
 /// Whether a text speaks of it, perhaps shortened ("Tobler's function").
 fn mentions(text: &str, thing: &[String]) -> bool {
     let name = thing[0].trim_end_matches("'s");
-    plain_words(&text.replace('_', " "))
+    let like = |w: &String| NAMED[..4].contains(&w.as_str());
+    let any = thing.last().is_some_and(like);
+    plain_words(&text.replace('_', " ").replace('\u{2019}', "'"))
         .windows(2)
-        .any(|w| w[0].trim_end_matches("'s") == name && thing[1..].contains(&w[1]))
+        .any(|w| {
+            w[0].trim_end_matches("'s") == name
+                && (thing[1..].contains(&w[1]) || any && like(&w[1]))
+        })
 }
 
 /// The `n` that share the most words with what is asked, at least one, in
@@ -2367,6 +2405,20 @@ mod tests {
         let e = eponym("What did Waldo Tobler's hiking function say is fastest?").unwrap();
         assert_eq!(e[..3], ["tobler's", "hiking", "function"]);
         assert!(mentions("The Tobler function", &e));
+        let e = eponym("How well does Naismith's rule predict hiking time?").unwrap();
+        assert_eq!(e, ["naismith's", "rule"]);
+        assert!(mentions(
+            "the Naismith function provides a rule-of-thumb",
+            &e
+        ));
+        assert!(mentions(
+            "Tobler\u{2019}s function and Naismith\u{2019}s rule",
+            &e
+        ));
+        assert!(!mentions("Naismith's rules of basketball", &e));
+        // Two different things of one person.
+        let e = eponym("When does Newton's method converge?").unwrap();
+        assert!(!mentions("Newton's law of cooling", &e));
         assert!(eponym("How does slope change speed?").is_none());
         let n = |s: &str| numbers(s).into_iter().collect::<Vec<_>>();
         assert_eq!(
