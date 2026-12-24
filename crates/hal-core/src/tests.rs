@@ -1747,3 +1747,128 @@ async fn an_unreachable_helper_model_is_reported_once_and_the_main_one_used() {
         assert!(!report.contains("small-model"), "{report}");
     }
 }
+
+// ---- connections that change while a session runs ----
+
+struct Named(hal_tools::ToolSpec);
+
+#[async_trait::async_trait]
+impl hal_tools::Tool for Named {
+    fn spec(&self) -> &hal_tools::ToolSpec {
+        &self.0
+    }
+    fn describe(&self, _: &serde_json::Value, _: &ToolCtx) -> hal_tools::CallInfo {
+        Default::default()
+    }
+    async fn run(&self, _: serde_json::Value, _: &ToolCtx) -> hal_tools::ToolOutput {
+        hal_tools::ToolOutput::ok("ran")
+    }
+}
+
+#[derive(Default)]
+struct Shelf(std::sync::Mutex<connections::Connected>);
+
+impl Shelf {
+    fn put(&self, tools: &[(&str, &str)]) {
+        let mut c = self.0.lock().unwrap();
+        c.version += 1;
+        c.tools = tools
+            .iter()
+            .map(|(n, _)| {
+                Arc::new(Named(hal_tools::ToolSpec {
+                    def: hal_proto::ToolDef {
+                        name: n.to_string(),
+                        description: String::new(),
+                        input_schema: json!({"type": "object"}),
+                    },
+                    effects: hal_proto::Effects::Read,
+                    parallel_safe: true,
+                    timeout: std::time::Duration::from_secs(5),
+                    max_result_tokens: 100,
+                })) as Arc<dyn hal_tools::Tool>
+            })
+            .collect();
+        c.behind = tools
+            .iter()
+            .map(|(n, b)| (n.to_string(), b.to_string()))
+            .collect();
+        c.names = tools.iter().map(|(n, _)| n.to_string()).collect();
+    }
+}
+
+#[async_trait::async_trait]
+impl connections::Connections for Shelf {
+    fn changed(&self) -> bool {
+        false
+    }
+    async fn current(&self) -> connections::Connected {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn changed_connections_reach_the_agent_and_its_helpers_between_turns() {
+    let script = Scripted::new(vec![
+        turn("", &[("mcp__docs__find", json!({}))]),
+        turn("one", &[]),
+        delegate_call(json!([{"label": "h", "brief": "look"}])),
+        turn("helper", &[]),
+        turn("two", &[]),
+        turn("three", &[]),
+    ]);
+    let mut h = harness(script, Mode::Ask);
+    h.agent.tools = Registry::builtin().with(vec![Arc::new(delegate::Delegate::new())]);
+    let builtin = h.agent.tools.names();
+    let shelf = Arc::new(Shelf::default());
+    let first = shelf.0.lock().unwrap().clone();
+    h.agent.follow_connections(shelf.clone(), first);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut said = move || {
+        let mut v = vec![];
+        while let Ok(e) = rx.try_recv() {
+            if let AgentEvent::Notice { text, .. } = e {
+                v.push(text);
+            }
+        }
+        v
+    };
+
+    shelf.put(&[("mcp__docs__find", "v1")]);
+    // Nothing moves until the turn boundary.
+    assert_eq!(h.agent.tools.names(), builtin);
+    h.agent.sync_connections(&tx, &cancel).await;
+    assert_eq!(said(), ["HAL can now use: mcp__docs__find"]);
+    let grant = hal_policy::Grant {
+        tool: "mcp__docs__find".into(),
+        pattern: None,
+    };
+    h.agent.policy.grants.push(grant.clone());
+    drive(&mut h, "find it", ApprovalAnswer::Once).await;
+    assert_eq!(tool_results(&h.agent.messages[2])[0].1, "ran");
+    drive(&mut h, "split it", ApprovalAnswer::Once).await;
+    {
+        let reqs = h.provider.requests.lock().unwrap();
+        let helper = &reqs[3];
+        assert!(helper.tools.iter().any(|t| t.name == "mcp__docs__find"));
+    }
+
+    // Same tool, same server: nothing to say, the grant stays, and the
+    // definitions the prompt cache depends on are identical.
+    let defs = serde_json::to_string(&h.agent.tools.defs()).unwrap();
+    shelf.put(&[("mcp__docs__find", "v1")]);
+    h.agent.sync_connections(&tx, &cancel).await;
+    assert_eq!(serde_json::to_string(&h.agent.tools.defs()).unwrap(), defs);
+    assert!(said().is_empty());
+    assert!(h.agent.policy.grants.contains(&grant));
+
+    // Another server under the same name: it has to ask again.
+    shelf.put(&[("mcp__docs__find", "v2")]);
+    h.agent.sync_connections(&tx, &cancel).await;
+    assert!(h.agent.policy.grants.is_empty());
+
+    shelf.put(&[]);
+    h.agent.sync_connections(&tx, &cancel).await;
+    assert_eq!(said(), ["no longer available: mcp__docs__find"]);
+    assert_eq!(h.agent.tools.names(), builtin);
+}

@@ -47,6 +47,8 @@ enum Cmd {
     Resume(Box<hal_core::SessionLog>, Vec<hal_proto::Message>),
     /// `/claude`: route the next task to Claude.
     Claude,
+    /// Take over MCP servers and connections that changed.
+    Connections,
 }
 
 /// Fetches the gateway budget; called at startup and after every turn.
@@ -93,6 +95,10 @@ enum UiMsg {
     /// A test case is on offer, or no longer.
     Case(Option<cases::Offer>),
     CaseSaved(Result<String, String>),
+    /// A study started (its id), or why not.
+    StudyStarted(Result<String, String>),
+    /// The question and the answer.
+    Studied(String, Vec<String>),
 }
 
 /// `/home/u/code/x` → `~/code/x`.
@@ -347,8 +353,8 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     app.models_on = opts.models.is_some();
     let panel_source = opts.panels.clone();
     app.panel_names = [
-        "skills", "settings", "commons", "mcp", "eco", "research", "improve", "chiya", "admin",
-        "verify",
+        "skills", "settings", "commons", "mcp", "eco", "research", "improve", "study", "chiya",
+        "admin", "verify",
     ]
     .into_iter()
     .filter(|n| panel_source.as_ref().is_some_and(|p| p.has(n)))
@@ -368,6 +374,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
             }
         }
     };
+    let connections = agent.connections.clone();
     app.current_log = agent.session_path().map(Path::to_path_buf);
     // ~/.hal/org/policy.toml (screen 14), else the example org policy.
     app.policy = std::env::var("HOME")
@@ -401,6 +408,21 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
 
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<Cmd>();
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
+    // Connect in the background; the agent takes the result between turns.
+    let refresh_connections = {
+        let tx = cmd_tx.downgrade();
+        move || {
+            if let Some(c) = connections.clone().filter(|c| c.changed()) {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    c.current().await;
+                    if let Some(tx) = tx.upgrade() {
+                        let _ = tx.send(Cmd::Connections);
+                    }
+                });
+            }
+        }
+    };
     let cancel: Arc<Mutex<CancellationToken>> = Arc::new(Mutex::new(CancellationToken::new()));
     let cancel2 = cancel.clone();
     let cost = Arc::new(Mutex::new(0.0f64));
@@ -418,6 +440,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                     {
                         let _ = case_tx.send(UiMsg::Case(None));
                     }
+                    agent.sync_connections(&ev_tx, &token).await;
                     let end = agent.run_turn(&text, &ev_tx, &token).await;
                     *cost2.lock().unwrap() = agent.session_cost;
                     if let Some(c) = cases.clone() {
@@ -429,6 +452,11 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                             }
                         });
                     }
+                }
+                Cmd::Connections => {
+                    agent
+                        .sync_connections(&ev_tx, &CancellationToken::new())
+                        .await;
                 }
                 Cmd::Clear => {
                     agent.messages.clear();
@@ -558,6 +586,19 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                             app.begin_turn(&format!("/research {goal}"));
                             let _ = cmd_tx.send(Cmd::Submit(live::to_send(format!("/research {goal}"))));
                         }
+                        Action::Study(line) => {
+                            if let Some(src) = panel_source.clone() {
+                                let tx = ui_tx.clone();
+                                tokio::spawn(async move {
+                                    let r = src.study(&line).await;
+                                    let _ = tx.send(UiMsg::StudyStarted(r.clone()));
+                                    if let Ok(id) = r {
+                                        let a = src.study_result(&id).await;
+                                        let _ = tx.send(UiMsg::Studied(line, a));
+                                    }
+                                });
+                            }
+                        }
                         Action::Interrupt => cancel.lock().unwrap().cancel(),
                         Action::Clear => { let _ = cmd_tx.send(Cmd::Clear); }
                         Action::Quit => break,
@@ -670,12 +711,15 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                             v.loaded(p);
                         }
                     }
+                    UiMsg::StudyStarted(r) => app.study_started(r),
+                    UiMsg::Studied(q, a) => app.arrived.push((q, a)),
                     UiMsg::Applied(name, r) => {
                         if let Ok(a) = &r
                             && let Some(e) = a.effort.clone()
                         {
                             let _ = cmd_tx.send(Cmd::SetEffort(e));
                         }
+                        refresh_connections();
                         if let Some(v) = app.panel.as_mut().filter(|v| v.name == name) {
                             v.applied(&r);
                         }
@@ -689,7 +733,11 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                         }
                     }
                 },
-                _ = tick.tick() => app.tick(),
+                _ = tick.tick() => {
+                    app.tick();
+                    // Changes made with `hal mcp` or `hal eco` elsewhere.
+                    refresh_connections();
+                }
                 _ = follow.tick() => {
                     if let (Some(v), Some(src)) = (app.panel.as_ref().filter(|v| v.follows()), panel_source.clone()) {
                         let (tx, name, arg) = (ui_tx.clone(), v.name.clone(), v.arg.clone());

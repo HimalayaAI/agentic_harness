@@ -4,9 +4,11 @@ mod access;
 mod capture;
 mod config;
 mod config_edit;
+mod connections;
 mod eco;
 mod eco_tools;
 mod eval;
+mod evidence;
 mod findings;
 mod gateway;
 mod headless;
@@ -20,6 +22,7 @@ mod profile;
 mod progress;
 mod research;
 mod snapshot;
+mod study;
 mod update;
 mod verify_cmd;
 
@@ -77,7 +80,8 @@ pub struct RunArgs {
     /// Allow network access inside the sandbox.
     #[arg(long, global = true)]
     pub allow_network: bool,
-    /// Let sandboxed commands reach this domain through HAL's egress proxy (repeatable).
+    /// Let sandboxed commands reach this domain through HAL's egress proxy,
+    /// and web_read open its pages without asking (repeatable).
     #[arg(long = "allow-domain", global = true, value_name = "DOMAIN")]
     pub allow_domains: Vec<String>,
     /// Stop when this session has spent this many USD.
@@ -221,6 +225,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: research::ResearchCmd,
     },
+    /// Answer an open question from sources, each claim with a checked quote.
+    Study(study::StudyArgs),
     /// Make HAL better at your work: practise on test cases, keep what helps.
     Improve {
         #[command(subcommand)]
@@ -352,6 +358,7 @@ async fn run(cli: Cli) -> Result<i32> {
         Some(Cmd::Jobs(cmd)) => jobs::jobs(cmd).await,
         Some(Cmd::Attach { run }) => jobs::attach(&run).await,
         Some(Cmd::Research { cmd }) => research::cli(cmd, &cli.run).await,
+        Some(Cmd::Study(a)) => study::cli(a, &cli.run).await,
         Some(Cmd::Improve { cmd }) => improve::cli(cmd, &cli.run).await,
         Some(Cmd::Mcp(cmd)) => mcp_cmd::run(cmd).await,
         Some(Cmd::Update { check }) => {
@@ -503,6 +510,7 @@ async fn run(cli: Cli) -> Result<i32> {
                             workspace(&cli.run.cwd)?,
                             config::load(&workspace(&cli.run.cwd)?)?,
                             access::last().unwrap_or_else(access::Access::individual),
+                            research::ModelArgs::of(&cli.run),
                         ))),
                         models: Some(Arc::new(models::CliModels::new(
                             config::load(&workspace(&cli.run.cwd)?)?,
@@ -871,18 +879,19 @@ pub async fn build_agent_with(
         None
     };
     let mut extra: Vec<std::sync::Arc<dyn hal_tools::Tool>> = vec![];
-    // MCP servers from the user's config; only tools whose pins hold.
-    let mut notes = vec![];
-    if let Some(servers) = cfg
-        .mcp
-        .servers
-        .as_ref()
-        .filter(|s| !s.is_empty() && access.can("mcp"))
-    {
-        let (tools, n) = hal_tools::mcp::load(servers, &hal_tools::mcp::Pins::load()).await;
-        extra.extend(tools);
-        notes = n;
+    // Web pages, one approved site at a time; with nobody there to approve,
+    // only the sites named up front.
+    if access.can("tools.web") && !guest && !(headless && domains.is_empty()) {
+        extra.push(std::sync::Arc::new(hal_tools::web::WebRead::new(
+            headless.then(|| domains.clone()),
+        )));
     }
+    // MCP servers (only tools whose pins hold) and the user's connections
+    // (hal eco): list / ask / fetch.
+    let follow = connections::Follow::new(&ws, &access);
+    let connected = hal_core::connections::Connections::current(&follow).await;
+    extra.extend(connected.tools.iter().cloned());
+    let mut notes = connected.notes.clone();
     if let Some(c) = commons.as_ref().filter(|_| access.can("commons.read")) {
         ctx.commons = Some(c.clone());
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSearch::new()));
@@ -895,16 +904,6 @@ pub async fn build_agent_with(
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSearch::new()));
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsGet::new()));
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSave::new()));
-    }
-    // The user's connections (hal eco): list / ask / fetch.
-    if access.can("eco") {
-        match eco::Eco::load() {
-            Ok(e) => extra.extend(eco_tools::tools(
-                std::sync::Arc::new(e),
-                access.can("bridge.claude_code"),
-            )),
-            Err(e) => notes.push(format!("connections unavailable: {e:#}")),
-        }
     }
     // Skills (findings/10 R7): built in, the user's, the project's; those
     // needing a function the role lacks are left out.
@@ -965,6 +964,7 @@ pub async fn build_agent_with(
     }
     let mut policy = Policy::new(sandbox.masked.clone());
     policy.headless = headless && !args.yes;
+    policy.grants = hal_tools::web::grants(&domains);
 
     let mut acfg = AgentConfig::new(&model);
     acfg.effort = args
@@ -1050,6 +1050,7 @@ pub async fn build_agent_with(
         agent.set_route(r);
     }
     agent.notes = notes;
+    agent.follow_connections(std::sync::Arc::new(follow), connected);
     agent.set_skills_index(skills_index);
     // Lessons: the team's, accepted in the console (findings/00 §8), or on
     // the individual plan the ones adopted from `hal improve`. Read once, so
@@ -1082,6 +1083,8 @@ pub async fn build_agent_with(
         "hal" => {}
         "claude-code" | "claude_code" | "cc" => {
             access.require("bridge.claude_code", "the Claude Code engine")?;
+            // Claude Code brings its own tools; HAL's never reach it.
+            agent.connections = None;
             let claude = which("claude").context(
                 "--engine claude-code needs the `claude` CLI on PATH (https://claude.com/claude-code)",
             )?;

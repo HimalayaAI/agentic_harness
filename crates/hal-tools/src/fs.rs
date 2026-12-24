@@ -74,6 +74,7 @@ impl Tool for ReadFile {
             summary: format!("read {}", rel(ctx, &p)),
             paths: vec![p],
             command: None,
+            host: None,
         }
     }
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
@@ -307,6 +308,7 @@ impl Tool for WriteFile {
             summary: format!("{verb} {}", rel(ctx, &p)),
             paths: vec![p],
             command: None,
+            host: None,
         }
     }
     fn precheck(&self, input: &Value, ctx: &ToolCtx) -> Option<ToolOutput> {
@@ -391,6 +393,7 @@ impl Tool for EditFile {
             summary: format!("edit {}", rel(ctx, &p)),
             paths: vec![p],
             command: None,
+            host: None,
         }
     }
     fn precheck(&self, input: &Value, ctx: &ToolCtx) -> Option<ToolOutput> {
@@ -532,6 +535,7 @@ impl Tool for Grep {
             ),
             paths: vec![p],
             command: None,
+            host: None,
         }
     }
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
@@ -679,6 +683,7 @@ impl Tool for Glob {
             summary: format!("glob {}", str_arg(input, "pattern").unwrap_or("")),
             paths: vec![p],
             command: None,
+            host: None,
         }
     }
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {

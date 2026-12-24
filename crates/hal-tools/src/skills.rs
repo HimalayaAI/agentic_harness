@@ -298,6 +298,7 @@ impl Tool for SkillTool {
             summary: format!("skill: {}", input["name"].as_str().unwrap_or("?")),
             paths: vec![],
             command: None,
+            host: None,
         }
     }
     async fn run(&self, input: Value, _ctx: &ToolCtx) -> ToolOutput {
@@ -379,6 +380,7 @@ impl Tool for SkillCheck {
             summary: format!("skill_check {name}: {cmd}"),
             paths: vec![ctx.workspace.clone()],
             command: Some(cmd),
+            host: None,
         }
     }
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {

@@ -15,11 +15,23 @@ pub struct CliPanels {
     ws: PathBuf,
     cfg: FileConfig,
     access: Access,
+    /// The model `hal` was started with, for studies.
+    model: crate::research::ModelArgs,
 }
 
 impl CliPanels {
-    pub fn new(ws: PathBuf, cfg: FileConfig, access: Access) -> Self {
-        Self { ws, cfg, access }
+    pub fn new(
+        ws: PathBuf,
+        cfg: FileConfig,
+        access: Access,
+        model: crate::research::ModelArgs,
+    ) -> Self {
+        Self {
+            ws,
+            cfg,
+            access,
+            model,
+        }
     }
 
     /// The config as it is now (panels change it).
@@ -98,6 +110,7 @@ impl PanelSource for CliPanels {
             "mcp" => self.access.can("mcp"),
             "eco" => self.access.can("eco"),
             "research" | "improve" => self.access.can("research"),
+            "study" => self.access.can("study"),
             "chiya" => self.access.can("jobs"),
             "admin" => true,
             _ => false,
@@ -113,6 +126,7 @@ impl PanelSource for CliPanels {
             "eco" => self.eco(),
             "research" => self.research(false),
             "improve" => self.research(true),
+            "study" => self.studies(),
             "chiya" => self.chiya().await,
             "admin" => self.admin().await,
             "verify" => self.verify(),
@@ -127,6 +141,7 @@ impl PanelSource for CliPanels {
             "mcp" => self.apply_mcp(key, &values).await,
             "eco" => self.apply_eco(key, &values).await,
             "research" | "improve" => self.apply_research(key, &v0).await,
+            "study" => self.apply_study(key, &v0),
             "verify" => self.apply_verify(key, &values),
             "commons" => self.apply_commons(key, &v0).await,
             "chiya" => self.apply_chiya(key, &v0).await,
@@ -135,9 +150,97 @@ impl PanelSource for CliPanels {
         };
         r.map_err(|e| format!("{e:#}"))
     }
+
+    async fn study(&self, line: &str) -> Result<String, String> {
+        self.access
+            .require("study", "studies (/study)")
+            .and_then(|_| crate::study::start(line, &self.ws, &self.model))
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    async fn study_result(&self, id: &str) -> Vec<String> {
+        crate::study::wait(id).await
+    }
 }
 
 impl CliPanels {
+    fn apply_study(&self, key: &str, what: &str) -> anyhow::Result<Applied> {
+        let Some(id) = key.strip_prefix("study\t") else {
+            anyhow::bail!("unknown change {key}");
+        };
+        Ok(Applied::msg(match what {
+            "refresh" => "up to date".to_string(),
+            "stop it" => {
+                crate::study::find(id)?.request_stop()?;
+                format!("stopping {id}; what it has is kept")
+            }
+            "forget it" => {
+                crate::study::forget(id)?;
+                format!("forgot {id}")
+            }
+            o => anyhow::bail!("unknown action {o}"),
+        }))
+    }
+
+    /// Studies, newest first, with their answers.
+    fn studies(&self) -> Panel {
+        let mut sections = vec![];
+        let all = crate::study::all();
+        if all.is_empty() {
+            sections.push(Section::new("No studies yet").note(
+                "Type /study and a question, e.g. \"/study how does this repo handle retries?\". HAL reads this folder, your findings, the pages you name and the connection tools you allow, and answers only with claims whose quotes it found in a source.",
+            ));
+        }
+        for st in all.iter().take(10) {
+            let status = st.status();
+            let running = status == "running";
+            let tone = match status {
+                "running" => Tone::Accent,
+                "finished" => Tone::Good,
+                "failed" => Tone::Bad,
+                _ => Tone::Warn,
+            };
+            let mut s =
+                Section::new(st.question.clone()).note(format!("{} · {}", st.started, st.id));
+            s = s.kv("status", format!("{status} {}", st.now), tone);
+            if !running {
+                for l in crate::study::lines(st) {
+                    s = s.kv("", l, Tone::Normal);
+                }
+            }
+            let items = if running {
+                vec![
+                    item("refresh", None),
+                    item(
+                        "stop it",
+                        Some("Stop this study? What it has is kept.".into()),
+                    ),
+                ]
+            } else {
+                vec![item(
+                    "forget it",
+                    Some("Delete this study's record? A saved finding stays.".into()),
+                )]
+            };
+            sections.push(s.row_with(
+                vec![cell("› actions", Tone::Accent)],
+                hal_tui::panels::Control::Menu {
+                    key: format!("study\t{}", st.id),
+                    items,
+                },
+            ));
+        }
+        Panel {
+            title: "Studies".into(),
+            subtitle: "questions answered from checked quotes".into(),
+            sections,
+            hints: vec![
+                hint("/study <question>", "start one"),
+                hint("hal study --help", "limits, connection tools, sites"),
+            ],
+        }
+    }
+
     async fn apply_research(&self, key: &str, what: &str) -> anyhow::Result<Applied> {
         if key == "start" {
             let args = crate::RunArgs {
@@ -1194,7 +1297,7 @@ impl CliPanels {
         ));
         Panel {
             title: "MCP servers".into(),
-            subtitle: format!("your config · new servers load {NEXT}"),
+            subtitle: "your config · HAL uses trusted tools from your next message".into(),
             sections,
             hints: vec![hint(
                 "hal mcp list",
@@ -1462,7 +1565,7 @@ impl CliPanels {
         }
         Panel {
             title: "Connections".into(),
-            subtitle: format!("this plan's ecosystem · the agent uses new ones {NEXT}"),
+            subtitle: "this plan's ecosystem · HAL uses changes from your next message".into(),
             sections,
             hints: vec![
                 hint("/mcp", "servers that give HAL more tools"),
@@ -1507,7 +1610,7 @@ impl CliPanels {
                 get(3).as_deref(),
             )?;
             return Ok(Applied::msg(format!(
-                "added {name}: test it to check it works"
+                "added {name}; HAL can use it from your next message. Test it to check it works"
             )));
         }
         let Some(name) = key.strip_prefix("conn\t") else {
@@ -1557,7 +1660,7 @@ impl CliPanels {
             }
             crate::mcp_cmd::add(&name, &s, Some(key.as_str()).filter(|k| !k.is_empty()))?;
             return Ok(Applied::msg(format!(
-                "added {name}: sign in if it asks, then trust it once you've read its tools; it loads {NEXT}"
+                "added {name}: sign in if it asks, then trust it once you've read its tools"
             )));
         }
         let Some(server) = key.strip_prefix("server\t") else {
@@ -1566,7 +1669,9 @@ impl CliPanels {
         match get(0).as_str() {
             "trust its tools" => {
                 let n = crate::mcp_cmd::trust(&self.cfg(), server).await?;
-                Ok(Applied::msg(format!("trusted {n} tool(s) from {server}")))
+                Ok(Applied::msg(format!(
+                    "trusted {n} tool(s) from {server}; HAL loads them now"
+                )))
             }
             SIGN_IN => {
                 crate::mcp_cmd::login_quiet(&self.cfg(), server).await?;
@@ -1822,6 +1927,7 @@ mod tests {
             ws.path().to_path_buf(),
             FileConfig::default(),
             Access::individual(),
+            Default::default(),
         );
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let panel = p.panel("verify", None).await;
@@ -1907,6 +2013,7 @@ mod tests {
             ws.path().to_path_buf(),
             FileConfig::default(),
             Access::individual(),
+            Default::default(),
         );
         let form = |kind: &str, url: &str| -> Vec<String> {
             ["lab", kind, url, "s3cret", "", "GPU box", "json", "q", "a"]
@@ -1949,6 +2056,7 @@ mod tests {
             ws.path().to_path_buf(),
             FileConfig::default(),
             Access::individual(),
+            Default::default(),
         );
         let (servers, now) = helper_servers(&crate::config::HelpersCfg {
             provider: Some("removed".into()),
@@ -1956,8 +2064,8 @@ mod tests {
         });
         assert!(servers.contains(&now) && now == "connection: removed");
         for name in [
-            "skills", "settings", "commons", "mcp", "eco", "research", "improve", "chiya", "admin",
-            "verify",
+            "skills", "settings", "commons", "mcp", "eco", "research", "improve", "study", "chiya",
+            "admin", "verify",
         ] {
             let panel = p.panel(name, None).await;
             assert!(!panel.sections.is_empty(), "{name} is empty");

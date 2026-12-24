@@ -31,6 +31,9 @@ struct Secret {
     key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     oauth: Option<StoredCredentials>,
+    /// New with every sign-in, kept when its tokens are refreshed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    login: Option<String>,
 }
 
 /// Where the secrets are kept.
@@ -104,6 +107,7 @@ impl Secrets {
                 url: url.into(),
                 key: Some(key.into()),
                 oauth: None,
+                login: None,
             },
         )
         .map_err(|e| format!("can't save the key: {e}"))
@@ -126,6 +130,18 @@ impl Secrets {
         } else {
             s.oauth.map(|_| "signed in")
         }
+    }
+
+    /// Tells one key or sign-in from another, without giving it away.
+    pub(crate) fn identity(&self, server: &str, cfg: &ServerCfg) -> Option<String> {
+        let key = match &cfg.key_env {
+            Some(v) => std::env::var(v).ok()?,
+            None => {
+                let s = self.load(server, cfg.url.as_deref()?)?;
+                s.key.or(s.login).unwrap_or_else(|| "signed in".into())
+            }
+        };
+        Some(mcp::hex(&key))
     }
 
     pub(crate) async fn auth(&self, server: &str, cfg: &ServerCfg) -> Result<Auth, String> {
@@ -161,6 +177,7 @@ impl Secrets {
             secrets: self.clone(),
             server: server.into(),
             url: url.into(),
+            login: None,
         }
     }
 }
@@ -170,6 +187,8 @@ struct Store {
     secrets: Secrets,
     server: String,
     url: String,
+    /// Set while signing in: marks what is saved as a new sign-in.
+    login: Option<String>,
 }
 
 fn store_err(e: impl std::fmt::Display) -> AuthError {
@@ -185,6 +204,10 @@ impl CredentialStore for Store {
             .and_then(|s| s.oauth))
     }
     async fn save(&self, credentials: StoredCredentials) -> Result<(), AuthError> {
+        let login = self.login.clone().or_else(|| {
+            let s = self.secrets.load(&self.server, &self.url)?;
+            s.login
+        });
         self.secrets
             .save(
                 &self.server,
@@ -192,6 +215,7 @@ impl CredentialStore for Store {
                     url: self.url.clone(),
                     key: None,
                     oauth: Some(credentials),
+                    login,
                 },
             )
             .map_err(store_err)
@@ -326,7 +350,10 @@ pub async fn login(
         return Err(format!("{server} works without signing in"));
     }
     m.set_metadata(found.metadata);
-    m.set_credential_store(secrets.store(server, url));
+    m.set_credential_store(Store {
+        login: Some(uuid::Uuid::new_v4().to_string()),
+        ..secrets.store(server, url)
+    });
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.callback_port.unwrap_or(0)))
         .await

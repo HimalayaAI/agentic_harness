@@ -28,6 +28,8 @@ pub enum Action {
     Batch(String),
     /// Set up a scored research run for this goal.
     Research(String),
+    /// Answer this question from sources, in the background.
+    Study(String),
     Interrupt,
     Clear,
     Quit,
@@ -143,7 +145,7 @@ const RESEARCH_NOTE: &str = "Set this up as a scored research run with the resea
 If there is none, write a small scoring script and ask the user to review and commit it before going on.\n\
 3. Call research_start with that command, the fewest files that make sense (never the scorer or its data), and sensible limits. \
 Leave out every option you have no reason for; never create data or folders to fill one in.\n\
-If the goal has no number to improve, say so and answer it as a normal research question instead.";
+If the goal has no number to improve, say so, answer it as a normal research question, and mention that `/study` answers questions from checked sources.";
 
 pub const BATCH_HELP: &str = "HAL splits the task into independent parts and hands each to a helper agent.\n\
 The helpers run at the same time, each with a fresh context; HAL checks and combines their reports.\n\
@@ -157,6 +159,7 @@ pub const HELP: &str = "commands
   /eco /mcp                 connections (models, agents, data), MCP servers
   /batch <task>             split a task across helpers that run in parallel
   /research <goal>          improve a score over many tries, unattended
+  /study <question>         answer a question from checked sources
   /improve                  practise on test cases, tune HAL's lessons
   /case                     keep the last turn that taught HAL something
   /skills /chiya            skills, background jobs
@@ -189,6 +192,8 @@ pub struct Live {
     pub cases_on: bool,
     /// The test case on offer, and whether it was shown yet.
     case: Option<(crate::cases::Offer, bool)>,
+    /// Finished studies (question, answer), shown between turns.
+    pub arrived: Vec<(String, Vec<String>)>,
     pub frame: u32,
     pub focused: bool,
     pub reduce: bool,
@@ -452,6 +457,7 @@ impl Live {
             research_on: true,
             cases_on: false,
             case: None,
+            arrived: vec![],
             frame: 0,
             focused: true,
             reduce: crate::showcase::reduce_motion(),
@@ -506,8 +512,28 @@ impl Live {
         });
     }
 
+    pub fn study_started(&mut self, r: Result<String, String>) {
+        match r {
+            Ok(_) => self.notice(
+                Tone::Info,
+                "Studying in the background",
+                "The answer appears here when it's done; /study shows progress and can stop it.",
+            ),
+            Err(e) => self.notice(Tone::Warn, "The study didn't start", e),
+        }
+    }
+
     /// Animation frame to draw: frozen when unfocused or with reduced motion.
     pub fn tick(&mut self) {
+        // Never into the middle of a turn's output.
+        if !self.s.busy {
+            for (q, a) in std::mem::take(&mut self.arrived) {
+                self.started = true;
+                let mut l = vec![format!("Study: {q}"), String::new()];
+                l.extend(a);
+                self.s.blocks.push(Block::Text(l));
+            }
+        }
         if self.focused && !self.reduce {
             self.frame = self.frame.wrapping_add(1);
         }
@@ -802,6 +828,17 @@ impl Live {
                     }
                     self.s.blocks.push(Block::Text(lines));
                 }
+                // A web address, in full: the card would cut it short, and
+                // it can carry data out.
+                let page = summary
+                    .rfind("read web page ")
+                    .map(|i| summary[i + "read web page ".len()..].to_string());
+                if let Some(url) = &page {
+                    let url: Vec<char> = url.chars().collect();
+                    self.s.blocks.push(Block::Text(
+                        url.chunks(100).map(|c| c.iter().collect()).collect(),
+                    ));
+                }
                 let is_edit = summary.starts_with("edit ")
                     || summary.starts_with("write ")
                     || summary.starts_with("create ");
@@ -852,6 +889,11 @@ impl Live {
                     .map(|_| format!("$ {}", detail.lines().next().unwrap_or("")));
                 let title = if command.is_some() {
                     "HAL wants to run a shell command".to_string()
+                } else if page.is_some() {
+                    format!(
+                        "HAL wants to read this page on {}",
+                        grant.pattern.as_deref().unwrap_or("the web")
+                    )
                 } else {
                     format!("HAL wants to {summary}")
                 };
@@ -1573,7 +1615,9 @@ impl Live {
             ));
             return Action::Effort(Some(level));
         }
-        if self.panel_names.iter().any(|n| n == name) {
+        // With a question or goal these start something; alone, the panel.
+        let starts = matches!(name, "study" | "research") && rest.is_some();
+        if !starts && self.panel_names.iter().any(|n| n == name) {
             self.panel = Some(crate::panels::View::new(name).with_arg(rest.clone()));
             return Action::OpenPanel(name.to_string(), rest);
         }
@@ -1666,6 +1710,16 @@ impl Live {
                     Tone::Warn,
                     "/case isn't available here",
                     "It needs a git repo, the sandbox, HAL's own engine, and \"offer test cases\" on in /settings.",
+                );
+            }
+            "study" if rest.is_some() => {
+                if self.panel_names.iter().any(|n| n == "study") {
+                    return Action::Study(rest.unwrap_or_default());
+                }
+                self.notice(
+                    Tone::Warn,
+                    "/study isn't available here",
+                    "On an org plan your role needs the \"Studies\" function.",
                 );
             }
             "plan" => {
@@ -2534,6 +2588,60 @@ mod tests {
         l.on_key(key(KeyCode::Enter));
         assert_eq!(rx.try_recv().unwrap(), ApprovalAnswer::Session);
         assert!(!matches!(l.s.dock, Dock::Permission(_)));
+    }
+
+    #[test]
+    fn a_finished_study_waits_for_the_turn_to_end() {
+        let mut l = live();
+        assert!(!matches!(l.slash("/study why?"), Action::Study(_)));
+        l.panel_names.push("study".into());
+        assert!(matches!(l.slash("/study why is it 5?"), Action::Study(q) if q == "why is it 5?"));
+        l.panel_names.push("research".into());
+        assert!(matches!(
+            l.slash("/research make it fast"),
+            Action::Research(_)
+        ));
+        l.s.busy = true;
+        l.arrived.push(("why?".into(), vec!["Because [1]".into()]));
+        let n = l.s.blocks.len();
+        l.tick();
+        assert_eq!(l.s.blocks.len(), n);
+        l.s.busy = false;
+        l.tick();
+        assert!(matches!(l.s.blocks.last(), Some(Block::Text(t)) if t[2] == "Because [1]"));
+        assert!(l.arrived.is_empty());
+    }
+
+    #[test]
+    fn a_web_page_approval_shows_the_whole_address() {
+        let mut l = live();
+        let url = format!("https://docs.example/{}?q=end", "a".repeat(300));
+        let (reply, _rx) = oneshot::channel();
+        l.on_agent_event(AgentEvent::ApprovalNeeded {
+            id: "1".into(),
+            summary: format!("read web page {url}"),
+            reason: "r".into(),
+            detail: String::new(),
+            grant: Grant {
+                tool: "web_read".into(),
+                pattern: Some("docs.example".into()),
+            },
+            reply,
+        });
+        let shown: String =
+            l.s.blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Text(t) => Some(t.concat()),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(shown, url);
+        let Dock::Permission(p) = &l.s.dock else {
+            panic!("no card");
+        };
+        assert!(p.title.ends_with("this page on docs.example"));
+        assert!(p.options[1].ends_with("web pages on docs.example"));
     }
 
     #[test]

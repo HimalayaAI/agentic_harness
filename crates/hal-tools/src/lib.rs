@@ -16,6 +16,7 @@ pub mod scope;
 pub mod skills;
 pub mod todo;
 pub mod verify;
+pub mod web;
 
 use async_trait::async_trait;
 use hal_proto::{Effects, ToolDef};
@@ -44,6 +45,8 @@ pub struct CallInfo {
     pub summary: String,
     pub paths: Vec<PathBuf>,
     pub command: Option<String>,
+    /// The site a web request goes to.
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -195,8 +198,8 @@ pub trait Tool: Send + Sync {
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput;
 }
 
-/// Frozen, deterministically ordered tool set for a session. Never mutate
-/// mid-session: any change to tool definitions invalidates the prompt cache.
+/// Deterministically ordered tool set. Any change to the definitions costs a
+/// prompt cache miss, so it changes only between turns, when a connection did.
 #[derive(Clone)]
 pub struct Registry {
     tools: Vec<Arc<dyn Tool>>,
@@ -220,8 +223,7 @@ impl Registry {
         ])
     }
 
-    /// Add tools (e.g. the Commons tools when a gateway is connected). Call
-    /// before the session starts: the tool set is frozen for the cache.
+    /// Add tools (e.g. the Commons tools when a gateway is connected).
     pub fn with(mut self, extra: Vec<Arc<dyn Tool>>) -> Self {
         self.tools.extend(extra);
         self.tools
@@ -229,8 +231,7 @@ impl Registry {
         self
     }
 
-    /// Drop tools by name (what an org role can't use). Call before the
-    /// session starts, like `with`.
+    /// Drop tools by name (what an org role can't use).
     pub fn without(mut self, names: &[&str]) -> Self {
         self.tools
             .retain(|t| !names.contains(&t.spec().def.name.as_str()));

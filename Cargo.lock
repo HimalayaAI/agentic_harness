@@ -1948,7 +1948,6 @@ dependencies = [
 name = "hal-providers"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "async-trait",
  "dirs",
  "futures",
@@ -1965,7 +1964,6 @@ dependencies = [
 name = "hal-sandbox"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "dirs",
  "tempfile",
  "tokio",
@@ -1981,6 +1979,7 @@ dependencies = [
  "dirs",
  "futures",
  "globset",
+ "hal-findings",
  "hal-policy",
  "hal-proto",
  "hal-sandbox",

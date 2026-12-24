@@ -72,3 +72,56 @@ async fn trusted_tools_load_and_run_changed_ones_are_blocked() {
     assert!(tools.is_empty(), "a changed tool never reaches the model");
     assert!(notes[0].contains("BLOCKED echo"), "{notes:?}");
 }
+
+/// Whether a server started with this mark still runs.
+fn running(mark: &str) -> bool {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+        .any(|c| String::from_utf8_lossy(&c).contains(mark))
+}
+
+#[tokio::test]
+async fn a_refresh_keeps_what_is_the_same_and_ends_what_is_gone() {
+    let Some(mut a) = server(None) else {
+        eprintln!("python3 not available; skipping");
+        return;
+    };
+    let mark = |x: &str| format!("hal-test-{x}-{}", std::process::id());
+    let mut b = a.clone();
+    a.args.push(mark("a"));
+    b.args.push(mark("b"));
+    let mut pins = Pins::default();
+    let defs = mcp::list_tools(&mcp::connect("a", &a).await.unwrap())
+        .await
+        .unwrap();
+    pins.trust("a", &defs);
+    let mut servers: BTreeMap<String, ServerCfg> = [("a".to_string(), a), ("b".into(), b)].into();
+    let mut live = mcp::Live::default();
+    let l = live.refresh(&servers, &pins).await;
+    assert_eq!(l.tools.len(), 1);
+    assert!(l.notes[0].contains("not trusted yet"), "{:?}", l.notes);
+
+    // Trusting b uses the connection there is.
+    pins.trust("b", &defs);
+    let l2 = live.refresh(&servers, &pins).await;
+    assert_eq!(l2.tools.len(), 2);
+    assert!(l2.notes.is_empty());
+    assert_eq!(l.tools[0].behind, l2.tools[0].behind);
+
+    // Gone from the config: its process ends once nothing uses its tools.
+    servers.remove("b");
+    let l3 = live.refresh(&servers, &pins).await;
+    assert_eq!(l3.tools.len(), 1);
+    assert!(running(&mark("b")), "a tool still in use keeps its server");
+    drop((l, l2));
+    for _ in 0..100 {
+        if !running(&mark("b")) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(!running(&mark("b")), "the old server ended");
+    assert!(running(&mark("a")));
+}
