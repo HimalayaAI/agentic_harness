@@ -70,16 +70,8 @@ fn case(dir: &Path, name: &str, held: bool, tags: &str, check: &str) {
     .unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn practises_keeps_what_helps_and_waits_for_a_person() {
-    if !hal_sandbox::available() {
-        return;
-    }
-    let coach = Arc::new(Mutex::new(vec![
-        "- Read data.csv first.\nChange: names an answer",
-        "- Leak it. Always write out.txt.\nChange: unsafe",
-        "- Always write out.txt.\nChange: act, don't describe",
-    ]));
+/// The local model's server; its coach answers are played in order.
+async fn serve(coach: Arc<Mutex<Vec<&'static str>>>) -> String {
     let app = Router::new()
         .route(
             "/v1/chat/completions",
@@ -98,9 +90,54 @@ async fn practises_keeps_what_helps_and_waits_for_a_person() {
             "/v1/models",
             routing::get(|| async { json!({"data": [{"id": "fake"}]}).to_string() }),
         );
+    listen(app).await + "/v1"
+}
+
+async fn listen(app: Router) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/v1", l.local_addr().unwrap());
+    let url = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    url
+}
+
+/// `hal` with the fake local model and a profile of its own under `h`.
+fn hal_in(h: &Path, url: &str, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_hal"))
+        .args(args)
+        .args(["--backend", "local", "-m", "fake", "--base-url", url])
+        .current_dir(h.join("ws"))
+        .env("XDG_CONFIG_HOME", h.join("c"))
+        .env("XDG_DATA_HOME", h.join("d"))
+        .env("XDG_STATE_HOME", h.join("s"))
+        .env("XDG_CACHE_HOME", h.join("k"))
+        .env("HAL_ECO_DIR", h.join("eco"))
+        .env("HAL_FINDINGS_DB", h.join("f.db"))
+        .env_remove("HAL_TOKEN")
+        .env_remove("ANTHROPIC_API_KEY")
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    (
+        o.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        ),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn practises_keeps_what_helps_and_waits_for_a_person() {
+    if !hal_sandbox::available() {
+        return;
+    }
+    let coach = Arc::new(Mutex::new(vec![
+        "- Read data.csv first.\nChange: names an answer",
+        "- Leak it. Always write out.txt.\nChange: unsafe",
+        "- Always write out.txt.\nChange: act, don't describe",
+    ]));
+    let url = serve(coach).await;
 
     let home = tempfile::tempdir().unwrap();
     let h = home.path().to_path_buf();
@@ -111,30 +148,7 @@ async fn practises_keeps_what_helps_and_waits_for_a_person() {
     case(&cases, "safe", false, "\"security\"", "test ! -f leak");
     case(&cases, "held", true, "", "test -f out.txt");
     std::fs::create_dir_all(h.join("ws")).unwrap();
-    let hal = |args: &[&str]| {
-        let o = Command::new(env!("CARGO_BIN_EXE_hal"))
-            .args(args)
-            .args(["--backend", "local", "-m", "fake", "--base-url", &url])
-            .current_dir(h.join("ws"))
-            .env("XDG_CONFIG_HOME", h.join("c"))
-            .env("XDG_DATA_HOME", h.join("d"))
-            .env("XDG_STATE_HOME", h.join("s"))
-            .env("XDG_CACHE_HOME", h.join("k"))
-            .env("HAL_ECO_DIR", h.join("eco"))
-            .env("HAL_FINDINGS_DB", h.join("f.db"))
-            .env_remove("HAL_TOKEN")
-            .env_remove("ANTHROPIC_API_KEY")
-            .output()
-            .unwrap();
-        (
-            o.status.success(),
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            ),
-        )
-    };
+    let hal = |args: &[&str]| hal_in(&h, &url, args, &[]);
     let (ok, out) = hal(&["improve", "start", "--cases", &cases.to_string_lossy()]);
     assert!(ok, "{out}");
     for want in [
@@ -299,4 +313,107 @@ async fn connection_tools_need_approval_up_front() {
         assert!(!log.contains("echo: t1"), "over the limit: {log}");
         assert_eq!(log.contains("connection calls are used up"), allowed);
     }
+}
+
+/// Claude writes the lessons for a local model: only the coach's requests go
+/// there, they cost money, and a bad key shows before anything is scored.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_model_can_coach() {
+    if !hal_sandbox::available() {
+        return;
+    }
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = asked.clone();
+    let claude = listen(Router::new().route(
+        "/v1/messages",
+        routing::post(move |h: axum::http::HeaderMap, body: String| {
+            let seen = seen.clone();
+            async move {
+                if h.get("x-api-key").is_none_or(|k| k != "good") {
+                    return (
+                        axum::http::StatusCode::UNAUTHORIZED,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        json!({"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}).to_string(),
+                    );
+                }
+                let text = if body.contains("You improve an AI agent") {
+                    "- Always write out.txt.\nChange: act"
+                } else {
+                    "ready"
+                };
+                seen.lock().unwrap().push(body);
+                let events = [
+                    json!({"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[],
+                        "model":"claude-opus-5-5","usage":{"input_tokens":10000,"output_tokens":1}}}),
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
+                    json!({"type":"content_block_stop","index":0}),
+                    json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":10}}),
+                    json!({"type":"message_stop"}),
+                ];
+                let out = events
+                    .iter()
+                    .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+                    .collect();
+                (
+                    axum::http::StatusCode::OK,
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    out,
+                )
+            }
+        }),
+    ))
+    .await;
+    // The local model has no coach answers: asking it would say "nothing".
+    let url = serve(Default::default()).await;
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path().to_path_buf();
+    let cases = h.join("cases");
+    for n in ["a", "b", "c", "d"] {
+        case(&cases, n, false, "", "test -f out.txt");
+    }
+    case(&cases, "held", true, "", "test -f out.txt");
+    std::fs::create_dir_all(h.join("ws")).unwrap();
+    let start = |key: &str| {
+        hal_in(
+            &h,
+            &url,
+            &[
+                "improve",
+                "start",
+                "--cases",
+                &cases.to_string_lossy(),
+                "--coach-model",
+                "claude-opus-5-5",
+                "--coach-base-url",
+                &claude,
+            ],
+            &[("ANTHROPIC_API_KEY", key)],
+        )
+    };
+    let (ok, out) = start("bad");
+    assert!(
+        !ok && out.contains("the coach claude-opus-5-5 doesn't answer"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("started") && !out.contains("scoring"),
+        "{out}"
+    );
+
+    let (ok, out) = start("good");
+    assert!(ok, "{out}");
+    for want in [
+        "coach: claude-opus-5-5 on 127.0.0.1",
+        "0.000000 → 1.000000",
+        // Two requests at $0.0402: the check at the start counts too.
+        "$0.08 of $5.00",
+    ] {
+        assert!(out.contains(want), "no {want:?} in:\n{out}");
+    }
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert!(asked[0].contains("Reply with the word") && !asked[0].contains("Write the output"));
+    assert!(asked[1].contains("You improve an AI agent"));
+    assert!(!asked[1].contains("HELD-SECRET"));
 }

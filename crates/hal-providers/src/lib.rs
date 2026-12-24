@@ -149,6 +149,10 @@ pub trait Provider: Send + Sync {
     fn kind(&self) -> ProviderKind;
     /// Human-readable backend label, e.g. `anthropic` or `local:ollama`.
     fn label(&self) -> String;
+    /// Where requests are sent, to tell people where their text goes.
+    fn base_url(&self) -> Option<&str> {
+        None
+    }
     /// Max prompt tokens this backend can take for a reply of `max_tokens`
     /// (local servers with a fixed context window). None = no hard limit
     /// HAL needs to manage.

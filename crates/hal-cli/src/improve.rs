@@ -17,7 +17,7 @@
 //!   no worse on the held-back cases.
 
 use crate::RunArgs;
-use crate::research::{self, Outcome, Proposal, Proposer, Run, Spec};
+use crate::research::{self, ModelArgs, Outcome, Proposal, Proposer, Run, Spec};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -276,47 +276,173 @@ pub fn all_accepted() -> Vec<(String, Vec<String>)> {
     v
 }
 
-/// Writes the next playbook. It gets no tools: what it may know is in the
-/// prompt, so it can't look up the held-back cases or the graders.
+/// A coach other than the model being improved.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CoachModel {
+    pub args: ModelArgs,
+    /// The server it runs on.
+    #[serde(default)]
+    pub host: String,
+    /// The practice text leaves for a server the improved model doesn't use.
+    #[serde(default)]
+    pub sends: bool,
+}
+
+impl CoachModel {
+    /// Who coaches and, if it matters, where the text goes.
+    pub fn line(&self) -> String {
+        let model = self.args.model.as_deref().unwrap_or("?");
+        let mut s = format!("coach: {model} on {}", self.host);
+        if self.sends {
+            s.push_str(&format!(
+                ". The practice tasks that fail, and what HAL said in them, are sent to {}",
+                self.host
+            ));
+        }
+        s
+    }
+}
+
+/// `--coach-*`: who writes the lessons.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct CoachArgs {
+    /// Let this model write the lessons instead of the one being improved.
+    #[arg(long)]
+    pub coach_model: Option<String>,
+    /// The coach's backend: `anthropic` or `local`.
+    #[arg(long, conflicts_with = "coach_provider")]
+    pub coach_backend: Option<String>,
+    /// Coach on a model-server connection from `hal eco`.
+    #[arg(long)]
+    pub coach_provider: Option<String>,
+    /// The coach's server URL.
+    #[arg(long)]
+    pub coach_base_url: Option<String>,
+}
+
+impl CoachArgs {
+    /// The coach's model settings, or None when the improved model coaches
+    /// itself. What isn't given is taken from the improved model, unless
+    /// the coach clearly runs somewhere else.
+    fn resolve(&self, improved: &ModelArgs) -> Option<ModelArgs> {
+        if self.coach_model.is_none()
+            && self.coach_backend.is_none()
+            && self.coach_provider.is_none()
+            && self.coach_base_url.is_none()
+        {
+            return None;
+        }
+        let mut c = ModelArgs {
+            backend: self.coach_backend.clone(),
+            model: self.coach_model.clone(),
+            provider: self.coach_provider.clone(),
+            base_url: self.coach_base_url.clone(),
+            effort: improved.effort.clone(),
+        };
+        if c.backend.is_none() && c.provider.is_none() {
+            if c.model.as_ref().is_some_and(|m| m.starts_with("claude")) {
+                c.backend = Some("anthropic".into());
+            } else {
+                c.backend = improved.backend.clone();
+                c.provider = improved.provider.clone();
+                c.base_url = c.base_url.or_else(|| improved.base_url.clone());
+            }
+        }
+        Some(c)
+    }
+}
+
+/// The server's name, and whether it is this machine.
+fn host_of(url: Option<&str>) -> (String, bool) {
+    let host = url
+        .and_then(|u| reqwest::Url::parse(u).ok())
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| "an unknown server".into());
+    let ip = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
+    let here = host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
+    (host, here)
+}
+
+/// Whether text for the coach goes to a server the improved model's own
+/// requests don't.
+fn leaves(coach: Option<&str>, improved: Option<&str>) -> bool {
+    let (host, here) = host_of(coach);
+    !here && host != host_of(improved).0
+}
+
+/// An agent that only writes: no tools, so what it may know is in the
+/// prompt, and it can't look up the held-back cases or the graders. Built
+/// like any other agent, so an org role's limits hold for it too.
+async fn writer(m: &ModelArgs, cwd: &Path, budget: f64, log: bool) -> Result<hal_core::Agent> {
+    let args = RunArgs {
+        cwd: Some(cwd.into()),
+        engine: Some("hal".into()),
+        budget: Some(budget),
+        unverified: true,
+        json: true,
+        // An empty file: the coach itself works without lessons.
+        playbook: Some("/dev/null".into()),
+        ..m.run_args()
+    };
+    let mut a = crate::build_agent(&args, true, log).await?;
+    let names = a.tools.names();
+    let tools = std::mem::replace(&mut a.tools, hal_tools::Registry::builtin());
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    a.tools = tools.without(&names);
+    // The text goes to the model that was named, and to no other.
+    a.route = None;
+    a.text_only(
+        "You write short, general lessons for an AI agent. You have no tools and no project to look at. \
+         Reply only in the format you are asked for.",
+    );
+    Ok(a)
+}
+
+/// One answer from a writer: its text, or why there is none.
+async fn answer(a: &mut hal_core::Agent, prompt: &str, minutes: u64) -> Result<String, String> {
+    let o = tokio::time::timeout(
+        std::time::Duration::from_secs(minutes * 60),
+        crate::headless::drive(a, prompt, false, true, false),
+    )
+    .await
+    .map_err(|_| "the model took too long".to_string())?;
+    match o.reason {
+        EndReason::Error => Err(o.detail.unwrap_or_else(|| "the model call failed".into())),
+        _ => Ok(o.final_text),
+    }
+}
+
+/// Try the coach with a one-word request before the slow baseline: a wrong
+/// key or model name shows now. Returns what that cost.
+async fn check_coach(
+    mut args: ModelArgs,
+    improved: &dyn hal_providers::Provider,
+    cwd: &Path,
+    budget: f64,
+) -> Result<(CoachModel, f64)> {
+    let mut a = writer(&args, cwd, budget, false)
+        .await
+        .context("the coach can't be used")?;
+    answer(&mut a, "Reply with the word: ready", 5)
+        .await
+        .map_err(|e| anyhow::anyhow!("the coach {} doesn't answer: {e}", a.cfg.model))?;
+    args.pin(&a.cfg.model);
+    let host = host_of(a.provider.base_url()).0;
+    let sends = leaves(a.provider.base_url(), improved.base_url());
+    Ok((CoachModel { args, host, sends }, a.session_cost))
+}
+
+/// Writes the next playbook.
 pub struct Coach;
 
 #[async_trait]
 impl Proposer for Coach {
     async fn propose(&self, run: &Run, prompt: &str, budget: f64) -> Result<Proposal> {
-        let args = RunArgs {
-            cwd: Some(run.work()),
-            engine: Some("hal".into()),
-            budget: Some(budget),
-            unverified: true,
-            json: true,
-            // An empty file: the coach itself works without lessons.
-            playbook: Some("/dev/null".into()),
-            ..run.spec.model.run_args()
-        };
-        let mut a = crate::build_agent(&args, true, true).await?;
-        let names = a.tools.names();
-        let tools = std::mem::replace(&mut a.tools, hal_tools::Registry::builtin());
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        a.tools = tools.without(&names);
-        a.text_only(
-            "You write short, general lessons for an AI agent. You have no tools and no project to look at. \
-             Reply only in the format you are asked for.",
-        );
-        let limit = std::time::Duration::from_secs(run.spec.timeout_min * 60);
-        let o = tokio::time::timeout(
-            limit,
-            crate::headless::drive(&mut a, prompt, false, true, false),
-        )
-        .await
-        .ok();
-        let cost_usd = a.session_cost;
-        let (report, error) = match o {
-            None => (String::new(), Some("the model took too long".to_string())),
-            Some(o) if o.reason == EndReason::Error => (
-                String::new(),
-                Some(o.detail.unwrap_or_else(|| "the model call failed".into())),
-            ),
-            Some(o) => (o.final_text, None),
+        let model = run.spec.coach.as_ref().map_or(&run.spec.model, |c| &c.args);
+        let mut a = writer(model, &run.work(), budget, true).await?;
+        let (report, error) = match answer(&mut a, prompt, run.spec.timeout_min).await {
+            Ok(t) => (t, None),
+            Err(e) => (String::new(), Some(e)),
         };
         let l = lessons(&report);
         if !l.is_empty() {
@@ -324,7 +450,7 @@ impl Proposer for Coach {
         }
         Ok(Proposal {
             report,
-            cost_usd,
+            cost_usd: a.session_cost,
             error,
             tool_calls: 0,
         })
@@ -406,6 +532,8 @@ pub enum ImproveCmd {
         /// Keep going after this terminal closes.
         #[arg(long)]
         background: bool,
+        #[command(flatten)]
+        coach: CoachArgs,
     },
     /// Save a case from real work: a request, and a command that passes only
     /// when it was done right. The repo's files at --commit are copied.
@@ -439,7 +567,13 @@ pub fn cases_dir() -> Result<PathBuf> {
 }
 
 /// Check, split and set up a run.
-async fn create(root: &Path, args: &RunArgs, mut spec: Spec, cases: Vec<PathBuf>) -> Result<Run> {
+async fn create(
+    root: &Path,
+    args: &RunArgs,
+    mut spec: Spec,
+    cases: Vec<PathBuf>,
+    coach: &CoachArgs,
+) -> Result<Run> {
     let ws = crate::workspace(&args.cwd)?;
     let dirs = if cases.is_empty() {
         [ws.join("evals/tasks"), cases_dir()?]
@@ -469,7 +603,7 @@ async fn create(root: &Path, args: &RunArgs, mut spec: Spec, cases: Vec<PathBuf>
     spec.score = format!("{} practice cases", suite.practice.len());
     spec.confirm = Some(format!("{} held-back cases", suite.held.len()));
     spec.files = vec![FILE.into()];
-    spec.model = research::ModelArgs::of(args);
+    spec.model = ModelArgs::of(args);
     // The run is about this model, whatever the config says later.
     spec.model.pin(&model);
     spec.suite = Some(suite);
@@ -499,14 +633,35 @@ async fn create(root: &Path, args: &RunArgs, mut spec: Spec, cases: Vec<PathBuf>
             ],
         )?;
     }
-    Run::create(root, &kit, spec)
+    let mut spent = 0.0;
+    if let Some(c) = coach.resolve(&spec.model) {
+        let (c, cost) = check_coach(c, provider.as_ref(), &kit, spec.max_usd).await?;
+        (spec.coach, spent) = (Some(c), cost);
+    }
+    let mut r = Run::create(root, &kit, spec)?;
+    if spent > 0.0 {
+        r.state.spent_usd = spent;
+        r.save()?;
+    }
+    Ok(r)
 }
 
 /// Start with the defaults, in the background (the `/improve` panel).
-pub async fn start_in_background(args: &RunArgs) -> Result<String> {
-    let r = create(&research::root()?, args, defaults(), vec![]).await?;
+pub async fn start_in_background(args: &RunArgs, coach: &CoachArgs) -> Result<String> {
+    let r = create(&research::root()?, args, defaults(), vec![], coach).await?;
     research::detach(&r)?;
     Ok(r.state.id.clone())
+}
+
+/// The server Claude would coach from, when that is a choice: there are
+/// credentials, and the model being improved isn't Claude already.
+pub fn claude_as_coach(cfg: &crate::config::FileConfig) -> Option<String> {
+    let local = matches!(cfg.backend.as_deref(), Some("local" | "ollama" | "openai"));
+    if !local || !crate::claude_available() {
+        return None;
+    }
+    let (p, _) = crate::claude_provider(None, cfg).ok()?;
+    Some(host_of(p.base_url()).0)
 }
 
 fn defaults() -> Spec {
@@ -650,6 +805,7 @@ pub async fn cli(cmd: ImproveCmd, args: &RunArgs) -> Result<i32> {
             target,
             repeats,
             background,
+            coach,
         } => {
             if !hal_sandbox::available() {
                 bail!("improvement runs need the sandbox: install the `bubblewrap` package");
@@ -665,8 +821,11 @@ pub async fn cli(cmd: ImproveCmd, args: &RunArgs) -> Result<i32> {
                 }),
                 ..defaults()
             };
-            let r = create(&research::root()?, args, spec, cases).await?;
+            let r = create(&research::root()?, args, spec, cases, &coach).await?;
             println!("started {}", r.state.id);
+            if let Some(c) = &r.spec.coach {
+                println!("{}", c.line());
+            }
             if background {
                 research::detach(&r)?;
                 println!("follow it: hal research show {}", r.state.id);
@@ -762,6 +921,53 @@ mod tests {
         );
         assert_eq!(slug("a/b:8b"), "a-b-8b");
         assert_eq!(slug("../x"), "-x");
+    }
+
+    #[test]
+    fn the_coach_is_where_it_was_named() {
+        let local = ModelArgs {
+            backend: Some("local".into()),
+            model: Some("qwen3:8b".into()),
+            base_url: Some("http://localhost:1/v1".into()),
+            ..Default::default()
+        };
+        assert_eq!(CoachArgs::default().resolve(&local), None);
+        let c = |model: &str| CoachArgs {
+            coach_model: Some(model.into()),
+            ..Default::default()
+        };
+        // Claude is never looked for on the local server.
+        let got = c("claude-opus-5-5").resolve(&local).unwrap();
+        assert_eq!(
+            (got.backend.as_deref(), got.base_url),
+            (Some("anthropic"), None)
+        );
+        let got = c("qwen3:32b").resolve(&local).unwrap();
+        assert_eq!(got.base_url, local.base_url);
+        assert_eq!(got.model.as_deref(), Some("qwen3:32b"));
+        assert_eq!(
+            host_of(Some("http://[::1]:8080/v1")),
+            ("[::1]".into(), true)
+        );
+        assert!(host_of(Some("http://127.0.0.1:11434")).1);
+        assert!(!host_of(Some("https://localhost.example.com")).1);
+        assert!(!host_of(None).1);
+        let (here, api) = (
+            Some("http://localhost:1/v1"),
+            Some("https://api.anthropic.com"),
+        );
+        assert!(leaves(api, here));
+        assert!(!leaves(here, api) && !leaves(api, api));
+        let c = CoachModel {
+            args: got,
+            host: "api.anthropic.com".into(),
+            sends: true,
+        };
+        assert!(
+            c.line().ends_with("are sent to api.anthropic.com"),
+            "{}",
+            c.line()
+        );
     }
 
     #[test]

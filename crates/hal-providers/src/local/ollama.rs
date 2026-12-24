@@ -498,6 +498,9 @@ impl Provider for Ollama {
     fn kind(&self) -> ProviderKind {
         ProviderKind::OpenAiCompat
     }
+    fn base_url(&self) -> Option<&str> {
+        Some(&self.root)
+    }
     fn label(&self) -> String {
         format!("ollama · ctx {}K", self.num_ctx() / 1024)
     }

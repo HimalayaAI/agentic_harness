@@ -143,6 +143,9 @@ impl Provider for OpenAiCompat {
     fn kind(&self) -> ProviderKind {
         ProviderKind::OpenAiCompat
     }
+    fn base_url(&self) -> Option<&str> {
+        Some(&self.base_url)
+    }
     fn label(&self) -> String {
         self.label.clone()
     }

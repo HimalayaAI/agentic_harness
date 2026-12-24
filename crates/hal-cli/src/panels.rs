@@ -29,6 +29,7 @@ impl CliPanels {
 }
 
 const NEXT: &str = "from your next session";
+const CLAUDE_COACH: &str = "start, with Claude as the coach";
 const SIGN_IN: &str = "sign in (opens your browser)";
 
 const KINDS: [Kind; 7] = [
@@ -116,7 +117,11 @@ impl CliPanels {
                 cwd: Some(self.ws.clone()),
                 ..Default::default()
             };
-            let id = crate::improve::start_in_background(&args).await?;
+            let mut coach = crate::improve::CoachArgs::default();
+            if what == CLAUDE_COACH {
+                coach.coach_backend = Some("anthropic".into());
+            }
+            let id = crate::improve::start_in_background(&args, &coach).await?;
             return Ok(Applied::msg(format!("started {id}")));
         }
         if let Some(model) = key.strip_prefix("lessons\t") {
@@ -1114,6 +1119,16 @@ impl CliPanels {
         let mut runs = crate::research::runs();
         runs.retain(|r| r.spec.suite.is_some() == improve);
         if improve {
+            let mut start = vec![item(
+                "start",
+                Some("Start practising in the background with the model from your settings? Up to 5 rounds and $5.".into()),
+            )];
+            if let Some(host) = crate::improve::claude_as_coach(&self.cfg()) {
+                start.push(item(
+                    CLAUDE_COACH,
+                    Some(format!("Your local model practises and Claude writes its lessons. The practice tasks that fail, and what HAL said in them, are sent to {host}. Up to 5 rounds and $5. Start?")),
+                ));
+            }
             sections.push(
                 Section::new("Practice")
                     .note("HAL works through test cases, reads what went wrong, and rewrites its playbook: the short lessons it follows on this model. It keeps a playbook only if more cases pass than luck explains, and you decide whether to use it.")
@@ -1121,10 +1136,7 @@ impl CliPanels {
                         vec![cell("› start a run", Tone::Accent)],
                         hal_tui::panels::Control::Menu {
                             key: "start".into(),
-                            items: vec![item(
-                                "start",
-                                Some("Start practising in the background with the model from your settings? Up to 5 rounds and $5.".into()),
-                            )],
+                            items: start,
                         },
                     ),
             );
@@ -1170,6 +1182,9 @@ impl CliPanels {
             };
             if let Some(o) = r.outlook().filter(|_| status == "running") {
                 s = s.kv("", o, Tone::Dim);
+            }
+            if let Some(c) = &r.spec.coach {
+                s = s.kv("", c.line(), Tone::Normal);
             }
             for l in r.result() {
                 s = s.kv("", l, Tone::Normal);

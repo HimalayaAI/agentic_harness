@@ -116,6 +116,9 @@ impl Provider for Anthropic {
     fn kind(&self) -> ProviderKind {
         ProviderKind::Anthropic
     }
+    fn base_url(&self) -> Option<&str> {
+        Some(&self.base_url)
+    }
     fn label(&self) -> String {
         if self.base_url == DEFAULT_BASE_URL {
             "anthropic".into()

@@ -197,6 +197,10 @@ pub async fn run_trial(
     // An eval task is checked by its own grader, not by repo checks.
     a.unverified = true;
     let mut agent = crate::build_agent(&a, true, true).await?;
+    if a.playbook.is_some() {
+        // A playbook is scored on its own model, never on Claude's help.
+        agent.route = None;
+    }
     // The grader is on this disk: the agent may not find it.
     let task = &task.canonicalize()?;
     agent.ctx.sandbox.hidden.push(task.clone());

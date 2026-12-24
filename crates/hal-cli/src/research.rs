@@ -148,20 +148,24 @@ pub struct Spec {
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suite: Option<Suite>,
+    /// `hal improve`: another model writes the lessons.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coach: Option<improve::CoachModel>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
-    backend: Option<String>,
+    pub backend: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    model: Option<String>,
+    pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    provider: Option<String>,
+    pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    base_url: Option<String>,
+    pub base_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    effort: Option<String>,
+    pub effort: Option<String>,
 }
 
 impl ModelArgs {
@@ -1773,6 +1777,9 @@ pub enum ResearchCmd {
 
 fn print(r: &Run) {
     println!("{}  {}  {}", r.state.id, r.status(), r.spec.goal);
+    if let Some(c) = &r.spec.coach {
+        println!("  {}", c.line());
+    }
     for a in &r.attempts {
         println!(
             "  {:>3} {:<9} {:>12}  {}{}",
