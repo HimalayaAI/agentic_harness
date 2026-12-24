@@ -60,7 +60,8 @@ pub enum Decision {
 }
 
 /// A user grant for the rest of the session: tool name plus an optional
-/// command-prefix glob for bash (`cargo test*`) or path prefix for files.
+/// command-prefix glob for bash (`cargo test*`), path prefix for files, or
+/// site for web pages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
     pub tool: String,
@@ -73,6 +74,13 @@ impl Grant {
             return false;
         }
         let Some(p) = &self.pattern else { return true };
+        if let Some(h) = &call.host {
+            // `docs.rs`, or `*.docs.rs` for the sites under it.
+            return match p.strip_prefix('*') {
+                Some(under) => under.starts_with('.') && h.ends_with(under),
+                None => h == p,
+            };
+        }
         let subject = call.command.clone().unwrap_or_else(|| {
             call.paths
                 .first()
@@ -88,6 +96,12 @@ impl Grant {
     /// Suggested grant for an approval prompt: the first word(s) of a command,
     /// e.g. `cargo test*`, never the whole free-form command line.
     pub fn suggest(call: &Call) -> Grant {
+        if call.host.is_some() {
+            return Grant {
+                tool: call.tool.clone(),
+                pattern: call.host.clone(),
+            };
+        }
         let pattern = call.command.as_ref().map(|c| {
             let words: Vec<&str> = c.split_whitespace().take(2).collect();
             format!("{}*", words.join(" "))
@@ -100,6 +114,7 @@ impl Grant {
 
     pub fn describe(&self) -> String {
         match &self.pattern {
+            Some(p) if self.tool == "web_read" => format!("web pages on {p}"),
             Some(p) => format!("{} `{}`", self.tool, p),
             None => format!("all {} calls", self.tool),
         }
@@ -115,6 +130,8 @@ pub struct Call {
     /// Paths resolved against symlinks; true when inside the workspace.
     pub in_workspace: bool,
     pub command: Option<String>,
+    /// The site a web request goes to.
+    pub host: Option<String>,
     pub sandboxed: bool,
 }
 
@@ -188,6 +205,17 @@ impl Policy {
             // there (headless), "ask" becomes deny below.
             return Decision::Ask {
                 reason: format!("touches {name}, which looks like a secrets file"),
+            };
+        }
+
+        // 1c. A web address leaves this machine and can carry data with it:
+        //     every mode asks, once per site.
+        if let Some(h) = &call.host {
+            if self.grants.iter().any(|g| g.matches(call)) {
+                return Decision::Allow;
+            }
+            return Decision::Ask {
+                reason: format!("sends this address to {h} and reads the answer"),
             };
         }
 
@@ -480,6 +508,7 @@ mod tests {
             paths: vec![],
             in_workspace: true,
             command: Some(cmd.into()),
+            host: None,
             sandboxed,
         }
     }
@@ -490,6 +519,7 @@ mod tests {
             paths: vec![p.into()],
             in_workspace: in_ws,
             command: None,
+            host: None,
             sandboxed: false,
         }
     }

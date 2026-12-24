@@ -88,6 +88,10 @@ enum UiMsg {
     Added(Result<String, String>),
     Panel(String, panels::Panel),
     Applied(String, Result<panels::Applied, String>),
+    /// A study started (its id), or why not.
+    StudyStarted(Result<String, String>),
+    /// The question and the answer.
+    Studied(String, Vec<String>),
 }
 
 /// `/home/u/code/x` → `~/code/x`.
@@ -341,8 +345,8 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     app.models_on = opts.models.is_some();
     let panel_source = opts.panels.clone();
     app.panel_names = [
-        "skills", "settings", "commons", "mcp", "eco", "research", "improve", "chiya", "admin",
-        "verify",
+        "skills", "settings", "commons", "mcp", "eco", "research", "improve", "study", "chiya",
+        "admin", "verify",
     ]
     .into_iter()
     .filter(|n| panel_source.as_ref().is_some_and(|p| p.has(n)))
@@ -550,6 +554,19 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                             app.begin_turn(&format!("/research {goal}"));
                             let _ = cmd_tx.send(Cmd::Submit(live::to_send(format!("/research {goal}"))));
                         }
+                        Action::Study(line) => {
+                            if let Some(src) = panel_source.clone() {
+                                let tx = ui_tx.clone();
+                                tokio::spawn(async move {
+                                    let r = src.study(&line).await;
+                                    let _ = tx.send(UiMsg::StudyStarted(r.clone()));
+                                    if let Ok(id) = r {
+                                        let a = src.study_result(&id).await;
+                                        let _ = tx.send(UiMsg::Studied(line, a));
+                                    }
+                                });
+                            }
+                        }
                         Action::Interrupt => cancel.lock().unwrap().cancel(),
                         Action::Clear => { let _ = cmd_tx.send(Cmd::Clear); }
                         Action::Quit => break,
@@ -656,6 +673,8 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                             v.loaded(p);
                         }
                     }
+                    UiMsg::StudyStarted(r) => app.study_started(r),
+                    UiMsg::Studied(q, a) => app.arrived.push((q, a)),
                     UiMsg::Applied(name, r) => {
                         if let Ok(a) = &r
                             && let Some(e) = a.effort.clone()

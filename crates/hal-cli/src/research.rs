@@ -580,10 +580,10 @@ pub trait Proposer: Send + Sync {
 struct HalProposer;
 
 /// Counts a pre-approved tool's calls against the run's limit.
-struct Counted {
-    inner: Arc<dyn Tool>,
-    used: Arc<AtomicU32>,
-    limit: u32,
+pub struct Counted {
+    pub inner: Arc<dyn Tool>,
+    pub used: Arc<AtomicU32>,
+    pub limit: u32,
 }
 
 #[async_trait]

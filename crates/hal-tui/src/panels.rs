@@ -257,6 +257,16 @@ pub trait PanelSource: Send + Sync {
         let _ = (name, key, values);
         Err("this panel can't change anything".into())
     }
+    /// `/study LINE`: start one in the background, Ok(its id).
+    async fn study(&self, line: &str) -> Result<String, String> {
+        let _ = line;
+        Err("studies aren't available here".into())
+    }
+    /// Wait for it to end: the answer, as lines.
+    async fn study_result(&self, id: &str) -> Vec<String> {
+        let _ = id;
+        vec![]
+    }
 }
 
 /// A change that worked.

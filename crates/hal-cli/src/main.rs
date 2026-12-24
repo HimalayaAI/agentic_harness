@@ -7,6 +7,7 @@ mod connections;
 mod eco;
 mod eco_tools;
 mod eval;
+mod evidence;
 mod findings;
 mod gateway;
 mod headless;
@@ -17,6 +18,7 @@ mod models;
 mod panels;
 mod profile;
 mod research;
+mod study;
 mod update;
 mod verify_cmd;
 
@@ -74,7 +76,8 @@ pub struct RunArgs {
     /// Allow network access inside the sandbox.
     #[arg(long, global = true)]
     pub allow_network: bool,
-    /// Let sandboxed commands reach this domain through HAL's egress proxy (repeatable).
+    /// Let sandboxed commands reach this domain through HAL's egress proxy,
+    /// and web_read open its pages without asking (repeatable).
     #[arg(long = "allow-domain", global = true, value_name = "DOMAIN")]
     pub allow_domains: Vec<String>,
     /// Stop when this session has spent this many USD.
@@ -218,6 +221,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: research::ResearchCmd,
     },
+    /// Answer an open question from sources, each claim with a checked quote.
+    Study(study::StudyArgs),
     /// Make HAL better at your work: practise on test cases, keep what helps.
     Improve {
         #[command(subcommand)]
@@ -349,6 +354,7 @@ async fn run(cli: Cli) -> Result<i32> {
         Some(Cmd::Jobs(cmd)) => jobs::jobs(cmd).await,
         Some(Cmd::Attach { run }) => jobs::attach(&run).await,
         Some(Cmd::Research { cmd }) => research::cli(cmd, &cli.run).await,
+        Some(Cmd::Study(a)) => study::cli(a, &cli.run).await,
         Some(Cmd::Improve { cmd }) => improve::cli(cmd, &cli.run).await,
         Some(Cmd::Mcp(cmd)) => mcp_cmd::run(cmd).await,
         Some(Cmd::Update { check }) => {
@@ -496,6 +502,7 @@ async fn run(cli: Cli) -> Result<i32> {
                             workspace(&cli.run.cwd)?,
                             config::load(&workspace(&cli.run.cwd)?)?,
                             access::last().unwrap_or_else(access::Access::individual),
+                            research::ModelArgs::of(&cli.run),
                         ))),
                         models: Some(Arc::new(models::CliModels::new(
                             config::load(&workspace(&cli.run.cwd)?)?,
@@ -852,6 +859,13 @@ pub async fn build_agent_with(
         None
     };
     let mut extra: Vec<std::sync::Arc<dyn hal_tools::Tool>> = vec![];
+    // Web pages, one approved site at a time; with nobody there to approve,
+    // only the sites named up front.
+    if access.can("tools.web") && !guest && !(headless && domains.is_empty()) {
+        extra.push(std::sync::Arc::new(hal_tools::web::WebRead::new(
+            headless.then(|| domains.clone()),
+        )));
+    }
     // MCP servers (only tools whose pins hold) and the user's connections
     // (hal eco): list / ask / fetch.
     let follow = connections::Follow::new(&access);
@@ -930,6 +944,7 @@ pub async fn build_agent_with(
     }
     let mut policy = Policy::new(sandbox.masked.clone());
     policy.headless = headless && !args.yes;
+    policy.grants = hal_tools::web::grants(&domains);
 
     let mut acfg = AgentConfig::new(&model);
     acfg.effort = args

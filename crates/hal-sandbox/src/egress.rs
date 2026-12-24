@@ -70,11 +70,17 @@ pub fn is_public(ip: IpAddr) -> bool {
                 return public_v4(v4);
             }
             let seg = v6.segments();
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (seg[0] & 0xfe00) == 0xfc00 // unique local fc00::/7
-                || (seg[0] & 0xffc0) == 0xfe80) // link-local fe80::/10
+            let v4 = |hi: u16, lo: u16| Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo));
+            match (seg[0], seg[1]) {
+                // An IPv4 address in another coat: NAT64 and 6to4.
+                (0x64, 0xff9b) => seg[2..6] == [0; 4] && public_v4(v4(seg[6], seg[7])),
+                (0x2002, _) => public_v4(v4(seg[1], seg[2])),
+                // Teredo, and addresses for documentation.
+                (0x2001, 0 | 0xdb8) => false,
+                // Global unicast is 2000::/3; everything else (loopback,
+                // unique local, link-local, multicast, ::a.b.c.d) isn't.
+                _ => (seg[0] & 0xe000) == 0x2000,
+            }
         }
     }
 }
@@ -89,6 +95,8 @@ fn public_v4(ip: Ipv4Addr) -> bool {
         || ip.is_multicast()
         || ip.is_documentation()
         || o[0] == 0
+        || o[0] >= 240 // reserved
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24
         || (o[0] == 100 && (o[1] & 0xc0) == 64) // CGNAT 100.64/10
         || (o[0] == 198 && (o[1] & 0xfe) == 18)) // benchmarking 198.18/15
 }
@@ -342,10 +350,20 @@ mod tests {
             "fd00::1",
             "fe80::1",
             "::ffff:10.0.0.1",
+            "::127.0.0.1",
+            "64:ff9b::a00:1",
+            "2002:7f00:1::",
+            "2001:0:1::1",
+            "240.0.0.1",
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["151.101.0.223", "140.82.112.3", "2606:4700::6810:84e5"] {
+        for ip in [
+            "151.101.0.223",
+            "140.82.112.3",
+            "2606:4700::6810:84e5",
+            "64:ff9b::5db8:d822",
+        ] {
             assert!(is_public(ip.parse().unwrap()), "{ip}");
         }
     }

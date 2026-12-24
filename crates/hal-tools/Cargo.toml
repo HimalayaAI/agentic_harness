@@ -13,6 +13,7 @@ sha2 = "0.11.3"
 anyhow = "1.0.105"
 async-trait = "0.1.92"
 globset = "0.4.22"
+hal-findings = { version = "0.1.0", path = "../hal-findings" }
 hal-policy = { version = "0.1.0", path = "../hal-policy" }
 hal-proto = { version = "0.1.0", path = "../hal-proto" }
 hal-sandbox = { version = "0.1.0", path = "../hal-sandbox" }

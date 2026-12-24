@@ -16,6 +16,7 @@ pub mod scope;
 pub mod skills;
 pub mod todo;
 pub mod verify;
+pub mod web;
 
 use async_trait::async_trait;
 use hal_proto::{Effects, ToolDef};
@@ -44,6 +45,8 @@ pub struct CallInfo {
     pub summary: String,
     pub paths: Vec<PathBuf>,
     pub command: Option<String>,
+    /// The site a web request goes to.
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

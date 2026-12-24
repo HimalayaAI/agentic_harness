@@ -1980,6 +1980,7 @@ dependencies = [
  "dirs",
  "futures",
  "globset",
+ "hal-findings",
  "hal-policy",
  "hal-proto",
  "hal-sandbox",

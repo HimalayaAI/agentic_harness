@@ -182,6 +182,25 @@ A run ends when it reaches its rounds, budget or hours, when nothing has helped 
 
 The rules come from Karpathy's autoresearch and [auto-hillclimb](https://github.com/interstellarninja/auto-hillclimb).
 
+## Studies: `/study`
+
+`/study <question>` answers an open question from sources, in the background; the answer appears in the session. From the shell:
+
+```sh
+hal study "How does this repo handle retries, and what does https://example.com/spec say about it?" \
+  --allow-tool mcp__docs__search --allow-domain docs.rs --max-usd 1 --minutes 20
+```
+
+HAL splits the question, and for each part a fresh agent that can only read collects evidence: files, read-only shell commands in the sandbox, your saved findings, pages, and the connection tools you name with `--allow-tool` (at most `--tool-calls` calls). HAL keeps every result word for word. The model then has to quote what it claims:
+
+- **HAL looks up each quote in the source it names.** Only white space may differ. A claim without a quote HAL found is listed under "Reasoned, not sourced".
+- **A second request checks each claim**, seeing only the claim and the quoted passage. What the passage doesn't support, or contradicts, is listed as that.
+- **The answer uses supported claims only**, with numbered sources (path, line and commit, address, command or tool). Conflicts between claims are shown, and so are parts nobody answered. It says so when everything rests on one source or on second-hand claims.
+
+This proves that a quote exists, not that its source is right, and the check is itself a model's. So on the individual plan the answer is saved as an unverified finding; `hal findings verify` is yours. `ctrl+c`, or stop in the `/study` panel, keeps what is there. `hal study` lists studies, `--show ID` shows one. Limits: `--max-usd`, `--steps` (model calls), `--minutes`. A study started with `/study` uses the model HAL was started with, not one picked later with `/model`.
+
+**Web pages.** `web_read` reads one public https page as text, in sessions and studies. HAL asks once per site and shows the full address, because an address can carry data out. Unattended runs only reach sites given with `--allow-domain` (or `network.allow` in your user config); a study also reads addresses written in the question. Private, loopback, link-local and metadata addresses are refused after DNS and on every redirect, and a redirect to another site is asked for separately. It sends no cookies or keys, refuses addresses that carry what looks like a secret, and doesn't use a proxy. HAL has no web search: pages come from you or from your MCP servers.
+
 ## HAL improves itself: `/improve`
 
 HAL practises on test cases and rewrites its **playbook**: a few short lessons added to its instructions, kept separately for each model. It works with hosted and local models.
@@ -300,7 +319,7 @@ Who may see what (roles, teams, sealed teams, guests) is decided in one place, `
 
 `enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `/model` picks the model (`ctrl+f` favorite, `ctrl+a` connect a provider).
 
-Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/eco` (your connections and their last test), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/batch <task>` splits a task across helper agents, and `/research <goal>` runs a scored research loop, and `/improve` tunes HAL on your own test cases (all below). `/pack` isn't built yet and says so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
+Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/eco` (your connections and their last test), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/batch <task>` splits a task across helper agents, and `/research <goal>` runs a scored research loop, `/study <question>` answers from checked sources, and `/improve` tunes HAL on your own test cases (all below). `/pack` isn't built yet and says so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
 
 The panels are editable in place. `↑↓` selects a row, `←→` changes a choice (it saves at once), and `enter` edits a value, opens a row's actions or opens a form. Each change is written to your config, keeping your comments, and checked before it's saved. Then the panel reloads to show it. What you can change:
 - `/settings`: theme and accent (applied at once), backend, effort (applies to the running session), local server URL, escalation to Claude, the session budget, the mode HAL starts in, sandbox, network, embeddings, and on the org plan session sync and switching plans.

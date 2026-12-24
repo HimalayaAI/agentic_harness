@@ -59,6 +59,7 @@ impl Tool for Bash {
             summary: format!("bash: {}", first_line(&cmd)),
             paths: vec![ctx.workspace.clone()],
             command: Some(cmd),
+            host: None,
         }
     }
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {

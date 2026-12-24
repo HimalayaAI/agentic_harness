@@ -1579,6 +1579,7 @@ impl Agent {
                 in_workspace: info.paths.iter().all(|p| self.ctx.in_workspace(p)),
                 paths: info.paths.clone(),
                 command: info.command.clone(),
+                host: info.host.clone(),
                 sandboxed: c.name == "bash" && self.ctx.sandbox.active(),
             };
             match self.policy.decide(self.mode.get(), &call) {
