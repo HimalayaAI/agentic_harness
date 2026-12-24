@@ -91,7 +91,7 @@ pub struct Adapter {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EcoFile {
     #[serde(default)]
     pub adapter: BTreeMap<String, Adapter>,
@@ -119,6 +119,17 @@ pub fn valid_name(n: &str) -> bool {
 
 // ------------------------------------------------------------------ files
 
+fn config_dir(plan: &hal_ui::profile::Deployment) -> Option<PathBuf> {
+    std::env::var_os("HAL_ECO_DIR")
+        .map(PathBuf::from)
+        .or_else(|| crate::profile::config_dir(plan))
+}
+
+/// Where this plan's connections are listed.
+pub fn file_path(plan: &hal_ui::profile::Deployment) -> Option<PathBuf> {
+    config_dir(plan).map(|d| d.join("eco.toml"))
+}
+
 pub struct Eco {
     pub plan: hal_ui::profile::Deployment,
     pub file: EcoFile,
@@ -132,10 +143,7 @@ impl Eco {
     }
 
     pub fn load_for(plan: hal_ui::profile::Deployment) -> Result<Self> {
-        let dir = std::env::var_os("HAL_ECO_DIR")
-            .map(PathBuf::from)
-            .or_else(|| crate::profile::config_dir(&plan))
-            .context("no config directory")?;
+        let dir = config_dir(&plan).context("no config directory")?;
         let state_path = std::env::var_os("HAL_ECO_DIR")
             .map(|d| PathBuf::from(d).join("eco-state.json"))
             .or_else(|| crate::profile::data_dir(&plan).map(|d| d.join("eco-state.json")))

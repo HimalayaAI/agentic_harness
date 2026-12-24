@@ -45,6 +45,8 @@ enum Cmd {
     Resume(Box<hal_core::SessionLog>, Vec<hal_proto::Message>),
     /// `/claude`: route the next task to Claude.
     Claude,
+    /// Take over MCP servers and connections that changed.
+    Connections,
 }
 
 /// Fetches the gateway budget; called at startup and after every turn.
@@ -360,6 +362,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
             }
         }
     };
+    let connections = agent.connections.clone();
     app.current_log = agent.session_path().map(Path::to_path_buf);
     // ~/.hal/org/policy.toml (screen 14), else the example org policy.
     app.policy = std::env::var("HOME")
@@ -393,6 +396,21 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
 
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<Cmd>();
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
+    // Connect in the background; the agent takes the result between turns.
+    let refresh_connections = {
+        let tx = cmd_tx.downgrade();
+        move || {
+            if let Some(c) = connections.clone().filter(|c| c.changed()) {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    c.current().await;
+                    if let Some(tx) = tx.upgrade() {
+                        let _ = tx.send(Cmd::Connections);
+                    }
+                });
+            }
+        }
+    };
     let cancel: Arc<Mutex<CancellationToken>> = Arc::new(Mutex::new(CancellationToken::new()));
     let cancel2 = cancel.clone();
     let cost = Arc::new(Mutex::new(0.0f64));
@@ -404,8 +422,14 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                 Cmd::Submit(text) => {
                     let token = CancellationToken::new();
                     *cancel2.lock().unwrap() = token.clone();
+                    agent.sync_connections(&ev_tx, &token).await;
                     agent.run_turn(&text, &ev_tx, &token).await;
                     *cost2.lock().unwrap() = agent.session_cost;
+                }
+                Cmd::Connections => {
+                    agent
+                        .sync_connections(&ev_tx, &CancellationToken::new())
+                        .await;
                 }
                 Cmd::Clear => {
                     agent.messages.clear();
@@ -638,6 +662,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                         {
                             let _ = cmd_tx.send(Cmd::SetEffort(e));
                         }
+                        refresh_connections();
                         if let Some(v) = app.panel.as_mut().filter(|v| v.name == name) {
                             v.applied(&r);
                         }
@@ -649,7 +674,11 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                         }
                     }
                 },
-                _ = tick.tick() => app.tick(),
+                _ = tick.tick() => {
+                    app.tick();
+                    // Changes made with `hal mcp` or `hal eco` elsewhere.
+                    refresh_connections();
+                }
                 // ~30 fps redraws while the stage grows or shrinks.
                 _ = tokio::time::sleep(Duration::from_millis(33)), if app.animating() => {}
             }

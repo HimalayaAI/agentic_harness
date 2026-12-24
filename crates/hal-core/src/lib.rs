@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod bridge;
+pub mod connections;
 pub mod delegate;
 pub mod events;
 pub mod fit;

@@ -19,7 +19,7 @@ use rmcp::transport::auth::AuthClient;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -253,7 +253,10 @@ impl Pins {
     pub fn save(&self) -> std::io::Result<()> {
         let p = Self::path().ok_or_else(|| std::io::Error::other("no data dir"))?;
         std::fs::create_dir_all(p.parent().unwrap())?;
-        std::fs::write(p, serde_json::to_string_pretty(self)?)
+        // In one step: a running session may be reading it.
+        let tmp = p.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(tmp, p)
     }
     /// Drop a removed server's pins: the name may come back as another server.
     pub fn forget(&mut self, server: &str) {
@@ -424,52 +427,119 @@ pub async fn load(
     servers: &BTreeMap<String, ServerCfg>,
     pins: &Pins,
 ) -> (Vec<Arc<dyn Tool>>, Vec<String>) {
-    let mut tools: Vec<Arc<dyn Tool>> = vec![];
-    let mut notes = vec![];
-    // All at once: one slow server doesn't add up with the others.
-    let reached = futures::future::join_all(servers.iter().map(|(name, cfg)| async move {
+    let l = Live::default().refresh(servers, pins).await;
+    (l.tools.into_iter().map(|t| t.tool).collect(), l.notes)
+}
+
+/// The connections in use. A refresh keeps those whose settings didn't
+/// change; a dropped one ends its server process.
+#[derive(Default)]
+pub struct Live(BTreeMap<String, Used>);
+
+#[derive(Clone)]
+struct Used {
+    behind: String,
+    conn: Arc<Conn>,
+}
+
+pub struct Loaded {
+    pub tools: Vec<LoadedTool>,
+    pub notes: Vec<String>,
+}
+
+pub struct LoadedTool {
+    pub server: String,
+    /// The server's own name for it.
+    pub name: String,
+    /// See `behind`.
+    pub behind: String,
+    pub tool: Arc<dyn Tool>,
+}
+
+/// A hash of what a server's connection is made with: its settings and its
+/// key or sign-in. Refreshed tokens don't change it.
+pub fn behind(name: &str, cfg: &ServerCfg) -> String {
+    let who = mcp_auth::Secrets::user().and_then(|s| s.identity(name, cfg));
+    hex(&json!([cfg, who]).to_string())
+}
+
+pub(crate) fn hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Live {
+    async fn reach(&self, name: &str, cfg: &ServerCfg) -> Result<(Used, Vec<Value>), String> {
+        let behind = behind(name, cfg);
+        if let Some(u) = self.0.get(name)
+            && u.behind == behind
+            && !u.conn.service.is_closed()
+            && let Ok(defs) = list_tools(&u.conn).await
+        {
+            return Ok((u.clone(), defs));
+        }
         let conn = connect(name, cfg).await.map_err(|e| e.to_string())?;
         let defs = list_tools(&conn).await?;
-        Ok::<_, String>((conn, defs))
-    }))
-    .await;
-    for (name, r) in servers.keys().zip(reached) {
-        let (conn, defs) = match r {
-            Ok(d) => d,
-            Err(e) => {
-                notes.push(format!("MCP {e}"));
-                continue;
-            }
-        };
-        let (mut new, mut changed) = (vec![], vec![]);
-        let mut seen: HashMap<String, ()> = HashMap::new();
-        for d in &defs {
-            match pin_state(pins, name, d) {
-                PinState::Trusted => {
-                    let t = McpTool::new(conn.clone(), d);
-                    if seen.insert(t.spec.def.name.clone(), ()).is_none() {
-                        tools.push(Arc::new(t));
-                    }
-                }
-                PinState::New => new.push(d["name"].as_str().unwrap_or("?").to_string()),
-                PinState::Changed => changed.push(d["name"].as_str().unwrap_or("?").to_string()),
-            }
-        }
-        if !changed.is_empty() {
-            notes.push(format!(
-                "MCP {name}: BLOCKED {} (definition changed since you trusted it). Review with `hal mcp list`, then `hal mcp trust {name}` if the change is expected.",
-                changed.join(", ")
-            ));
-        }
-        if !new.is_empty() {
-            notes.push(format!(
-                "MCP {name}: {} not trusted yet ({}); `hal mcp trust {name}` to use them",
-                new.len(),
-                new.join(", ")
-            ));
-        }
+        Ok((Used { behind, conn }, defs))
     }
-    (tools, notes)
+
+    /// Match these servers and pins: connect, reconnect or let go.
+    pub async fn refresh(&mut self, servers: &BTreeMap<String, ServerCfg>, pins: &Pins) -> Loaded {
+        let mut tools = vec![];
+        let mut notes = vec![];
+        // All at once: one slow server doesn't add up with the others.
+        let reached =
+            futures::future::join_all(servers.iter().map(|(name, cfg)| self.reach(name, cfg)))
+                .await;
+        let mut used = BTreeMap::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for (name, r) in servers.keys().zip(reached) {
+            let (u, defs) = match r {
+                Ok(d) => d,
+                Err(e) => {
+                    notes.push(format!("MCP {e}"));
+                    continue;
+                }
+            };
+            let (mut new, mut changed) = (vec![], vec![]);
+            for d in &defs {
+                let tool = d["name"].as_str().unwrap_or("?").to_string();
+                match pin_state(pins, name, d) {
+                    PinState::Trusted => {
+                        let t = McpTool::new(u.conn.clone(), d);
+                        if seen.insert(t.spec.def.name.clone()) {
+                            tools.push(LoadedTool {
+                                server: name.clone(),
+                                name: tool,
+                                behind: u.behind.clone(),
+                                tool: Arc::new(t),
+                            });
+                        }
+                    }
+                    PinState::New => new.push(tool),
+                    PinState::Changed => changed.push(tool),
+                }
+            }
+            if !changed.is_empty() {
+                notes.push(format!(
+                    "MCP {name}: BLOCKED {} (definition changed since you trusted it). Review with `hal mcp list`, then `hal mcp trust {name}` if the change is expected.",
+                    changed.join(", ")
+                ));
+            }
+            if !new.is_empty() {
+                notes.push(format!(
+                    "MCP {name}: {} not trusted yet ({}); `hal mcp trust {name}` to use them",
+                    new.len(),
+                    new.join(", ")
+                ));
+            }
+            used.insert(name.clone(), u);
+        }
+        self.0 = used;
+        Loaded { tools, notes }
+    }
 }
 
 #[cfg(test)]

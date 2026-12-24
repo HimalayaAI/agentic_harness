@@ -311,7 +311,7 @@ The panels are editable in place. `↑↓` selects a row, `←→` changes a cho
 - `/chiya`: run a job now, or stop its schedule.
 - `/admin`: change someone's role.
 
-Changes HAL can't apply to a running session (backend, sandbox, new MCP servers) say "from your next session".
+Changes HAL can't apply to a running session (backend, sandbox) say "from your next session". MCP servers and connections don't need one: once you add, trust, sign in to or remove one, here or with `hal mcp` / `hal eco` in another terminal, HAL reconnects in the background, tells you what changed and uses it from your next message. "Allow for this session" ends for a tool whose server or connection changed. On hosted models a changed tool list costs one prompt-cache miss.
 
 Approvals: `1` (or `enter`) allows once. `2` allows for this session, and the dialog shows the exact pattern being granted. `3` or `esc` declines; type first to tell HAL what to do instead.
 

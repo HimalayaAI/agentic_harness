@@ -1098,7 +1098,7 @@ impl CliPanels {
         ));
         Panel {
             title: "MCP servers".into(),
-            subtitle: format!("your config · new servers load {NEXT}"),
+            subtitle: "your config · HAL uses trusted tools from your next message".into(),
             sections,
             hints: vec![hint(
                 "hal mcp list",
@@ -1324,7 +1324,7 @@ impl CliPanels {
         }
         Panel {
             title: "Connections".into(),
-            subtitle: format!("this plan's ecosystem · the agent uses new ones {NEXT}"),
+            subtitle: "this plan's ecosystem · HAL uses changes from your next message".into(),
             sections,
             hints: vec![
                 hint("/mcp", "servers that give HAL more tools"),
@@ -1369,7 +1369,7 @@ impl CliPanels {
                 get(3).as_deref(),
             )?;
             return Ok(Applied::msg(format!(
-                "added {name}: test it to check it works"
+                "added {name}; HAL can use it from your next message. Test it to check it works"
             )));
         }
         let Some(name) = key.strip_prefix("conn\t") else {
@@ -1419,7 +1419,7 @@ impl CliPanels {
             }
             crate::mcp_cmd::add(&name, &s, Some(key.as_str()).filter(|k| !k.is_empty()))?;
             return Ok(Applied::msg(format!(
-                "added {name}: sign in if it asks, then trust it once you've read its tools; it loads {NEXT}"
+                "added {name}: sign in if it asks, then trust it once you've read its tools"
             )));
         }
         let Some(server) = key.strip_prefix("server\t") else {
@@ -1428,7 +1428,9 @@ impl CliPanels {
         match get(0).as_str() {
             "trust its tools" => {
                 let n = crate::mcp_cmd::trust(&self.cfg(), server).await?;
-                Ok(Applied::msg(format!("trusted {n} tool(s) from {server}")))
+                Ok(Applied::msg(format!(
+                    "trusted {n} tool(s) from {server}; HAL loads them now"
+                )))
             }
             SIGN_IN => {
                 crate::mcp_cmd::login_quiet(&self.cfg(), server).await?;

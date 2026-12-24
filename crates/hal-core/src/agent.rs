@@ -135,6 +135,9 @@ pub struct Agent {
     /// Helpers have no log of their own: their usage and tool records are
     /// kept here and written to the main session's log.
     tee: Option<Vec<Record>>,
+    /// Tools that can change between turns (see `connections`).
+    pub connections: Option<Arc<dyn crate::connections::Connections>>,
+    pub(crate) connected: crate::connections::Connected,
 }
 
 const LOOP_LIMIT: u32 = 3;
@@ -192,6 +195,8 @@ impl Agent {
             delegated: Default::default(),
             asks_change: None,
             tee: None,
+            connections: None,
+            connected: Default::default(),
         }
     }
 
@@ -1457,7 +1462,12 @@ impl Agent {
         )
     }
 
-    fn notice(&mut self, tx: &UnboundedSender<AgentEvent>, level: NoticeLevel, text: String) {
+    pub(crate) fn notice(
+        &mut self,
+        tx: &UnboundedSender<AgentEvent>,
+        level: NoticeLevel,
+        text: String,
+    ) {
         self.journal(Record::Note {
             level: format!("{level:?}").to_lowercase(),
             text: text.clone(),

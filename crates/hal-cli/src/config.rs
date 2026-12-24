@@ -116,6 +116,16 @@ pub fn user_config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("hal").join("config.toml"))
 }
 
+/// The MCP servers in the user's config, the only one that may name any.
+pub fn mcp_servers() -> anyhow::Result<std::collections::BTreeMap<String, hal_tools::mcp::ServerCfg>>
+{
+    let cfg = match user_config_path() {
+        Some(p) => read(&p)?,
+        None => None,
+    };
+    Ok(cfg.and_then(|c| c.mcp.servers).unwrap_or_default())
+}
+
 fn read(path: &Path) -> anyhow::Result<Option<FileConfig>> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(Some(

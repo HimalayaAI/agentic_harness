@@ -3,6 +3,7 @@
 mod access;
 mod config;
 mod config_edit;
+mod connections;
 mod eco;
 mod eco_tools;
 mod eval;
@@ -851,18 +852,12 @@ pub async fn build_agent_with(
         None
     };
     let mut extra: Vec<std::sync::Arc<dyn hal_tools::Tool>> = vec![];
-    // MCP servers from the user's config; only tools whose pins hold.
-    let mut notes = vec![];
-    if let Some(servers) = cfg
-        .mcp
-        .servers
-        .as_ref()
-        .filter(|s| !s.is_empty() && access.can("mcp"))
-    {
-        let (tools, n) = hal_tools::mcp::load(servers, &hal_tools::mcp::Pins::load()).await;
-        extra.extend(tools);
-        notes = n;
-    }
+    // MCP servers (only tools whose pins hold) and the user's connections
+    // (hal eco): list / ask / fetch.
+    let follow = connections::Follow::new(&access);
+    let connected = hal_core::connections::Connections::current(&follow).await;
+    extra.extend(connected.tools.iter().cloned());
+    let mut notes = connected.notes.clone();
     if let Some(c) = commons.as_ref().filter(|_| access.can("commons.read")) {
         ctx.commons = Some(c.clone());
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSearch::new()));
@@ -875,16 +870,6 @@ pub async fn build_agent_with(
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSearch::new()));
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsGet::new()));
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSave::new()));
-    }
-    // The user's connections (hal eco): list / ask / fetch.
-    if access.can("eco") {
-        match eco::Eco::load() {
-            Ok(e) => extra.extend(eco_tools::tools(
-                std::sync::Arc::new(e),
-                access.can("bridge.claude_code"),
-            )),
-            Err(e) => notes.push(format!("connections unavailable: {e:#}")),
-        }
     }
     // Skills (findings/10 R7): built in, the user's, the project's; those
     // needing a function the role lacks are left out.
@@ -1030,6 +1015,7 @@ pub async fn build_agent_with(
         agent.set_route(r);
     }
     agent.notes = notes;
+    agent.follow_connections(std::sync::Arc::new(follow), connected);
     agent.set_skills_index(skills_index);
     // Lessons: the team's, accepted in the console (findings/00 §8), or on
     // the individual plan the ones adopted from `hal improve`. Read once, so
@@ -1062,6 +1048,8 @@ pub async fn build_agent_with(
         "hal" => {}
         "claude-code" | "claude_code" | "cc" => {
             access.require("bridge.claude_code", "the Claude Code engine")?;
+            // Claude Code brings its own tools; HAL's never reach it.
+            agent.connections = None;
             let claude = which("claude").context(
                 "--engine claude-code needs the `claude` CLI on PATH (https://claude.com/claude-code)",
             )?;
