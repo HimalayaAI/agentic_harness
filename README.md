@@ -166,6 +166,8 @@ model = "claude-haiku-5-5"
 
 With only `model`, they stay on the main model's server, and picking another model in `/model` turns the setting off for that session. Helpers that change files always keep the main model. If the helper model can't be used, HAL says so once and uses the main one. Your org role's rules for local models and connections apply. Job runs ignore this setting.
 
+**Memory.** Before HAL loads a local model through Ollama, it checks that enough memory is free. If not, it unloads idle Ollama models, waits up to two minutes, and then says what is missing instead of loading it anyway. Ollama also keeps old prompts in RAM, up to 8 GB; when less than 3 GB is free, HAL loads the model afresh, which takes seconds and frees them (`local.memory_check = false` turns this off). Helpers on a cloud model run fewer at a time when memory is short.
+
 Without bubblewrap, commands aren't limited to a helper's paths: they ask for approval as usual, and read-only helpers get no shell.
 
 ## Research runs: `/research`
@@ -205,11 +207,24 @@ hal study "How does this repo handle retries, and what does https://example.com/
 
 HAL splits the question, and for each part first opens the files that hold the question's own words. Then a fresh agent that can only read collects more evidence: files, read-only shell commands in the sandbox, your saved findings, pages, and the connection tools you name with `--allow-tool` (at most `--tool-calls` calls). HAL keeps every result word for word. The model then has to quote what it claims:
 
-- **HAL looks up each quote in the source it names.** Only white space may differ. If the model named the wrong source but the quote is in another one, HAL cites the one that has it. A claim without a quote HAL found is listed under "Not backed by a source".
+- **HAL looks up each quote in the source it names.** Only white space, the kind of quote marks and a first letter's case may differ, and what you see is the source's own text. If the model named the wrong source but the quote is in another one, HAL cites the one that has it. A claim without a quote HAL found is listed under "Not backed by a source".
 - **A second request checks each claim**, seeing only the claim and the quoted passage. When a question is about something named after a person ("Naismith's rule"), a passage that never mentions it doesn't count, so namesakes don't slip in. What the passage doesn't support, or contradicts, is listed as that.
 - **The answer uses supported claims only**, with numbered sources (path, line and commit, address, paper and page, command or tool). A matching file that no claim mentions is asked about on its own, because small models tend to drop what doesn't fit. Conflicts between claims are checked pair by pair and shown, and so are parts nobody answered. It says so when everything rests on one source or on second-hand claims.
 
 This proves that a quote exists, not that its source is right, and the check is itself a model's. So on the individual plan the answer is saved as an unverified finding; `hal findings verify` is yours. `ctrl+c`, or stop in the `/study` panel, keeps what is there. `hal study` lists studies, `--show ID` shows one. Limits: `--max-usd`, `--steps` (model calls), `--minutes`. A study started with `/study` uses the model HAL was started with, not one picked later with `/model`.
+
+**Follow-ups.** `hal study --follow last "And downhill?"` (or a study's ID; in a session `/study --follow last …`) builds on an earlier study of the same folder. The model rewrites your question so it stands alone, from the earlier question only, and the answer shows how it was read. Papers and pages read before are used again; files that were cited are read again, as they are now. It searches online only if you say so again.
+
+**A second model as checker.** By default the model that writes the claims also checks them. `--check-model claude-opus-5-5` (also `--check-backend`, `--check-provider`) gives the checking to another one, or set it for all studies:
+
+```toml
+[study]                       # ~/.config/hal/config.toml only; ignored in a repo's config
+check_model = "claude-opus-5-5"
+```
+
+The checker is sent the claims and the passages quoted for them, nothing else. HAL says so when that means another server.
+
+**How good is it?** `hal study --score` asks questions with known answers over made-up files and grades the results by code: facts found, wrong statements that got through, disagreements shown. It also tests the checker alone (`--only checks`, under a minute on a small GPU). Scores are kept, so you can compare models, checkers and versions; `--times 3` evens out luck. `--score FILE.toml` uses your own questions, in the form of [`score.toml`](crates/hal-cli/src/study/score.toml).
 
 **Web pages.** `web_read` reads one public https page as text, in sessions and studies. HAL asks once per site and shows the full address, because an address can carry data out. Unattended runs only reach sites given with `--allow-domain` (or `network.allow` in your user config); a study also reads addresses written in the question. Private, loopback, link-local and metadata addresses are refused after DNS and on every redirect, and a redirect to another site is asked for separately. It sends no cookies or keys, refuses addresses that carry what looks like a secret, and doesn't use a proxy. A page can be a PDF.
 
@@ -222,7 +237,7 @@ hal study --show ID --report slope.md                                        # a
 ```
 
 - The model turns your question into one or two short searches, without seeing any of your files. The exact words are printed and listed with the answer.
-- `--papers` reads the abstracts of the best matches and up to two full papers per part, from arXiv only. Quotes name the page. Papers marked as retracted are left out, and the answer says so.
+- `--papers` reads the abstracts of the best matches and up to two full papers per part, from arXiv only. Quotes name the page. Papers marked as retracted are left out, and the answer says so. HAL also looks, in OpenAlex, at what the best paper cites and what cites it; that finds original work a search by words misses.
 - `--web` reads the top three pages. Without setup it searches the English Wikipedia only. For the whole web, use your own SearXNG server (its settings must allow the `json` format) or a Brave Search key:
 
   ```toml

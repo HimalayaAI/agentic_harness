@@ -10,6 +10,7 @@
 //!    If it fit, the measured fixed cost is saved to sharpen the next plan.
 //! 3. Out-of-memory errors halve the context and retry once.
 
+use super::memory;
 use super::tune::{self, Calibration, Hardware, KvType, Loaded, ModelProfile, Plan, TuneOpts};
 use crate::{
     DeltaSink, ErrorKind, ModelRequest, Provider, ProviderError, ProviderKind, classify_http,
@@ -31,6 +32,9 @@ pub struct Ollama {
     verified: AtomicBool,
     tools_ok: AtomicBool,
     think: Option<bool>,
+    any_memory: bool,
+    /// When the model was last loaded afresh to free memory.
+    reset: tokio::sync::Mutex<Option<std::time::Instant>>,
     recipe: super::recipe::Recipe,
     thinking_capable: bool,
     profile: Option<ModelProfile>,
@@ -198,6 +202,8 @@ pub async fn loaded(http: &reqwest::Client, root: &str, model: &str) -> Option<L
 pub struct OllamaOpts {
     pub tune: TuneOpts,
     pub think: Option<bool>,
+    /// Load a model however little memory is free.
+    pub any_memory: bool,
 }
 
 impl Ollama {
@@ -236,6 +242,8 @@ impl Ollama {
             verified: AtomicBool::new(false),
             tools_ok: AtomicBool::new(prof.tools),
             think: opts.think,
+            any_memory: opts.any_memory,
+            reset: Default::default(),
             recipe: super::recipe::for_model(model, prof.thinking),
             thinking_capable: prof.thinking,
             kv: opts.tune.kv_type,
@@ -442,6 +450,97 @@ impl Ollama {
         Ok((acc.finish()?, thought))
     }
 
+    async fn unload(&self, model: &str) {
+        let _ = self
+            .http
+            .post(format!("{}/api/generate", self.root))
+            .json(&json!({"model": model, "keep_alive": 0}))
+            .send()
+            .await;
+    }
+
+    /// Before the model is loaded: is there memory for it? Frees idle models,
+    /// then waits, then gives up.
+    async fn make_room(&self, on_delta: DeltaSink<'_>) -> Result<(), ProviderError> {
+        let here = ["127.0.0.1", "localhost", "[::1]"]
+            .iter()
+            .any(|h| self.root.contains(h));
+        if self.any_memory || !here || self.plan.fixed_bytes == 0 {
+            return Ok(());
+        }
+        let size = self.plan.fixed_bytes + self.num_ctx() * self.plan.kv_bytes_per_token;
+        let need = memory::needed_mib(size, self.plan.on_gpu);
+        let short = || memory::available_mib().filter(|a| *a < need);
+        let Some(free) = memory::available_mib().filter(|a| *a < need.max(memory::LOW_MIB)) else {
+            return Ok(());
+        };
+        let ps: Value = match self.http.get(format!("{}/api/ps", self.root)).send().await {
+            Ok(r) => r.json().await.unwrap_or_default(),
+            Err(_) => return Ok(()), // the request itself will say so
+        };
+        let mut others: Vec<String> = ps["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["name"].as_str().map(str::to_string))
+            .collect();
+        if others.contains(&self.model) {
+            // The server keeps old prompts in RAM, gigabytes of them after a
+            // while. Loading the model again takes seconds and frees that.
+            let mut last = self.reset.lock().await;
+            let lately = last.is_some_and(|t| t.elapsed().as_secs() < 300);
+            if !lately && self.plan.on_gpu {
+                *last = Some(std::time::Instant::now());
+                on_delta(StreamDelta::Info {
+                    text: format!(
+                        "memory is short, so {} is loaded afresh to free what its server has cached",
+                        self.model
+                    ),
+                });
+                self.unload(&self.model).await;
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+            return Ok(());
+        }
+        others.retain(|m| *m != self.model);
+        if short().is_none() {
+            return Ok(());
+        }
+        let gb = |mib: u64| mib as f64 / 1024.0;
+        on_delta(StreamDelta::Info {
+            text: format!(
+                "memory is short: {:.1} GB is free and {} needs {:.1} GB. Waiting for it",
+                gb(free),
+                self.model,
+                gb(need)
+            ),
+        });
+        // Ollama finishes what a model is doing before it unloads it.
+        for m in others {
+            self.unload(&m).await;
+        }
+        let wait = std::env::var("HAL_MEMORY_WAIT_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(120);
+        for _ in 0..wait.div_ceil(2) {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            if short().is_none() {
+                return Ok(());
+            }
+        }
+        Err(ProviderError::new(
+            ErrorKind::InvalidRequest,
+            format!(
+                "not enough memory for {}: it needs {:.1} GB free and {:.1} GB is. Close something, pick a smaller \
+                 model, or set local.memory_check = false in your config to load it anyway",
+                self.model,
+                gb(need),
+                gb(memory::available_mib().unwrap_or(0))
+            ),
+        ))
+    }
+
     /// After a successful request, check what actually loaded and adapt.
     async fn verify(&self, on_delta: DeltaSink<'_>) {
         if self.verified.load(Ordering::Relaxed) {
@@ -520,6 +619,7 @@ impl Provider for Ollama {
         req: &ModelRequest,
         on_delta: DeltaSink<'_>,
     ) -> Result<AssistantTurn, ProviderError> {
+        self.make_room(on_delta).await?;
         let r = match self.send_once(req, on_delta).await {
             Err(e)
                 if e.kind == ErrorKind::InvalidRequest

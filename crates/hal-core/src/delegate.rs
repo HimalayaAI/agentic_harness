@@ -19,6 +19,7 @@ use async_trait::async_trait;
 use hal_policy::{Grant, Mode};
 use hal_proto::{Effects, Role, ToolDef};
 use hal_providers::Provider;
+use hal_providers::local::memory;
 use hal_tools::scope::{Scope, Scoped};
 use hal_tools::{CallInfo, Tool, ToolCtx, ToolOutput, ToolSpec};
 use serde_json::{Value, json};
@@ -626,20 +627,44 @@ impl Agent {
         // would only evict each other's prompt cache. Only the helpers on it
         // take turns.
         let ollama = Arc::new(Semaphore::new(1));
-        let slot = |p: &Arc<dyn Provider>| p.label().contains("ollama").then(|| ollama.clone());
-        let mut queue = 0;
+        let local = |p: &Arc<dyn Provider>| p.label().contains("ollama");
+        // The others start together, as far as memory goes: the commands they
+        // run (builds, tests) can fill it.
+        let free = if cfg!(test) {
+            None
+        } else {
+            memory::available_mib()
+        };
+        let at_once = memory::helpers_at_once(free, tasks.len());
+        let room = Arc::new(Semaphore::new(at_once));
+        let slot = |p: &Arc<dyn Provider>| {
+            Some(if local(p) {
+                ollama.clone()
+            } else {
+                room.clone()
+            })
+        };
+        let (mut queue, mut others) = (0, 0);
         let mut helpers = vec![];
         for t in &tasks {
             let lane = self.lane_for(t);
-            let serial = slot(lane.map_or(&self.provider, |l| &l.provider)).is_some();
-            helpers.push(t.info(lane.map(|l| l.model.clone()), serial && queue > 0));
+            let serial = local(lane.map_or(&self.provider, |l| &l.provider));
+            let waits = if serial { queue > 0 } else { others >= at_once };
+            helpers.push(t.info(lane.map(|l| l.model.clone()), waits));
             queue += serial as usize;
+            others += !serial as usize;
+        }
+        if others > at_once {
+            let _ = tx.send(AgentEvent::Notice {
+                level: NoticeLevel::Info,
+                text: format!("memory is short, so {at_once} of {others} helpers run at a time"),
+            });
         }
         let stops = HelperStops::new(cancel, tasks.len());
         let before = WorkspaceSnapshot::take(&self.ctx.workspace);
         let _ = tx.send(AgentEvent::HelpersStarted {
             id: call_id.to_string(),
-            parallel: tasks.len() - queue + queue.min(1),
+            parallel: others.min(at_once) + queue.min(1),
             helpers,
             stops: stops.clone(),
         });

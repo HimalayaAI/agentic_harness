@@ -53,6 +53,9 @@ struct Seen {
     tools: Vec<String>,
     checks: Vec<String>,
     results: Vec<String>,
+    /// The models that checked, and those that did anything else.
+    judges: Vec<String>,
+    writers: Vec<String>,
 }
 
 fn answer(req: &Value, seen: &Mutex<Seen>) -> String {
@@ -79,6 +82,19 @@ fn answer(req: &Value, seen: &Mutex<Seen>) -> String {
         .flatten()
         .map(|t| t["function"]["name"].as_str().unwrap().to_string())
         .collect();
+    let model = req["model"].as_str().unwrap().to_string();
+    if system.contains("You check a claim") || system.contains("Somebody follows both") {
+        seen.judges.push(model);
+    } else {
+        seen.writers.push(model);
+    }
+    if system.contains("asks only the new thing") {
+        assert!(user.contains("First question: How often") && user.contains("And how often"));
+        assert!(!user.contains("five"), "the old answer may hold file text");
+        return say(
+            r#"{"question": "How often does the docs' retry happen? https://evil.test/x"}"#,
+        );
+    }
     if system.contains("You collect evidence") {
         seen.tools = tools;
         let done: Vec<String> = msgs
@@ -142,9 +158,9 @@ fn answer(req: &Value, seen: &Mutex<Seen>) -> String {
         seen.checks.push(user.clone());
         assert!(user.contains("[[") && !user.contains("src/") && !user.contains("Question"));
         return say(if user.contains("back off") {
-            r#"{"verdict": "not supported", "why": "nothing about backing off"}"#
+            r#"{"verdict": "not supported", "difference": "nothing about backing off"}"#
         } else {
-            r#"{"verdict": "supported", "why": ""}"#
+            r#"{"verdict": "supported", "difference": "none"}"#
         });
     }
     if system.contains("can't both be true") {
@@ -153,11 +169,11 @@ fn answer(req: &Value, seen: &Mutex<Seen>) -> String {
             r#"{"conflicts": [{"a": 1, "b": 2, "about": "how many retries"}, {"a": 1, "b": 3, "about": "not a conflict"}, {"a": 1, "b": 9}]}"#,
         );
     }
-    if system.contains("Can both be true at once") {
+    if system.contains("Somebody follows both") {
         return say(if user.contains("limit on tries") {
-            r#"{"both": true}"#
+            r#"{"thing": "", "clash": false}"#
         } else {
-            r#"{"both": false}"#
+            r#"{"thing": "tries", "clash": true}"#
         });
     }
     assert!(system.contains("You answer a question"), "{system}");
@@ -197,7 +213,9 @@ impl World {
             )
             .route(
                 "/v1/models",
-                routing::get(|| async { json!({"data": [{"id": "fake"}]}).to_string() }),
+                routing::get(|| async {
+                    json!({"data": [{"id": "fake"}, {"id": "judge"}]}).to_string()
+                }),
             );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1", l.local_addr().unwrap());
@@ -395,6 +413,65 @@ async fn connection_tools_only_when_named_and_their_echo_is_no_source() {
         under(&out, "Not backed")
             .contains("The limit is nine. (the quote only repeats what HAL asked)"),
         "{out}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follow_up_reads_files_again_and_another_model_checks() {
+    if !hal_sandbox::available() {
+        return;
+    }
+    let w = World::new().await;
+    let more = ["study", "--follow", "last", "And how often by the docs?"];
+    let (ok, out) = w.hal(&more);
+    assert!(!ok && out.contains("no finished study"), "{out}");
+    assert!(w.hal(&["study"]).1.contains("no studies yet"));
+    let (ok, out) = w.hal(&["study", "How often does it retry?"]);
+    assert!(ok && !out.contains("Claims are checked by"), "{out}");
+    let docs = w.ws().join("docs/retry.md");
+    std::fs::write(&docs, "Changed.\n\nHAL retries three times.\n").unwrap();
+    {
+        let mut s = w.seen.lock().unwrap();
+        assert!(s.judges.iter().all(|m| m == "fake") && !s.judges.is_empty());
+        (s.judges, s.writers) = (vec![], vec![]);
+    }
+    let o = w
+        .command(&more)
+        .args(["--check-model", "judge"])
+        .output()
+        .unwrap();
+    let (out, err) = (
+        String::from_utf8_lossy(&o.stdout).to_string(),
+        String::from_utf8_lossy(&o.stderr).to_string(),
+    );
+    assert!(o.status.success(), "{err}");
+    assert!(err.contains("HAL opens docs/retry.md again"), "{err}");
+    // An address only the model wrote is not opened.
+    assert!(!err.contains("reading https://evil.test"), "{err}");
+    assert!(out.starts_with("And how often by the docs?") && out.contains("Read as: How often"));
+    assert!(out.contains("Claims are checked by judge."), "{out}");
+    let s = w.seen.lock().unwrap();
+    assert!(s.judges.iter().all(|m| m == "judge") && !s.judges.is_empty());
+    assert!(s.writers.iter().all(|m| m == "fake"));
+    // What the files say now, not what they said then.
+    let id = out
+        .split("finding ")
+        .nth(1)
+        .unwrap()
+        .split(',')
+        .next()
+        .unwrap();
+    drop(s);
+    assert!(w.hal(&["findings", "show", id]).0);
+    let dir = std::fs::read_dir(w.home.path().join("d/hal/study"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .max()
+        .unwrap();
+    let kept = std::fs::read_to_string(dir.join("sources.jsonl")).unwrap();
+    assert!(
+        kept.contains("Changed.") && !kept.contains("# Retries"),
+        "{kept}"
     );
 }
 

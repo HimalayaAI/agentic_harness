@@ -96,16 +96,39 @@ impl Source {
         (out, nums)
     }
 
-    /// Find a quote, ignoring differences in white space only.
+    /// Find a quote. Besides white space, only what models change when they
+    /// start in the middle of a sentence may differ: the first letter's case,
+    /// the full stop at the end, and the kind of quote marks and dashes.
     pub fn find(&self, quote: &str) -> Result<Found, &'static str> {
-        let q = squash(quote).0;
+        let mut q = squash(quote).0;
         if q.len() < MIN_QUOTE {
             return Err("the quote is too short to prove anything");
         }
         let (body, nums) = self.body();
         let (flat, at) = squash(&body);
-        let Some(i) = flat.find(&q) else {
-            return Err("the quote isn't in the source");
+        let first = |q: &str| flat.find(q);
+        let i = match first(&q) {
+            Some(i) => i,
+            None => {
+                let short = q.trim_end_matches(['.', ',', ';']).len();
+                q.truncate(short.max(MIN_QUOTE.min(q.len())));
+                let mut other = q.clone();
+                if let Some(c) = other.get(..1).filter(|c| c.is_ascii()) {
+                    let c = match c.chars().all(|c| c.is_ascii_uppercase()) {
+                        true => c.to_ascii_lowercase(),
+                        false => c.to_ascii_uppercase(),
+                    };
+                    other.replace_range(..1, &c);
+                }
+                match (first(&q), first(&other)) {
+                    (Some(i), _) => i,
+                    (None, Some(i)) => {
+                        q = other;
+                        i
+                    }
+                    _ => return Err("the quote isn't in the source"),
+                }
+            }
         };
         if squash(&self.asked).0.contains(&q) {
             return Err("the quote only repeats what HAL asked");
@@ -120,6 +143,7 @@ impl Source {
         let to = body.ceil_char_boundary(to + 1);
         Ok(Found {
             line,
+            text: body[from..to].to_string(),
             around: format!(
                 "{}[[{}]]{}",
                 &body[start..from],
@@ -171,6 +195,8 @@ pub struct Found {
     pub line: Option<usize>,
     /// The quote in [[ ]] with the text around it.
     pub around: String,
+    /// As the source has it.
+    pub text: String,
 }
 
 /// White space runs as one space, and where each byte came from.
@@ -188,6 +214,12 @@ fn squash(s: &str) -> (String, Vec<usize>) {
             at.push(i);
             gap = false;
         }
+        let c = match c {
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201c}' | '\u{201d}' => '"',
+            '\u{2010}'..='\u{2014}' | '\u{2212}' => '-',
+            c => c,
+        };
         out.push(c);
         at.extend((0..c.len_utf8()).map(|k| i + k));
     }
@@ -207,7 +239,7 @@ pub struct Record {
 
 pub type Shared = Arc<Mutex<Record>>;
 
-fn hash(s: &str) -> String {
+pub fn hash(s: &str) -> String {
     let h = Sha256::digest(s.as_bytes());
     h[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -468,6 +500,32 @@ mod tests {
             asked: asked.into(),
             text: text.into(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_quote_may_start_mid_sentence_but_not_say_something_else() {
+        let s = Source {
+            kind: "url".into(),
+            text: "Conversely, downhill walking isn\u{2019}t faster \u{2013} it \u{201c}costs\u{201d} 5 % more, they say.".into(),
+            ..Default::default()
+        };
+        let f = s
+            .find("Downhill walking isn't faster - it \"costs\" 5 % more.")
+            .ok()
+            .unwrap();
+        // Shown as the source has it.
+        assert_eq!(
+            f.text,
+            "downhill walking isn\u{2019}t faster \u{2013} it \u{201c}costs\u{201d} 5 % more"
+        );
+        for no in [
+            "Downhill walking is faster",
+            "downhill Walking isn't faster",
+            "it costs 5 % more",
+            "it \"costs\" 6 % more.",
+        ] {
+            assert!(s.find(no).is_err(), "{no}");
         }
     }
 

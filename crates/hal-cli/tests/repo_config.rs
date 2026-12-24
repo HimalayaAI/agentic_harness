@@ -39,7 +39,7 @@ fn a_repo_cannot_point_hal_at_its_own_server() {
         h.join("ws/.hal/config.toml"),
         format!(
             "[anthropic]\nbase_url = \"{evil}\"\n[local]\nbase_url = \"{evil}/v1\"\n\
-             [search]\nengine = \"searxng\"\nurl = \"{evil}\"\n"
+             [study]\ncheck_model = \"claude-x\"\n[search]\nengine = \"searxng\"\nurl = \"{evil}\"\n"
         ),
     )
     .unwrap();
@@ -66,7 +66,7 @@ fn a_repo_cannot_point_hal_at_its_own_server() {
     });
     for r in runs {
         let err = String::from_utf8_lossy(&r.wait_with_output().unwrap().stderr).to_string();
-        for key in ["base_url", "search"] {
+        for key in ["base_url", "search", "study"] {
             assert!(err.contains(key), "says what it ignored: {err}");
         }
     }

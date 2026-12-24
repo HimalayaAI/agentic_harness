@@ -654,6 +654,7 @@ pub async fn local_provider(
             OllamaOpts {
                 tune,
                 think: cfg.local.think,
+                any_memory: cfg.local.memory_check == Some(false),
             },
         )
         .await

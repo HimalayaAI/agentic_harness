@@ -250,7 +250,14 @@ impl CliPanels {
                     "/study --papers <question>",
                     "search papers too (--web: the web)",
                 ),
-                hint("hal study --help", "limits, connection tools, sites"),
+                hint(
+                    "/study --follow last <question>",
+                    "ask something more about the newest one",
+                ),
+                hint(
+                    "hal study --help",
+                    "another model as checker, limits, connection tools, sites",
+                ),
             ],
         }
     }

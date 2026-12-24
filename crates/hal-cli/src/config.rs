@@ -28,6 +28,18 @@ pub struct FileConfig {
     pub improve: ImproveCfg,
     pub helpers: HelpersCfg,
     pub search: SearchCfg,
+    pub study: StudyCfg,
+}
+
+/// `hal study`. User config only: the checker sees the passages quoted.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct StudyCfg {
+    /// Another model checks the claims: its name, and where it runs, as in
+    /// `[helpers]`.
+    pub check_model: Option<String>,
+    pub check_backend: Option<String>,
+    pub check_provider: Option<String>,
 }
 
 /// `web_search`. User config only: it decides where your words are sent.
@@ -174,6 +186,8 @@ pub struct LocalCfg {
     pub kv_cache_type: Option<String>,
     /// Ask thinking models to think (Ollama `think`). Default: the model's own default.
     pub think: Option<bool>,
+    /// Before loading a model, look whether enough memory is free (default true).
+    pub memory_check: Option<bool>,
 }
 
 pub fn user_config_path() -> Option<PathBuf> {
@@ -224,6 +238,7 @@ fn from_repo(w: FileConfig, own: &FileConfig) -> (FileConfig, Vec<&'static str>)
     drop(w.engine.is_some(), "engine");
     drop(w.anthropic.base_url.is_some(), "anthropic.base_url");
     drop(w.local.base_url.is_some(), "local.base_url");
+    drop(w.local.memory_check.is_some(), "local.memory_check");
     drop(!mode, "mode");
     drop(w.sandbox == Some(false), "sandbox");
     drop(w.allow_network == Some(true), "allow_network");
@@ -247,6 +262,7 @@ fn from_repo(w: FileConfig, own: &FileConfig) -> (FileConfig, Vec<&'static str>)
     );
     drop(!w.helpers.is_empty(), "helpers");
     drop(w.search != SearchCfg::default(), "search");
+    drop(w.study != StudyCfg::default(), "study");
     // It may turn the offers off for itself, not back on for you.
     drop(w.improve.offer_cases == Some(true), "improve.offer_cases");
     let kept = FileConfig {
@@ -338,6 +354,9 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(helpers.model);
         take!(search.engine);
         take!(search.url);
+        take!(study.check_model);
+        take!(study.check_backend);
+        take!(study.check_provider);
         take!(anthropic.base_url);
         take!(anthropic.model);
         take!(anthropic.effort);
@@ -347,6 +366,7 @@ pub fn load(workspace: &Path) -> anyhow::Result<FileConfig> {
         take!(local.max_ctx);
         take!(local.kv_cache_type);
         take!(local.think);
+        take!(local.memory_check);
     }
     Ok(out)
 }

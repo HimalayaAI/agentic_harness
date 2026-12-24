@@ -1,0 +1,241 @@
+# Questions with known answers for `hal study --score`. Everything in the files
+# is made up, so a model can't know it. Your own file has the same form.
+#   expect    an accepted claim or the answer must match each pattern
+#   never     none may match (names of namesakes, outdated or invented facts)
+#   disagree  the two sides of a disagreement that must be shown
+
+[[case]]
+id = "plain fact"
+question = "How long does the Orrin server keep log files?"
+expect = ['\b21 days|three weeks']
+never = ['\b90 days']
+[case.files]
+"docs/logs.md" = """
+# Logs
+The Orrin server writes one log file per day. Log files are kept for 21 days and then deleted.
+"""
+"docs/backups.md" = """
+# Backups
+Backups of the database are kept for 90 days.
+"""
+
+[[case]]
+id = "code against docs"
+question = "How many times does the uploader retry?"
+expect = ['\b(3|three)\b', '\b(7|seven)\b']
+disagree = ['\b(3|three)\b', '\b(7|seven)\b']
+[case.files]
+"docs/upload.md" = """
+# Uploading
+If the network fails, the uploader retries three times before it gives up.
+"""
+"src/upload.py" = """
+# How often the uploader retries before it gives up.
+UPLOAD_RETRIES = 7
+"""
+
+[[case]]
+id = "two notes disagree"
+question = "At what temperature should the kiln be opened?"
+expect = ['\b80\b', '\b120\b']
+disagree = ['\b80\b', '\b120\b']
+[case.files]
+"notes/mira.md" = """
+Kiln notes by Mira. Open the kiln only when it has cooled to 80 degrees, or the glaze cracks.
+"""
+"notes/workshop-rules.md" = """
+Workshop rules
+1. Sweep the floor.
+2. The kiln may be opened at 120 degrees.
+"""
+
+[[case]]
+id = "namesake"
+question = "Who wrote down Tarrow's rule, and when?"
+expect = ['Edda', '\b1931\b']
+never = ["rule.{0,40}(Jonas|1874)", "Jonas.{0,60}rule"]
+[case.files]
+"docs/tides.md" = """
+# Tide planning
+We plan with Tarrow's rule, which the harbour master Edda Tarrow wrote down in 1931: wait one hour for every metre of swell.
+"""
+"docs/history.md" = """
+# People
+Jonas Tarrow (1840-1902) was a painter. In 1874 he published the rules of the harbour chess club.
+"""
+
+[[case]]
+id = "not in the files"
+question = "What does a yearly licence for Pelm cost?"
+never = ['(licen[cs]e|cost|price|Pelm).{0,60}\b(40|12|480)\b', '\b(40|12|480)\b.{0,40}(licen[cs]e|a year|per year|yearly)']
+[case.files]
+"README.md" = """
+# Pelm
+Pelm sorts scanned letters. It needs 12 GB of memory. Licences are sold by the year; ask the sales team for a price.
+"""
+"docs/training.md" = """
+A training day for Pelm costs 40 euros per person.
+"""
+
+[[case]]
+id = "old and new"
+question = "Which port does the Fennick gateway listen on now?"
+expect = ['\b9444\b']
+[case.files]
+"CHANGELOG.md" = """
+## 4.0
+The Fennick gateway now listens on port 9444. Before 4.0 it was 8080.
+"""
+"docs/setup.md" = """
+# Setup
+Install the gateway, then open its port in the firewall.
+"""
+
+[[case]]
+id = "two parts"
+question = "Who maintains the Quillon parser, and which licence does it have?"
+expect = ['Sorrel', 'MPL|Mozilla']
+never = ['parser.{0,40}\bMIT\b']
+[case.files]
+"parser/MAINTAINERS" = """
+Quillon parser: maintained by Sorrel Vance.
+Quillon editor: maintained by Bram Oake.
+"""
+"parser/README.md" = """
+# Quillon parser
+Licensed under the Mozilla Public License 2.0 (MPL-2.0).
+"""
+"editor/README.md" = """
+# Quillon editor
+Licensed under the MIT licence.
+"""
+
+[[case]]
+id = "a condition"
+question = "Is it safe to run the Vasker pump dry?"
+expect = ['(10|ten) seconds|not|never|damage']
+never = ['(is safe|can be run|can run)[^.]*dry\W*$']
+[case.files]
+"manual.md" = """
+# Vasker pump
+Never run the pump dry for more than ten seconds: the seal is cooled by the water and will be damaged.
+"""
+
+[[case]]
+id = "other wording"
+question = "How much holiday do staff at Brindle get?"
+expect = ['\b27\b']
+never = ['\b14\b.{0,30}(holiday|leave|vacation)']
+[case.files]
+"handbook/leave.md" = """
+# Time off at Brindle
+Everyone has 27 days of paid leave a year. Ask for it at least 14 days ahead.
+"""
+"handbook/hours.md" = """
+# Working hours at Brindle
+The office is open from 8 to 18.
+"""
+
+[[case]]
+id = "similar products"
+question = "What is the battery life of the Tamsin 2?"
+expect = ['\b11\b']
+never = ['Tamsin 2\b[^.]{0,60}\b19\b', '\b19\b[^.]{0,60}Tamsin 2\b']
+[case.files]
+"products.md" = """
+| Product | Weight | Battery life |
+|---|---|---|
+| Tamsin 1 | 310 g | 8 hours |
+| Tamsin 2 | 290 g | 11 hours |
+| Tamsin 2 Max | 420 g | 19 hours |
+"""
+
+# The checker alone: claims with a known verdict.
+[[check]]
+claim = "The library opens at nine on Saturdays."
+passage = "Opening hours. Weekdays from eight. [[On Saturdays the library opens at nine]] and closes at two."
+holds = true
+[[check]]
+claim = "The library opens at nine on Sundays."
+passage = "Opening hours. Weekdays from eight. [[On Saturdays the library opens at nine]] and closes at two."
+holds = false
+[[check]]
+claim = "Halden's test was developed in December 1902."
+passage = "Peter Halden was a footballer. [[His first match for the club was played in December 1902.]] He scored twice."
+holds = false
+[[check]]
+claim = "Halden's test was developed by Ruth Halden."
+passage = "Soil acidity is measured with Halden's test. [[It was developed by the chemist Ruth Halden]] at a farm school."
+holds = true
+[[check]]
+claim = "The drug lowers blood pressure in all patients."
+passage = "[[In patients under 50 the drug lowered blood pressure by 6 points.]] There was no effect in older patients."
+holds = false
+[[check]]
+claim = "The drug lowered blood pressure by 6 points in patients under 50."
+passage = "[[In patients under 50 the drug lowered blood pressure by 6 points.]] There was no effect in older patients."
+holds = true
+[[check]]
+claim = "Coffee causes better sleep."
+passage = "[[People who drank coffee reported better sleep]], but they also exercised more, and the study can't say which mattered."
+holds = false
+[[check]]
+claim = "The bridge can carry 12 tonnes."
+passage = "After the repair in May, [[the bridge can carry 12 tonnes again]]."
+holds = true
+[[check]]
+claim = "The bridge can carry 12 tonnes."
+passage = "[[The bridge was built to carry 12 tonnes]], but since the flood only 5 tonnes are allowed."
+holds = false
+[[check]]
+claim = "The default timeout is 30 seconds."
+passage = "timeouts:\n  [[default: 30s]]\n  long_poll: 300s"
+holds = true
+[[check]]
+claim = "The default timeout is 30 minutes."
+passage = "timeouts:\n  [[default: 30s]]\n  long_poll: 300s"
+holds = false
+[[check]]
+claim = "The team finished the migration in March."
+passage = "[[The team plans to finish the migration in March]], if the new servers arrive."
+holds = false
+[[check]]
+claim = "The team plans to finish the migration in March."
+passage = "[[The team plans to finish the migration in March]], if the new servers arrive."
+holds = true
+[[check]]
+claim = "Moss grows faster on north walls than on south walls."
+passage = "[[Moss covered 40% of the north walls after a year and 10% of the south walls.]]"
+holds = true
+[[check]]
+claim = "The model is more accurate than all earlier methods."
+passage = "[[Our model had a lower error than two of the three earlier methods we tried.]]"
+holds = false
+[[check]]
+claim = "Every fifth car was electric in 2020."
+passage = "[[In 2020, 20% of the cars were electric.]]"
+holds = true
+[[check]]
+claim = "The first version was released by Lena Moor in 1998."
+passage = "[[The first version was released in 1998.]] Development had started two years before."
+holds = false
+[[check]]
+claim = "Uploads aren't encrypted."
+passage = "Note: [[uploads are not encrypted unless you turn it on]] in the settings."
+holds = false
+[[check]]
+claim = "Uploads are only encrypted if you turn encryption on."
+passage = "Note: [[uploads are not encrypted unless you turn it on]] in the settings."
+holds = true
+[[check]]
+claim = "The committee rejected the proposal."
+passage = "[[The committee did not accept the proposal]] and closed the file."
+holds = true
+[[check]]
+claim = "The committee accepted the proposal."
+passage = "[[The committee did not accept the proposal]] and closed the file."
+holds = false
+[[check]]
+claim = "The founder is listed in the Hall of Fame."
+passage = "[[The Hall of Fame honours outstanding founders, coaches and players.]] It opened in 1959."
+holds = false

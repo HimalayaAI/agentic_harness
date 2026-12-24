@@ -297,7 +297,10 @@ pub fn both(s: &Study) -> (String, String) {
             .unwrap_or_default(),
         s.sources.len(),
     ));
-    for l in s.searched_lines() {
+    let follows = (!s.follows.is_empty())
+        .then(|| format!("Follows study {}. Asked as: {}", s.follows, s.typed));
+    let notes = follows.into_iter().chain(s.checker_line());
+    for l in notes.chain(s.searched_lines()) {
         out.push_str(&format!("\n{}\n", md_quote(&l)));
     }
     let keys = r.keys();

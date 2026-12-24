@@ -38,6 +38,12 @@ pub struct Paper {
     pub summary: String,
     pub retracted: bool,
     pub cited_by: u64,
+    /// OpenAlex's id for it, "W123".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub openalex: String,
+    /// How it was found, when not by its words: "cited by Wood et al. (2023)".
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub via: String,
 }
 
 impl Paper {
@@ -183,6 +189,7 @@ pub fn merge(all: &mut Vec<Paper>, p: Paper) {
     if o.arxiv.is_empty() && !p.arxiv.is_empty() && !p.pdf.is_empty() {
         o.pdf.clone_from(&p.pdf);
     }
+    fill(&mut o.openalex, p.openalex);
     fill(&mut o.doi, p.doi);
     fill(&mut o.arxiv, p.arxiv);
     fill(&mut o.venue, p.venue);
@@ -256,24 +263,73 @@ fn atom(xml: &str) -> Vec<Paper> {
 }
 
 async fn openalex(http: &WebRead, q: &str, key: Option<&str>) -> Result<Vec<Paper>, String> {
-    let mut u = address(
-        "https://api.openalex.org/works",
-        &[
-            ("search", q),
-            ("per-page", "8"),
-            (
-                "select",
-                "doi,title,publication_year,authorships,primary_location,best_oa_location,\
-                 abstract_inverted_index,is_retracted,cited_by_count",
-            ),
-        ],
-    );
+    let fields = "id,doi,title,publication_year,authorships,primary_location,best_oa_location,\
+                  abstract_inverted_index,is_retracted,cited_by_count";
+    let pairs = [("search", q), ("per-page", "8"), ("select", fields)];
+    let u = address("https://api.openalex.org/works", &pairs);
+    Ok(works(&ask_openalex(http, u, key).await?))
+}
+
+async fn ask_openalex(http: &WebRead, mut u: Url, key: Option<&str>) -> Result<Value, String> {
     if let Some(k) = key {
         u.query_pairs_mut().append_pair("api_key", k);
     }
-    let v: Value = serde_json::from_str(&http.ask_api(&u, None).await?)
-        .map_err(|_| "api.openalex.org gave no usable answer")?;
-    Ok(works(&v))
+    serde_json::from_str(&http.ask_api(&u, None).await?)
+        .map_err(|_| "api.openalex.org gave no usable answer".into())
+}
+
+/// What a paper cites and what cites it, on these words. OpenAlex learns
+/// which paper and the words, both of which it has seen already.
+pub async fn around(http: &WebRead, p: &Paper, q: &str) -> Result<Vec<Paper>, String> {
+    let key = std::env::var("OPENALEX_API_KEY")
+        .ok()
+        .filter(|k| !k.is_empty());
+    let key = key.as_deref();
+    let mut id = p.openalex.clone();
+    if id.is_empty() {
+        let doi = match (p.doi.as_str(), p.arxiv.as_str()) {
+            ("", "") => return Ok(vec![]),
+            ("", a) => format!("10.48550/arXiv.{a}"),
+            (d, _) => d.to_string(),
+        };
+        let mut u = address("https://api.openalex.org/works", &[("select", "id")]);
+        if let Ok(mut s) = u.path_segments_mut() {
+            s.push(&format!("doi:{doi}"));
+        }
+        id = work_id(&ask_openalex(http, u, key).await?["id"]);
+        if id.is_empty() {
+            return Ok(vec![]);
+        }
+    }
+    let fields = "id,doi,title,publication_year,authorships,primary_location,best_oa_location,\
+                  abstract_inverted_index,is_retracted,cited_by_count";
+    let ask = |which: &str| {
+        let filter = format!("{which}:{id}");
+        let pairs = [
+            ("filter", filter.as_str()),
+            ("search", q),
+            ("per-page", "5"),
+            ("select", fields),
+        ];
+        ask_openalex(http, address("https://api.openalex.org/works", &pairs), key)
+    };
+    // OpenAlex's "cited_by" lists what the paper cites.
+    let (older, newer) = tokio::join!(ask("cited_by"), ask("cites"));
+    let mut all = vec![];
+    for (found, how) in [(older?, "cited by"), (newer?, "cites")] {
+        for mut n in works(&found) {
+            n.via = format!("{how} {}", p.short());
+            merge(&mut all, n);
+        }
+    }
+    Ok(all)
+}
+
+/// "https://openalex.org/W123" → "W123".
+fn work_id(v: &Value) -> String {
+    let id = v.as_str().unwrap_or("").rsplit('/').next().unwrap_or("");
+    let fine = id.starts_with('W') && id[1..].chars().all(|c| c.is_ascii_digit());
+    if fine { id.into() } else { String::new() }
 }
 
 fn works(v: &Value) -> Vec<Paper> {
@@ -334,6 +390,8 @@ fn works(v: &Value) -> Vec<Paper> {
                 summary: flat(&text.join(" ")),
                 retracted: w["is_retracted"] == json!(true),
                 cited_by: w["cited_by_count"].as_u64().unwrap_or(0),
+                openalex: work_id(&w["id"]),
+                via: String::new(),
             }
         })
         .filter(|p| !p.title.is_empty() && p.url.starts_with("http"))
@@ -588,7 +646,7 @@ mod tests {
 
     fn found() -> Value {
         json!({"results": [
-            {"doi": "https://doi.org/10.1371/JOURNAL.pone.0295848", "title": "Improved prediction of hiking speeds",
+            {"id": "https://openalex.org/W12", "doi": "https://doi.org/10.1371/JOURNAL.pone.0295848", "title": "Improved prediction of hiking speeds",
              "publication_year": 2023, "authorships": [{"author": {"display_name": "Andrew Wood"}}],
              "primary_location": {"landing_page_url": "https://doi.org/x", "source": {"display_name": "PLoS ONE"}},
              "best_oa_location": {"pdf_url": "https://journals.plos.org/x.pdf"},
@@ -613,6 +671,8 @@ mod tests {
         assert_eq!(all.len(), 2, "{all:#?}");
         assert_eq!((all[0].venue.as_str(), all[0].cited_by), ("PLoS ONE", 12));
         assert_eq!(all[0].pdf, "https://arxiv.org/pdf/2303.16065v7");
+        assert_eq!(all[0].openalex, "W12");
+        assert_eq!(work_id(&json!("https://openalex.org/W1/../x")), "");
         assert_eq!(
             (all[1].title.as_str(), all[1].retracted),
             ("A bad paper", true)
@@ -668,6 +728,21 @@ mod tests {
         }
         assert!(wrong.is_empty() && p.len() > 5, "{wrong:?}");
         assert!(p.iter().any(|p| p.arxiv == "2303.16065"));
+        let wood = p.iter().find(|p| p.arxiv == "2303.16065").unwrap();
+        for from in [
+            wood.clone(),
+            Paper {
+                openalex: String::new(),
+                ..wood.clone()
+            },
+        ] {
+            let near = around(&http, &from, "hiking slope speed").await.unwrap();
+            for p in &near {
+                println!("  {} · {} · {}", p.via, p.short(), p.title);
+            }
+            assert!(near.iter().any(|p| p.via.starts_with("cited by")));
+            assert!(near.iter().any(|p| p.via.starts_with("cites")));
+        }
         let h = web(&http, &Engine::Wikipedia, "Naismith rule")
             .await
             .unwrap();

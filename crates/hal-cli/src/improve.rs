@@ -348,35 +348,38 @@ impl CoachArgs {
     /// itself. What isn't given is taken from the improved model, unless
     /// the coach clearly runs somewhere else.
     fn resolve(&self, improved: &ModelArgs) -> Option<ModelArgs> {
-        if self.coach_model.is_none()
-            && self.coach_backend.is_none()
-            && self.coach_provider.is_none()
-            && self.coach_base_url.is_none()
-        {
-            return None;
-        }
-        let mut c = ModelArgs {
+        let c = ModelArgs {
             backend: self.coach_backend.clone(),
             model: self.coach_model.clone(),
             provider: self.coach_provider.clone(),
             base_url: self.coach_base_url.clone(),
-            effort: improved.effort.clone(),
+            effort: None,
         };
-        if c.backend.is_none() && c.provider.is_none() {
-            if c.model.as_ref().is_some_and(|m| m.starts_with("claude")) {
-                c.backend = Some("anthropic".into());
-            } else {
-                c.backend = improved.backend.clone();
-                c.provider = improved.provider.clone();
-                c.base_url = c.base_url.or_else(|| improved.base_url.clone());
-            }
-        }
-        Some(c)
+        second_model(c, improved)
     }
 }
 
+/// A second model beside the main one, or None if nothing names one. What
+/// isn't given is taken from the main model.
+pub(crate) fn second_model(mut c: ModelArgs, main: &ModelArgs) -> Option<ModelArgs> {
+    if c == ModelArgs::default() {
+        return None;
+    }
+    c.effort = main.effort.clone();
+    if c.backend.is_none() && c.provider.is_none() {
+        if c.model.as_ref().is_some_and(|m| m.starts_with("claude")) {
+            c.backend = Some("anthropic".into());
+        } else {
+            c.backend = main.backend.clone();
+            c.provider = main.provider.clone();
+            c.base_url = c.base_url.or_else(|| main.base_url.clone());
+        }
+    }
+    Some(c)
+}
+
 /// The server's name, and whether it is this machine.
-fn host_of(url: Option<&str>) -> (String, bool) {
+pub(crate) fn host_of(url: Option<&str>) -> (String, bool) {
     let host = url
         .and_then(|u| reqwest::Url::parse(u).ok())
         .and_then(|u| u.host_str().map(str::to_string))
@@ -388,7 +391,7 @@ fn host_of(url: Option<&str>) -> (String, bool) {
 
 /// Whether text for the coach goes to a server the improved model's own
 /// requests don't.
-fn leaves(coach: Option<&str>, improved: Option<&str>) -> bool {
+pub(crate) fn leaves(coach: Option<&str>, improved: Option<&str>) -> bool {
     let (host, here) = host_of(coach);
     !here && host != host_of(improved).0
 }
@@ -396,7 +399,12 @@ fn leaves(coach: Option<&str>, improved: Option<&str>) -> bool {
 /// An agent that only writes: no tools, so what it may know is in the
 /// prompt, and it can't look up the held-back cases or the graders. Built
 /// like any other agent, so an org role's limits hold for it too.
-async fn writer(m: &ModelArgs, cwd: &Path, budget: f64, log: bool) -> Result<hal_core::Agent> {
+pub(crate) async fn writer(
+    m: &ModelArgs,
+    cwd: &Path,
+    budget: f64,
+    log: bool,
+) -> Result<hal_core::Agent> {
     let args = RunArgs {
         cwd: Some(cwd.into()),
         engine: Some("hal".into()),
