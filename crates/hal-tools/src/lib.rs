@@ -308,7 +308,16 @@ pub fn cap_output(text: &str, max_tokens: usize, ctx: &ToolCtx, label: &str) -> 
         &uuid::Uuid::new_v4().simple().to_string()[..8]
     );
     let path = ctx.artifacts_dir.join(format!("{id}.txt"));
+    // Copies of the user's files: git and searches must not count them as
+    // files of the repo.
+    let ignore = ctx.artifacts_dir.join(".gitignore");
     let saved = std::fs::create_dir_all(&ctx.artifacts_dir)
+        .and_then(|_| {
+            if ignore.exists() {
+                return Ok(());
+            }
+            std::fs::write(&ignore, "*\n")
+        })
         .and_then(|_| std::fs::write(&path, text))
         .is_ok();
     let lines = text.lines().count();
@@ -400,7 +409,9 @@ mod tests {
         assert!(out.contains("truncated"));
         assert!(out.starts_with("line 0"));
         assert!(out.trim_end().ends_with("line 4999"));
-        assert_eq!(std::fs::read_dir(&ctx.artifacts_dir).unwrap().count(), 1);
+        let ignore = std::fs::read_to_string(ctx.artifacts_dir.join(".gitignore"));
+        assert_eq!(ignore.unwrap(), "*\n");
+        assert_eq!(std::fs::read_dir(&ctx.artifacts_dir).unwrap().count(), 2);
     }
 
     #[test]

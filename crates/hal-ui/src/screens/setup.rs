@@ -244,7 +244,7 @@ impl Setup {
         t.text(
             40,
             4,
-            "You can switch any time with `hal setup`. Each plan keeps its own data.",
+            "Switch any time with `hal setup`. Each plan keeps its own data.",
             DIM,
         );
         let items = [

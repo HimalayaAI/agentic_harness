@@ -127,6 +127,7 @@ fn answer(req: &Value, seen: &Mutex<Seen>) -> String {
             json!({"claim": "The docs say three retries.", "quotes": [{"source": docs, "quote": "HAL retries three times"}]}),
             json!({"claim": "Retries can be turned off.", "quotes": [{"source": code, "quote": "retries can be disabled with NO_RETRY"}]}),
             json!({"claim": "Retries back off exponentially.", "quotes": [{"source": code, "quote": "/// Tries before giving up."}]}),
+            json!({"claim": "There is a limit on tries.", "quotes": [{"source": code, "quote": "/// Tries before giving up."}]}),
             json!({"claim": "Right text, wrong source.", "quotes": [{"source": docs, "quote": "/// Tries before giving up."}]}),
             json!({"claim": "Five is probably enough.", "quotes": []}),
             json!({"claim": "Is it five?", "quotes": [{"source": code, "quote": "MAX_RETRIES: u32 = 5;"}]}),
@@ -149,8 +150,15 @@ fn answer(req: &Value, seen: &Mutex<Seen>) -> String {
     if system.contains("can't both be true") {
         assert!(!user.contains("NO_RETRY") && !user.contains("back off"));
         return say(
-            r#"{"conflicts": [{"a": 1, "b": 2, "about": "how many retries"}, {"a": 1, "b": 9}]}"#,
+            r#"{"conflicts": [{"a": 1, "b": 2, "about": "how many retries"}, {"a": 1, "b": 3, "about": "not a conflict"}, {"a": 1, "b": 9}]}"#,
         );
+    }
+    if system.contains("Can both be true at once") {
+        return say(if user.contains("limit on tries") {
+            r#"{"both": true}"#
+        } else {
+            r#"{"both": false}"#
+        });
     }
     assert!(system.contains("You answer a question"), "{system}");
     assert!(user.contains("Claims 1 and 2 disagree"));
@@ -282,6 +290,7 @@ async fn only_checked_quotes_become_sources() {
         assert!(reasoned.contains(want), "{want}: {out}");
     }
     assert!(under(&out, "Sources disagree").contains("how many retries"));
+    assert!(out.contains("Not every source agrees") && !out.contains("not a conflict"));
     let sources = under(&out, "Sources\n");
     assert!(sources.contains("[1] src/retry.rs:2") && sources.contains("[2] docs/retry.md:3"));
     assert!(under(&out, "Still open").contains("Who chose it?"));

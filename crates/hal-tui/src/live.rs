@@ -530,7 +530,16 @@ impl Live {
             for (q, a) in std::mem::take(&mut self.arrived) {
                 self.started = true;
                 let mut l = vec![format!("Study: {q}"), String::new()];
-                l.extend(a);
+                for line in a {
+                    // Quotes and their claims keep their indent.
+                    let text = line.trim_start();
+                    let pad = " ".repeat(line.len() - text.len());
+                    if text.is_empty() {
+                        l.push(String::new());
+                    }
+                    let rows = wrap(text, 104 - pad.len().min(20));
+                    l.extend(rows.iter().map(|r| format!("{pad}{r}")));
+                }
                 self.s.blocks.push(Block::Text(l));
             }
         }
@@ -2610,6 +2619,17 @@ mod tests {
         l.tick();
         assert!(matches!(l.s.blocks.last(), Some(Block::Text(t)) if t[2] == "Because [1]"));
         assert!(l.arrived.is_empty());
+        // A long quote is wrapped, not cut off.
+        let quote = format!("    \"{}end\"", "word ".repeat(40));
+        l.arrived.push(("how?".into(), vec![quote]));
+        l.tick();
+        let Some(Block::Text(t)) = l.s.blocks.last() else {
+            panic!()
+        };
+        assert!(
+            t.len() == 5 && t[4].ends_with("end\"") && t[4].starts_with("    "),
+            "{t:?}"
+        );
     }
 
     #[test]
@@ -2839,7 +2859,7 @@ mod tests {
         for want in [
             "2 helpers · 5s · $0.50 · 100k tok",
             "✓ s1 parsers · $0.25 · 50k tok · claude-haiku-5-5",
-            "✓ s2 tests (you stopped it) · $0.25 · 50k tok",
+            "× s2 tests (you stopped it) · $0.25 · 50k tok",
         ] {
             assert!(s.contains(want), "no {want:?} in\n{s}");
         }

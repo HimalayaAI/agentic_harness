@@ -593,6 +593,16 @@ fn walker(root: &Path, glob: Option<&str>) -> Result<ignore::Walk, String> {
     Ok(b.build())
 }
 
+/// The files a search looks at: what git ignores is left out.
+pub fn files(root: &Path) -> impl Iterator<Item = std::path::PathBuf> {
+    walker(root, None)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .map(|e| e.into_path())
+}
+
 fn grep_blocking(
     root: &Path,
     ws: &Path,

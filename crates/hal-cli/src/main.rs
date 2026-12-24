@@ -21,6 +21,7 @@ mod panels;
 mod profile;
 mod progress;
 mod research;
+mod seek;
 mod snapshot;
 mod study;
 mod update;

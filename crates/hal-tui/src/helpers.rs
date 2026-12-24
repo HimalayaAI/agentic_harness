@@ -154,6 +154,7 @@ pub fn done(results: &[HelperResult], ms: u64) -> (String, Vec<SherpaDone>) {
             SherpaDone {
                 label: format!("s{}", i + 1),
                 name,
+                ok: r.reason == EndReason::Done && !r.stopped,
             }
         })
         .collect();

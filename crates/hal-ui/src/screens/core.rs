@@ -306,24 +306,26 @@ pub fn draw_block_x(t: &mut Term, y: i32, b: &Block, frame: u32, yeti: bool, exp
                 .iter()
                 .enumerate()
                 .map(|(i, s)| {
-                    if i == 0 || !one {
-                        format!("✓ {} ", s.label)
-                    } else {
-                        format!("    ✓ {} ", s.label)
-                    }
+                    let mark = if s.ok { "✓" } else { "×" };
+                    let gap = if i == 0 || !one { "" } else { "    " };
+                    format!("{gap}{mark} {} ", s.label)
                 })
                 .collect();
+            let tint = |s: &SherpaDone| if s.ok { LEAF_L } else { DIM };
             if !one {
                 for (i, (l, s)) in labels.iter().zip(sherpas).enumerate() {
                     let name = fit(&s.name, t.cols - 12);
-                    let segs = [(l.as_str(), LEAF_L, false, None), (&name, DIM, false, None)];
+                    let segs = [
+                        (l.as_str(), tint(s), false, None),
+                        (&name, DIM, false, None),
+                    ];
                     t.segs(4, y + 1 + i as i32, &segs);
                 }
                 return;
             }
             let mut segs: Vec<Seg> = vec![];
             for (l, s) in labels.iter().zip(sherpas) {
-                segs.push((l, LEAF_L, false, None));
+                segs.push((l, tint(s), false, None));
                 segs.push((&s.name, DIM, false, None));
             }
             t.segs(4, y + 1, &segs);

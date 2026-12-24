@@ -415,6 +415,7 @@ pub fn done() -> Vec<Step> {
     let sd = |l: &str, n: &str| SherpaDone {
         label: s(l),
         name: s(n),
+        ok: true,
     };
     vec![
         start(),

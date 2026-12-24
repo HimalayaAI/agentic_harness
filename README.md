@@ -203,11 +203,11 @@ hal study "How does this repo handle retries, and what does https://example.com/
   --allow-tool mcp__docs__search --allow-domain docs.rs --max-usd 1 --minutes 20
 ```
 
-HAL splits the question, and for each part a fresh agent that can only read collects evidence: files, read-only shell commands in the sandbox, your saved findings, pages, and the connection tools you name with `--allow-tool` (at most `--tool-calls` calls). HAL keeps every result word for word. The model then has to quote what it claims:
+HAL splits the question, and for each part first opens the files that hold the question's own words. Then a fresh agent that can only read collects more evidence: files, read-only shell commands in the sandbox, your saved findings, pages, and the connection tools you name with `--allow-tool` (at most `--tool-calls` calls). HAL keeps every result word for word. The model then has to quote what it claims:
 
 - **HAL looks up each quote in the source it names.** Only white space may differ. A claim without a quote HAL found is listed under "Reasoned, not sourced".
 - **A second request checks each claim**, seeing only the claim and the quoted passage. What the passage doesn't support, or contradicts, is listed as that.
-- **The answer uses supported claims only**, with numbered sources (path, line and commit, address, command or tool). Conflicts between claims are shown, and so are parts nobody answered. It says so when everything rests on one source or on second-hand claims.
+- **The answer uses supported claims only**, with numbered sources (path, line and commit, address, command or tool). A matching file that no claim mentions is asked about on its own, because small models tend to drop what doesn't fit. Conflicts between claims are checked pair by pair and shown, and so are parts nobody answered. It says so when everything rests on one source or on second-hand claims.
 
 This proves that a quote exists, not that its source is right, and the check is itself a model's. So on the individual plan the answer is saved as an unverified finding; `hal findings verify` is yours. `ctrl+c`, or stop in the `/study` panel, keeps what is there. `hal study` lists studies, `--show ID` shows one. Limits: `--max-usd`, `--steps` (model calls), `--minutes`. A study started with `/study` uses the model HAL was started with, not one picked later with `/model`.
 

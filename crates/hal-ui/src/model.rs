@@ -65,6 +65,8 @@ pub struct DiffLine {
 pub struct SherpaDone {
     pub label: String,
     pub name: String,
+    /// It finished; false when it was stopped or cut off.
+    pub ok: bool,
 }
 
 /// The "Summit reached" card at the end of a task.
