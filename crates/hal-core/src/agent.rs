@@ -293,9 +293,14 @@ impl Agent {
         self.rebuild_system();
     }
 
-    /// The next turn is answered in text: don't push for file changes.
-    pub fn text_only(&mut self) {
+    /// Answer one request in text, under these instructions instead of the
+    /// agent's own: no tools, no push for file changes.
+    pub fn text_only(&mut self, instructions: &str) {
         self.asks_change = Some(false);
+        self.system = vec![SystemBlock {
+            text: instructions.into(),
+            cache: None,
+        }];
     }
 
     /// Use the team's playbook (set before the first turn).

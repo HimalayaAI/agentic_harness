@@ -286,7 +286,10 @@ impl Proposer for Coach {
         let tools = std::mem::replace(&mut a.tools, hal_tools::Registry::builtin());
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         a.tools = tools.without(&names);
-        a.text_only();
+        a.text_only(
+            "You write short, general lessons for an AI agent. You have no tools and no project to look at. \
+             Reply only in the format you are asked for.",
+        );
         let limit = std::time::Duration::from_secs(run.spec.timeout_min * 60);
         let o = tokio::time::timeout(
             limit,

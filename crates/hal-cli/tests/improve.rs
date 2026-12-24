@@ -31,6 +31,7 @@ fn answer(req: &Value, coach: &Mutex<Vec<&'static str>>) -> String {
             "the coach has no tools"
         );
         assert!(!msgs.contains("HELD-SECRET"), "held-back cases stay secret");
+        assert!(!msgs.contains("You are HAL"), "it writes, it doesn't act");
         let mut c = coach.lock().unwrap();
         return say(if c.is_empty() { "nothing" } else { c.remove(0) });
     }
