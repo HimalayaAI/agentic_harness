@@ -507,6 +507,36 @@ pub fn is_read_only_command(cmd: &str) -> bool {
     any
 }
 
+/// Mode shared between the UI and a running agent, so a mode switch applies
+/// to the very next tool call even mid-turn.
+#[derive(Debug, Clone, Default)]
+pub struct ModeCell(std::sync::Arc<std::sync::atomic::AtomicU8>);
+
+impl ModeCell {
+    pub fn new(m: Mode) -> Self {
+        let c = Self::default();
+        c.set(m);
+        c
+    }
+    pub fn get(&self) -> Mode {
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Mode::AcceptEdits,
+            2 => Mode::Plan,
+            3 => Mode::Auto,
+            _ => Mode::Ask,
+        }
+    }
+    pub fn set(&self, m: Mode) {
+        let v = match m {
+            Mode::Ask => 0,
+            Mode::AcceptEdits => 1,
+            Mode::Plan => 2,
+            Mode::Auto => 3,
+        };
+        self.0.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -813,35 +843,5 @@ mod tests {
             pol.decide(Mode::Ask, &bash("cargo publish", false)),
             Decision::Ask { .. }
         ));
-    }
-}
-
-/// Mode shared between the UI and a running agent, so a mode switch applies
-/// to the very next tool call even mid-turn.
-#[derive(Debug, Clone, Default)]
-pub struct ModeCell(std::sync::Arc<std::sync::atomic::AtomicU8>);
-
-impl ModeCell {
-    pub fn new(m: Mode) -> Self {
-        let c = Self::default();
-        c.set(m);
-        c
-    }
-    pub fn get(&self) -> Mode {
-        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => Mode::AcceptEdits,
-            2 => Mode::Plan,
-            3 => Mode::Auto,
-            _ => Mode::Ask,
-        }
-    }
-    pub fn set(&self, m: Mode) {
-        let v = match m {
-            Mode::Ask => 0,
-            Mode::AcceptEdits => 1,
-            Mode::Plan => 2,
-            Mode::Auto => 3,
-        };
-        self.0.store(v, std::sync::atomic::Ordering::Relaxed);
     }
 }

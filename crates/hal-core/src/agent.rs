@@ -1941,22 +1941,6 @@ fn looks_truncated(estimated: u64, reported: u64) -> bool {
     reported > 0 && estimated > 3_000 && (reported as f64) < estimated as f64 * 0.6
 }
 
-#[cfg(test)]
-mod truncation_tests {
-    use super::looks_truncated;
-
-    #[test]
-    fn flags_only_big_gaps() {
-        assert!(looks_truncated(9_000, 4_096));
-        assert!(!looks_truncated(5_000, 4_600));
-        assert!(
-            !looks_truncated(2_000, 500),
-            "small prompts are noisy; ignore"
-        );
-        assert!(!looks_truncated(9_000, 0), "no usage reported");
-    }
-}
-
 /// Tracks what a turn actually did, and whether its changes were checked.
 #[derive(Default)]
 struct TurnTracker {
@@ -2550,5 +2534,21 @@ mod nudge_tests {
         assert!(asks_for_change("Rename calc_total to compute_total"));
         assert!(!asks_for_change("What does this function do?"));
         assert!(!asks_for_change("Explain the prefix cache"));
+    }
+}
+
+#[cfg(test)]
+mod truncation_tests {
+    use super::looks_truncated;
+
+    #[test]
+    fn flags_only_big_gaps() {
+        assert!(looks_truncated(9_000, 4_096));
+        assert!(!looks_truncated(5_000, 4_600));
+        assert!(
+            !looks_truncated(2_000, 500),
+            "small prompts are noisy; ignore"
+        );
+        assert!(!looks_truncated(9_000, 0), "no usage reported");
     }
 }

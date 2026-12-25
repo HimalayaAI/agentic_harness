@@ -405,38 +405,6 @@ impl Drop for UsageTap {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn estimates_are_worst_case_and_unknown_models_refused() {
-        // Opus 5.5: $4 in / $20 out per Mtok. 3000 bytes ≈ 1000 tokens.
-        assert_eq!(estimate_micros("claude-opus-5-5", 3000, 1000), Some(24_000));
-        assert_eq!(estimate_micros("gpt-x", 3000, 1000), None);
-    }
-
-    #[test]
-    fn usage_merge_keeps_largest() {
-        let mut a = Usage {
-            input_tokens: 100,
-            cache_read_input_tokens: 50,
-            ..Default::default()
-        };
-        merge(
-            &mut a,
-            &Usage {
-                output_tokens: 42,
-                ..Default::default()
-            },
-        );
-        assert_eq!(
-            (a.input_tokens, a.output_tokens, a.cache_read_input_tokens),
-            (100, 42, 50)
-        );
-    }
-}
-
 #[derive(serde::Deserialize)]
 pub struct SyncBody {
     /// Line number of the first record in `records`.
@@ -510,5 +478,37 @@ pub async fn list_sessions(State(state): State<AppState>, headers: HeaderMap) ->
     match db::visible_sessions(pool, &p, 100).await {
         Ok(rows) => axum::Json(rows).into_response(),
         Err(e) => api_error(500, "api_error", format!("hald database: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estimates_are_worst_case_and_unknown_models_refused() {
+        // Opus 5.5: $4 in / $20 out per Mtok. 3000 bytes ≈ 1000 tokens.
+        assert_eq!(estimate_micros("claude-opus-5-5", 3000, 1000), Some(24_000));
+        assert_eq!(estimate_micros("gpt-x", 3000, 1000), None);
+    }
+
+    #[test]
+    fn usage_merge_keeps_largest() {
+        let mut a = Usage {
+            input_tokens: 100,
+            cache_read_input_tokens: 50,
+            ..Default::default()
+        };
+        merge(
+            &mut a,
+            &Usage {
+                output_tokens: 42,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            (a.input_tokens, a.output_tokens, a.cache_read_input_tokens),
+            (100, 42, 50)
+        );
     }
 }
