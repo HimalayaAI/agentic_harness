@@ -1,5 +1,10 @@
 # Studies
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/study-dark.svg">
+  <img alt="How /study works: question, sources, claims with exact quotes, a program looks up each quote, a separate request checks each claim, answer. Claims that fail are set apart or cut down to their quote and checked again." src="images/study-light.svg" width="960">
+</picture>
+
 ## Studies: `/study`
 
 `/study <question>` answers an open question from sources, in the background; the answer appears in the session. From the shell:

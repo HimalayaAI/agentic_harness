@@ -2,6 +2,13 @@
 
 ## Layout
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/architecture-dark.svg">
+  <img alt="How HAL fits together. On your machine: you, the agent loop, a local model, the policy that allows, asks or refuses, findings, the sandbox and the tools. Outside it, only when used: Claude, a team server, and sites you allow." src="images/architecture-light.svg" width="960">
+</picture>
+
+The diagrams are drawn by `python3 docs/images/draw.py`.
+
 ```
 crates/
   hal-proto      message/event types; unknown blocks are kept verbatim
