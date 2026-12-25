@@ -61,6 +61,9 @@ pub struct ModelRequest {
     /// Local models that think only on demand: think on this request (the
     /// agent sets it while the last check after a change is failing).
     pub think_boost: bool,
+    /// The same question should get the same answer. Local models only: the
+    /// newest cloud models take no sampling settings.
+    pub steady: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +89,7 @@ impl ModelRequest {
             betas: vec![],
             compaction: None,
             think_boost: false,
+            steady: false,
         }
     }
 }

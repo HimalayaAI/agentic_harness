@@ -233,6 +233,11 @@ pub fn both(s: &Study) -> (String, String) {
         out.push_str(&format!("{} {}\n", md(text), r.marks(&cites)));
     }
     if !supported.is_empty()
+        && let Some(t) = s.rests_on()
+    {
+        out.push_str(&format!("\nThis rests on: {t}.\n"));
+    }
+    if !supported.is_empty()
         && let Some(t) = s.thin()
     {
         out.push_str(&format!("\nThe evidence is thin: {t}.\n"));
@@ -297,6 +302,13 @@ pub fn both(s: &Study) -> (String, String) {
             .unwrap_or_default(),
         s.sources.len(),
     ));
+    match s.with(Verdict::Beside).count() {
+        0 => {}
+        1 => out.push_str("One quoted claim was left out as beside the question.\n"),
+        n => out.push_str(&format!(
+            "{n} quoted claims were left out as beside the question.\n"
+        )),
+    }
     let follows = (!s.follows.is_empty())
         .then(|| format!("Follows study {}. Asked as: {}", s.follows, s.typed));
     let notes = follows.into_iter().chain(s.checker_line());

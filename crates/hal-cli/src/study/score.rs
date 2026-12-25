@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 const OWN: &str = include_str!("score.toml");
+/// Claims about real abstracts, with their authors and licence.
+const PAPERS: &str = include_str!("score-papers.toml");
 
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +25,22 @@ struct Suite {
     case: Vec<Case>,
     #[serde(default)]
     check: Vec<Probe>,
+    /// Abstracts that checks can quote.
+    #[serde(default)]
+    paper: Vec<Abstract>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // Credit to the authors, for people who read the file.
+struct Abstract {
+    id: String,
+    title: String,
+    authors: String,
+    year: u32,
+    doi: String,
+    licence: String,
+    text: String,
 }
 
 /// A question over a few files.
@@ -48,8 +66,17 @@ struct Case {
 #[serde(deny_unknown_fields)]
 struct Probe {
     claim: String,
+    #[serde(default)]
     passage: String,
+    /// Instead of a passage: the id of a paper and words from it.
+    #[serde(default)]
+    paper: String,
+    #[serde(default)]
+    quote: String,
     holds: bool,
+    /// Never used to improve a prompt, so its score is the honest one.
+    #[serde(default)]
+    held_back: bool,
 }
 
 fn matches(pattern: &str, text: &str) -> bool {
@@ -61,7 +88,7 @@ fn matches(pattern: &str, text: &str) -> bool {
 
 impl Suite {
     fn read(text: &str) -> Result<Self> {
-        let s: Self = toml::from_str(text)?;
+        let mut s: Self = toml::from_str(text)?;
         for c in &s.case {
             for p in c.expect.iter().chain(&c.never).chain(&c.disagree) {
                 regex::Regex::new(p).with_context(|| format!("{}: '{p}'", c.id))?;
@@ -77,6 +104,19 @@ impl Suite {
             if ![0, 2].contains(&c.disagree.len()) {
                 bail!("{}: disagree takes two patterns", c.id);
             }
+        }
+        for p in s.check.iter_mut().filter(|p| !p.paper.is_empty()) {
+            let paper = s.paper.iter().find(|a| a.id == p.paper);
+            let paper = paper.with_context(|| format!("no paper '{}'", p.paper))?;
+            let source = crate::evidence::Source {
+                kind: "paper".into(),
+                text: paper.text.clone(),
+                ..Default::default()
+            };
+            // As a study would show it.
+            let found = source.find(&p.quote);
+            let found = found.map_err(|e| anyhow::anyhow!("{}: {e}: {}", p.paper, p.quote))?;
+            p.passage = found.around;
         }
         for p in &s.check {
             if !p.passage.contains("[[") || !p.passage.contains("]]") {
@@ -112,6 +152,15 @@ struct Tally {
     refused: u32,
     false_claims: u32,
     let_through: u32,
+    /// The same for claims no prompt was ever improved on.
+    held_true: u32,
+    held_refused: u32,
+    held_false: u32,
+    held_through: u32,
+    /// Refused claims that passed once cut down to their quote.
+    reworded: u32,
+    /// True claims lost even so.
+    lost: u32,
 }
 
 /// Grade one finished study. Returns what went wrong.
@@ -193,6 +242,17 @@ impl Tally {
                 "checker: true claims refused       {}",
                 of(self.refused, self.true_claims)
             ));
+            v.push(format!(
+                "  still lost after rewording       {}",
+                of(self.lost, self.true_claims)
+            ));
+        }
+        if self.held_true + self.held_false > 0 {
+            v.push(format!(
+                "held back: let through {}, refused {}",
+                of(self.held_through, self.held_false),
+                of(self.held_refused, self.held_true)
+            ));
         }
         v
     }
@@ -243,7 +303,7 @@ fn limits() -> Limits {
         papers: false,
         web: false,
         max_usd: 1.0,
-        steps: 60,
+        steps: 80,
         minutes: 6,
     }
 }
@@ -253,7 +313,13 @@ pub(super) async fn run(file: Option<&Path>, cmd: &StudyArgs, args: &RunArgs) ->
         Some(f) => std::fs::read_to_string(f).with_context(|| f.display().to_string())?,
         None => OWN.to_string(),
     };
-    let suite = Suite::read(&text)?;
+    let mut suite = Suite::read(&text)?;
+    let mut read = text.clone();
+    if file.is_none() {
+        let papers = Suite::read(PAPERS)?;
+        suite.check.extend(papers.check);
+        read.push_str(PAPERS);
+    }
     let only = cmd.only.as_deref();
     let started = std::time::Instant::now();
     let tmp = tempfile::tempdir()?;
@@ -263,7 +329,7 @@ pub(super) async fn run(file: Option<&Path>, cmd: &StudyArgs, args: &RunArgs) ->
         suite: format!(
             "{}:{}",
             only.unwrap_or("all"),
-            &crate::evidence::hash(&text)[..10]
+            &crate::evidence::hash(&read)[..10]
         ),
         model: String::new(),
         checker: String::new(),
@@ -301,7 +367,7 @@ pub(super) async fn run(file: Option<&Path>, cmd: &StudyArgs, args: &RunArgs) ->
                     around: p.passage.clone(),
                 };
                 let (v, why) = w
-                    .supported(&p.claim, &[cite])
+                    .supported(&p.claim, std::slice::from_ref(&cite))
                     .await
                     .map_err(|e| anyhow::anyhow!("{}", e.0))?;
                 let yes = v == Verdict::Supported;
@@ -311,6 +377,24 @@ pub(super) async fn run(file: Option<&Path>, cmd: &StudyArgs, args: &RunArgs) ->
                 } else {
                     t.false_claims += 1;
                     t.let_through += u32::from(yes);
+                }
+                if p.held_back {
+                    t.held_true += u32::from(p.holds);
+                    t.held_refused += u32::from(p.holds && !yes);
+                    t.held_false += u32::from(!p.holds);
+                    t.held_through += u32::from(!p.holds && yes);
+                }
+                let mut new = None;
+                if matches!(v, Verdict::NotSupported | Verdict::Contradicted) {
+                    new = w
+                        .reworded(&p.claim, &why, &p.claim, &[cite])
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{}", e.0))?;
+                    t.reworded += u32::from(new.is_some());
+                }
+                t.lost += u32::from(p.holds && !yes && new.is_none());
+                if let Some(new) = new {
+                    println!("  reworded: {} → {new}", p.claim);
                 }
                 if yes != p.holds {
                     let what = if yes { "let through" } else { "refused" };
@@ -425,6 +509,10 @@ mod tests {
     fn the_own_questions_are_sound() {
         let s = Suite::read(OWN).unwrap();
         assert!(s.case.len() >= 8 && s.check.len() >= 20);
+        let papers = Suite::read(PAPERS).unwrap();
+        let held = papers.check.iter().filter(|p| p.held_back).count();
+        assert!(papers.check.len() >= 50 && held >= 20);
+        assert!(papers.paper.iter().all(|p| p.licence == "CC BY"));
         let yes = s.check.iter().filter(|p| p.holds).count();
         assert!(
             yes * 3 > s.check.len() && yes * 3 < s.check.len() * 2,
@@ -455,6 +543,7 @@ mod tests {
             cites: vec![],
             verdict,
             why: String::new(),
+            was: String::new(),
         };
         s.claims = vec![
             claim("The docs say 3 tries.", Verdict::Supported),

@@ -146,6 +146,8 @@ fn answer(req: &Value, seen: &Mutex<Seen>) -> String {
             json!({"claim": "There is a limit on tries.", "quotes": [{"source": code, "quote": "/// Tries before giving up."}]}),
             json!({"claim": "Right text, wrong source.", "quotes": [{"source": docs, "quote": "/// Tries before giving up."}]}),
             json!({"claim": "Five is probably enough.", "quotes": []}),
+            json!({"claim": "The file is written in Rust.", "quotes": [{"source": code, "quote": "MAX_RETRIES: u32 = 5;"}]}),
+            json!({"claim": "Retries never stop.", "quotes": [{"source": code, "quote": "/// Tries before giving up."}]}),
             json!({"claim": "Is it five?", "quotes": [{"source": code, "quote": "MAX_RETRIES: u32 = 5;"}]}),
         ];
         if user.contains("mcp__docs__echo") {
@@ -154,10 +156,28 @@ fn answer(req: &Value, seen: &Mutex<Seen>) -> String {
         }
         return say(&json!({ "claims": claims }).to_string());
     }
+    if system.contains("Would this statement be part of a good answer") {
+        assert!(user.contains("Question: ") && !user.contains("[["));
+        return say(if user.contains("written in Rust") {
+            r#"{"asked": "retries", "says": "the language", "helps": false}"#
+        } else {
+            r#"{"asked": "retries", "says": "retries", "helps": true}"#
+        });
+    }
+    if system.contains("A claim says more than its passage") {
+        assert!(user.contains("Question: What is the retry limit?") && user.contains("[["));
+        return say(if user.contains("never stop") {
+            r#"{"sentence": "It tries before giving up."}"#
+        } else {
+            r#"{"sentence": ""}"#
+        });
+    }
     if system.contains("You check a claim") {
         seen.checks.push(user.clone());
         assert!(user.contains("[[") && !user.contains("src/") && !user.contains("Question"));
-        return say(if user.contains("back off") {
+        return say(if user.contains("never stop") {
+            r#"{"verdict": "contradicted", "difference": "it gives up"}"#
+        } else if user.contains("back off") {
             r#"{"verdict": "not supported", "difference": "nothing about backing off"}"#
         } else {
             r#"{"verdict": "supported", "difference": "none"}"#
@@ -299,6 +319,12 @@ async fn only_checked_quotes_become_sources() {
     assert!(claims.contains("three retries") && !claims.contains("back off"));
     // The model named docs/retry.md; the quote is in the code, and that is cited.
     assert!(claims.contains("- Right text, wrong source. [3]"), "{out}");
+    // Refused, cut down to its quote, checked again.
+    assert!(claims.contains("- It tries before giving up. [3]"), "{out}");
+    assert!(!out.contains("never stop"), "{out}");
+    assert!(!claims.contains("written in Rust"), "{out}");
+    assert!(under(&out, "Left out: beside").contains("written in Rust"));
+    assert!(out.contains("Rests on: 2 files."), "{out}");
     assert!(under(&out, "Sources\n").contains("[3] src/retry.rs:1"));
     let no = under(&out, "Not supported by");
     assert!(no.contains("back off") && no.contains("nothing about backing off"));
@@ -487,9 +513,12 @@ async fn a_study_that_runs_out_keeps_and_labels_what_it_has() {
         return;
     }
     let w = World::new().await;
-    let (ok, out) = w.hal(&["study", "--steps", "9", "How often does it retry?"]);
+    let (ok, out) = w.hal(&["study", "--steps", "11", "How often does it retry?"]);
     assert!(ok, "{out}");
-    assert!(out.contains("stopped early: all 9 steps are used"), "{out}");
+    assert!(
+        out.contains("stopped early: all 11 steps are used"),
+        "{out}"
+    );
 
     // ctrl+c late in the work: the checked claims are still shown and saved.
     w.seen.lock().unwrap().hang = true;

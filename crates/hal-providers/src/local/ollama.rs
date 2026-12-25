@@ -377,6 +377,9 @@ impl Ollama {
                 o["repeat_penalty"] = json!(r);
             }
         }
+        if req.steady {
+            body["options"]["temperature"] = json!(0.0);
+        }
         body
     }
 

@@ -154,7 +154,7 @@ impl Source {
     }
 
     /// Whether `line` counts pages.
-    fn paged(&self) -> bool {
+    pub fn paged(&self) -> bool {
         self.text
             .lines()
             .take(3)
