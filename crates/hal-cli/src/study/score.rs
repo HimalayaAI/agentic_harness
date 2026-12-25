@@ -301,6 +301,7 @@ fn limits() -> Limits {
         tools: vec![],
         tool_calls: 1,
         papers: false,
+        full_text: false,
         web: false,
         max_usd: 1.0,
         steps: 80,

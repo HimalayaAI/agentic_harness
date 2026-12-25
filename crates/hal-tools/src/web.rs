@@ -309,6 +309,26 @@ impl WebRead {
             .await
     }
 
+    /// The text of a paper's PDF. Publishers hand these over from other sites
+    /// of theirs, so up to three such steps are followed; every address is
+    /// checked as usual.
+    pub async fn read_pdf(&self, url: &str) -> Result<String, String> {
+        let mut url = url.to_string();
+        for _ in 0..4 {
+            let got = tokio::time::timeout(TIME, self.fetch(&url)).await;
+            match got.map_err(|_| format!("no page within {} s", TIME.as_secs()))? {
+                Ok((_, text)) => {
+                    let i = text.find("[page 1]\n").ok_or("that address holds no PDF")?;
+                    let text = &text[i..];
+                    return Ok(text[..text.floor_char_boundary(MAX_WHOLE)].to_string());
+                }
+                Err(Stop::Elsewhere(_, to)) => url = to.to_string(),
+                Err(Stop::Failed(_, why)) => return Err(why),
+            }
+        }
+        Err("it sends HAL from site to site".into())
+    }
+
     async fn fenced(&self, url: &str, cap: impl Fn(&str) -> String) -> ToolOutput {
         let got = tokio::time::timeout(TIME, self.fetch(url))
             .await

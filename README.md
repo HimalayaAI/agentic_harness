@@ -238,7 +238,7 @@ hal study --show ID --report slope.md                                        # a
 ```
 
 - The model turns your question into one or two short searches, without seeing any of your files. The exact words are printed and listed with the answer.
-- `--papers` reads the abstracts of the best matches and up to two full papers per part, from arXiv only. Quotes name the page. Papers marked as retracted are left out, and the answer says so. HAL also looks, in OpenAlex, at what the best paper cites and what cites it; that finds original work a search by words misses.
+- `--papers` reads the abstracts of the best matches and up to two full papers per part, from arXiv only. With `--full-text` it also looks for free copies elsewhere: first in Europe PMC, a public archive for the life sciences (tables included), then at the address OpenAlex gives, often a publisher's; many of those turn programs away. Papers are kept as text in `~/.cache/hal/papers` for a month. Quotes name the page. When a search finds almost nothing, HAL tries once more in other words. Studies of other animals or of machines than you asked about are left out when there are better ones. Papers marked as retracted are left out, and the answer says so. HAL also looks, in OpenAlex, at what the best paper cites and what cites it; that finds original work a search by words misses.
 - `--web` reads the top three pages. Without setup it searches the English Wikipedia only. For the whole web, use your own SearXNG server (its settings must allow the `json` format) or a Brave Search key:
 
   ```toml

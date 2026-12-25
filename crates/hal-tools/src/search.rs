@@ -262,6 +262,85 @@ fn atom(xml: &str) -> Vec<Paper> {
         .collect()
 }
 
+/// How a full text without pages starts.
+pub const FULL_TEXT: &str = "[full text]\n";
+
+/// The full text of an open-access paper from Europe PMC, a public archive
+/// (mostly life sciences) that serves programs. None: it isn't there.
+pub async fn archived(http: &WebRead, paper: &Paper) -> Result<Option<String>, String> {
+    const API: &str = "https://www.ebi.ac.uk/europepmc/webservices/rest";
+    if paper.doi.is_empty() || paper.doi.contains('"') {
+        return Ok(None);
+    }
+    let q = format!("DOI:\"{}\"", paper.doi);
+    let pairs = [
+        ("query", q.as_str()),
+        ("resultType", "lite"),
+        ("format", "json"),
+    ];
+    let found = http
+        .ask_api(&address(&format!("{API}/search"), &pairs), None)
+        .await?;
+    let found: Value = serde_json::from_str(&found).map_err(|_| "Europe PMC sent no JSON")?;
+    let Some(id) = archive_id(&found, &paper.doi) else {
+        return Ok(None);
+    };
+    let u = address(&format!("{API}/{id}/fullTextXML"), &[]);
+    let text = article(&http.ask_api(&u, None).await?);
+    // Some records are only a notice or a scan.
+    Ok((text.len() > 3000).then(|| format!("{FULL_TEXT}{text}")))
+}
+
+fn archive_id(found: &Value, doi: &str) -> Option<String> {
+    let all = found["resultList"]["result"].as_array()?;
+    let r = all.iter().find(|r| {
+        r["isOpenAccess"] == json!("Y")
+            && r["doi"]
+                .as_str()
+                .is_some_and(|d| d.eq_ignore_ascii_case(doi))
+    })?;
+    let id = r["pmcid"].as_str()?;
+    let digits = id.strip_prefix("PMC")?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_string())
+}
+
+/// The body of a JATS article as text: a line per heading, paragraph and
+/// table row.
+fn article(xml: &str) -> String {
+    let re = |p: &str| Regex::new(p).expect("valid");
+    let Some(i) = xml.find("<body") else {
+        return String::new();
+    };
+    let body = &xml[i..];
+    let body = &body[..body.find("</body>").unwrap_or(body.len())];
+    let mut s = re(r"(?s)<\?.*?\?>|<!--.*?-->")
+        .replace_all(body, "")
+        .into_owned();
+    for gone in [
+        "tex-math",
+        "object-id",
+        "supplementary-material",
+        "colgroup",
+    ] {
+        s = re(&format!(
+            r"(?s)<(?:\w+:)?{gone}(?:\s[^>]*[^/])?>.*?</(?:\w+:)?{gone}>"
+        ))
+        .replace_all(&s, " ")
+        .into_owned();
+    }
+    let s = re(r"\s+").replace_all(&s, " ");
+    let s = re(r"</t[dh]>\s*(?:<t[dh]\b)").replace_all(&s, " | <td");
+    let s = re(r"</?(?:p|title|caption|sec|tr|list-item|disp-formula|table-wrap|fig)\b[^>]*>")
+        .replace_all(&s, "\n");
+    let s = re(r"</label>").replace_all(&s, " ");
+    let s = re(r"<[^>]*>").replace_all(&s, "");
+    s.lines()
+        .map(|l| flat(&decode(l)))
+        .filter(|l| !l.trim_matches(['|', ' ']).is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 async fn openalex(http: &WebRead, q: &str, key: Option<&str>) -> Result<Vec<Paper>, String> {
     let fields = "id,doi,title,publication_year,authorships,primary_location,best_oa_location,\
                   abstract_inverted_index,is_retracted,cited_by_count";
@@ -654,6 +733,29 @@ mod tests {
             {"doi": null, "title": "A <i>bad</i> paper", "publication_year": 2008, "authorships": [],
              "primary_location": {"landing_page_url": "https://pmc.example/1", "source": null},
              "best_oa_location": null, "abstract_inverted_index": null, "is_retracted": true, "cited_by_count": 0}]})
+    }
+
+    #[test]
+    fn an_archived_article_becomes_lines() {
+        let xml = r#"<article><front><p>no</p></front><body><sec id="a"><title>Results</title><p>Speed fell
+            by <italic>half</italic> [<xref rid="r1">1</xref>] &amp; more.<?image x?></p><table-wrap><object-id>10.1/t</object-id>
+            <label>Table 1</label><caption><title>Speeds.</title></caption><table><colgroup span="1"><col/></colgroup><thead><tr><th a="b">Slope</th>
+            <th>km/h</th></tr></thead><tbody><tr><td>10%</td><td>3.5</td></tr></tbody></table></table-wrap></sec></body>
+            <back><p>refs</p></back></article>"#;
+        assert_eq!(
+            article(xml),
+            "Results\nSpeed fell by half [1] & more.\nTable 1\nSpeeds.\nSlope | km/h\n10% | 3.5"
+        );
+        assert_eq!(article("<article/>"), "");
+        let found = |id: &str, open: &str| json!({"resultList": {"result": [{"doi": "10.1/A", "pmcid": id, "isOpenAccess": open}]}});
+        assert_eq!(archive_id(&found("PMC12", "Y"), "10.1/a").unwrap(), "PMC12");
+        for (f, doi) in [
+            (found("PMC12", "N"), "10.1/a"),
+            (found("PMC12", "Y"), "10.1/b"),
+            (found("PMC1/../x", "Y"), "10.1/a"),
+        ] {
+            assert!(archive_id(&f, doi).is_none());
+        }
     }
 
     #[test]

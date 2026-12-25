@@ -161,11 +161,17 @@ impl Source {
             .any(|l| hal_tools::pdf::page_of(l).is_some())
     }
 
+    /// Whether a paper's whole text was read, not only its abstract.
+    pub fn in_full(&self) -> bool {
+        self.paged() || self.text.starts_with(hal_tools::search::FULL_TEXT)
+    }
+
     /// "p. 3" or "line 3".
     pub fn place(&self, line: Option<usize>) -> Option<String> {
         match line {
             Some(l) if self.paged() => Some(format!("p. {l}")),
             Some(l) => Some(format!("line {l}")),
+            None if self.kind == "paper" && self.in_full() => Some("full text".into()),
             None if self.kind == "paper" => Some("abstract".into()),
             None => None,
         }
@@ -174,7 +180,7 @@ impl Source {
     pub fn label(&self, line: Option<usize>) -> String {
         let mut s = match line {
             Some(l) if self.paged() => format!("{}, p. {l}", self.origin),
-            None if self.kind == "paper" && !self.paged() => {
+            None if self.kind == "paper" && !self.in_full() => {
                 format!("{}, abstract", self.origin)
             }
             Some(l) => format!("{}:{l}", self.origin),
