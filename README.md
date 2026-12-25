@@ -247,7 +247,8 @@ hal study --show ID --report slope.md                                        # a
   url = "http://127.0.0.1:8888"
   ```
 
-- `--report FILE.md` writes the answer, the quotes, what wasn't established, what was searched, and references with a BibTeX file. Code puts it together from the checked record; no model writes any of it, so it can't invent a reference. "Write a report" in the `/study` panel does the same.
+- `--report FILE.md` writes the answer, the quotes, what wasn't established, what was searched, and references with a BibTeX file. Code puts it together from the checked record; no model writes any of it, so it can't invent a reference. `FILE.docx` makes a Word file and `FILE.html` a web page that prints well. The `/study` panel does the same, and shows how far a running study is.
+- `hal study --show last --source 2` shows source 2 with its quotes in the text around them. `--compare ID ID` lists what a later study found that an earlier one didn't. `--resume ID` goes on with one that broke off or ran out: parts that were finished aren't read again.
 - OpenAlex works without a key, with a small shared daily limit; set `OPENALEX_API_KEY` for your own.
 
 **PDFs** are read with `pdftotext` (package `poppler` or `poppler-utils`) in a sandbox of its own, without network or your files. That needs bubblewrap. `read_file` opens PDFs in the workspace too, and studies search them. Scanned pages have no text and can't be read.

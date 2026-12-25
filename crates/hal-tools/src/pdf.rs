@@ -81,8 +81,105 @@ fn program(name: &str) -> Option<std::path::PathBuf> {
         })
 }
 
-/// The text of each page. Blocks; at most about 20 s.
+/// The text of each page, then the rows of its tables. Blocks; at most
+/// about 40 s.
 pub fn pages(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let text = extract(bytes, &[])?;
+    let mut pages: Vec<String> = text.split('\u{c}').map(plain).collect();
+    while pages.last().is_some_and(|p| p.trim().is_empty()) {
+        pages.pop();
+    }
+    if pages.is_empty() {
+        return Err("the PDF has no text in it (scanned pages?)".into());
+    }
+    // In reading order a table's cells come one by one, and nobody can tell
+    // which belong together. Laid out as printed, its rows are lines.
+    if pages.iter().any(|p| p.contains("Table"))
+        && let Ok(laid) = extract(bytes, &["-layout"])
+    {
+        for (page, laid) in pages.iter_mut().zip(laid.split('\u{c}')) {
+            for t in tables(laid) {
+                page.push_str(&format!("\n{}\n", plain(&t)));
+            }
+        }
+    }
+    Ok(pages)
+}
+
+/// The tables with numbers on a page laid out as printed, a line per row.
+fn tables(page: &str) -> Vec<String> {
+    static GAP: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\s{2,}").expect("valid"));
+    static CAPTION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*Table\s+\w+[.:\s]").expect("valid"));
+    let number = |c: &str| {
+        c.chars().any(|c| c.is_ascii_digit())
+            && c.chars()
+                .all(|c| c.is_ascii_digit() || "+-\u{2212}\u{2013}.,%*()\u{b1}<=/".contains(c))
+    };
+    let cells = |l: &str| -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for c in GAP.split(l.trim()).filter(|c| !c.is_empty()) {
+            // Numbers in narrow columns are one space apart.
+            let mut words: Vec<&str> = c.split(' ').collect();
+            let mut tail = vec![];
+            while words.last().is_some_and(|w| number(w)) {
+                tail.extend(words.pop());
+            }
+            if !words.is_empty() {
+                out.push(words.join(" "));
+            }
+            out.extend(tail.into_iter().rev().map(String::from));
+        }
+        out
+    };
+    let lines: Vec<&str> = page.lines().collect();
+    let mut found = vec![];
+    for (i, l) in lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| CAPTION.is_match(l))
+    {
+        let mut rows: Vec<String> = vec![];
+        let mut head = String::new();
+        let mut other = 0;
+        for l in lines[i + 1..]
+            .iter()
+            .take(60)
+            .filter(|l| !l.trim().is_empty())
+        {
+            if CAPTION.is_match(l) {
+                break;
+            }
+            let c = cells(l);
+            let numbers = c.iter().filter(|c| number(c)).count();
+            // Text of another column next to the table would be read as part
+            // of the row.
+            if numbers >= 2 && c.iter().all(|c| c.chars().count() <= 45) {
+                rows.push(c.join(" | "));
+                other = 0;
+            } else if rows.is_empty() && c.len() >= 2 {
+                head = c.join(" | ");
+            } else {
+                other += 1;
+                if other > 3 {
+                    break;
+                }
+            }
+        }
+        if rows.len() >= 2 {
+            let head = if head.is_empty() {
+                head
+            } else {
+                format!("{head}\n")
+            };
+            found.push(format!("{}\n{head}{}", l.trim(), rows.join("\n")));
+        }
+    }
+    found
+}
+
+fn extract(bytes: &[u8], how: &[&str]) -> Result<String, String> {
     if !is_pdf(bytes) {
         return Err("this isn't a PDF".into());
     }
@@ -102,6 +199,7 @@ pub fn pages(bytes: &[u8]) -> Result<Vec<String>, String> {
         .arg(limit)
         .args(["-k", "1", "20"])
         .arg(tool)
+        .args(how)
         .args(["-enc", "UTF-8", "-q", "-", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -122,15 +220,7 @@ pub fn pages(bytes: &[u8]) -> Result<Vec<String>, String> {
     if out.is_empty() || (!status.success() && (out.len() as u64) < MAX_TEXT) {
         return Err("the PDF can't be read (broken, encrypted or too slow)".into());
     }
-    let text = String::from_utf8_lossy(&out);
-    let mut pages: Vec<String> = text.split('\u{c}').map(plain).collect();
-    while pages.last().is_some_and(|p| p.trim().is_empty()) {
-        pages.pop();
-    }
-    if pages.is_empty() {
-        return Err("the PDF has no text in it (scanned pages?)".into());
-    }
-    Ok(pages)
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// Words split at the end of a line are joined, and typeset letter pairs
@@ -206,6 +296,19 @@ pub fn available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_keeps_its_rows() {
+        let page = "   which is in line with previous findings.\n\n     Table 2. Final model\n                     a        b      c\n    \
+                    Paved road     1.580 -0.00389   -0.00726\n    Off-road (light)  1.443 -0.00731   -0.00965\n\n   Fig 3 shows it.\n";
+        assert_eq!(
+            tables(page),
+            [
+                "Table 2. Final model\na | b | c\nPaved road | 1.580 | -0.00389 | -0.00726\nOff-road (light) | 1.443 | -0.00731 | -0.00965"
+            ]
+        );
+        assert!(tables("Table 2 shows that speed fell.\nIt was slow.").is_empty());
+    }
 
     #[test]
     fn pages_come_out_as_text_and_split_words_are_joined() {

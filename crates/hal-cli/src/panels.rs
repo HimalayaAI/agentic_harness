@@ -165,6 +165,18 @@ impl PanelSource for CliPanels {
 
 impl CliPanels {
     fn apply_study(&self, key: &str, what: &str) -> anyhow::Result<Applied> {
+        if let Some(id) = key.strip_prefix("ask\t") {
+            let what = what.trim();
+            if what.is_empty() {
+                return Ok(Applied::msg("nothing asked".to_string()));
+            }
+            // What is typed here is a question, not flags.
+            let line = format!("--follow {id} {}", what.trim_start_matches('-'));
+            let new = crate::study::start(&line, &self.ws, &self.model)?;
+            return Ok(Applied::msg(format!(
+                "started {new}; its answer appears here"
+            )));
+        }
         let Some(id) = key.strip_prefix("study\t") else {
             anyhow::bail!("unknown change {key}");
         };
@@ -174,10 +186,19 @@ impl CliPanels {
                 crate::study::find(id)?.request_stop()?;
                 format!("stopping {id}; what it has is kept")
             }
-            "write a report" => {
+            "go on with it" => {
+                crate::study::resume(id)?;
+                format!("going on with {id}")
+            }
+            "write a report" | "as a Word file" | "as a web page" => {
+                let ext = match what {
+                    "as a Word file" => "docx",
+                    "as a web page" => "html",
+                    _ => "md",
+                };
                 let (md, bib) = crate::study::report::write(
                     &crate::study::find(id)?,
-                    &self.ws.join(format!("study-{id}.md")),
+                    &self.ws.join(format!("study-{id}.{ext}")),
                 )?;
                 format!("wrote {} and {}", md.display(), bib.display())
             }
@@ -210,7 +231,9 @@ impl CliPanels {
             let mut s =
                 Section::new(st.question.clone()).note(format!("{} · {}", st.started, st.id));
             s = s.kv("status", format!("{status} {}", st.now), tone);
-            if !running {
+            if running {
+                s = s.kv("progress", st.progress(), Tone::Normal);
+            } else {
                 for l in crate::study::lines(st) {
                     s = s.kv("", l, Tone::Normal);
                 }
@@ -224,14 +247,31 @@ impl CliPanels {
                     ),
                 ]
             } else {
-                vec![
+                let mut v = vec![];
+                if status != "finished" {
+                    v.push(item("go on with it", None));
+                }
+                v.extend([
                     item("write a report", None),
+                    item("as a Word file", None),
+                    item("as a web page", None),
                     item(
                         "forget it",
                         Some("Delete this study's record? A saved finding stays.".into()),
                     ),
-                ]
+                ]);
+                v
             };
+            if !running && status != "failed" {
+                s = s.row_with(
+                    vec![cell("› ask something more", Tone::Accent)],
+                    hal_tui::panels::Control::Text {
+                        key: format!("ask\t{}", st.id),
+                        value: String::new(),
+                        hint: "a question; the papers and pages it read are used again".into(),
+                    },
+                );
+            }
             sections.push(s.row_with(
                 vec![cell("› actions", Tone::Accent)],
                 hal_tui::panels::Control::Menu {
@@ -251,8 +291,12 @@ impl CliPanels {
                     "search papers too (--web: the web)",
                 ),
                 hint(
-                    "/study --follow last <question>",
-                    "ask something more about the newest one",
+                    "hal study --show last --source 2",
+                    "source 2 of the newest one, its quotes in place",
+                ),
+                hint(
+                    "hal study --compare ID ID",
+                    "what a later study found that an earlier one didn't",
                 ),
                 hint(
                     "hal study --help",

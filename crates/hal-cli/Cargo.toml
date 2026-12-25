@@ -37,6 +37,8 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 uuid = { version = "1.29.3", features = ["v4", "v7"] }
 regex = "1"
 toml_edit = "0.25"
+# A Word file is a zip file, which needs checksums.
+crc32fast = "1.5"
 
 [dev-dependencies]
 minisign = "0.10.0"

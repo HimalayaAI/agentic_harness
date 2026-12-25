@@ -30,7 +30,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+mod doc;
 mod library;
+mod look;
 pub mod report;
 mod score;
 
@@ -180,9 +182,19 @@ pub struct StudyArgs {
     /// Write it as a document with references: FILE.md and FILE.bib.
     #[arg(long, value_name = "FILE")]
     report: Option<PathBuf>,
-    /// Show a study again.
+    /// Show a study again: its ID, or `last`.
     #[arg(long, value_name = "ID", conflicts_with = "question")]
     show: Option<String>,
+    /// With --show: source number N, with each quote in the text around it.
+    #[arg(long, value_name = "N", requires = "show")]
+    source: Option<usize>,
+    /// Go on with a study that broke off or ran out: its ID, or `last`. It
+    /// gets --steps, --minutes and --max-usd anew.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["question", "show", "follow"])]
+    resume: Option<String>,
+    /// What a later study found that an earlier one didn't, and the other way.
+    #[arg(long, value_names = ["ID", "ID"], num_args = 2, conflicts_with_all = ["question", "show", "resume"])]
+    compare: Option<Vec<String>>,
     /// Do the work of a study that was set up already (used by /study).
     #[arg(long, value_name = "ID", hide = true, conflicts_with = "question")]
     run: Option<String>,
@@ -282,6 +294,9 @@ pub struct Study {
     /// Files the study before used; they may have changed.
     #[serde(default)]
     again: Vec<String>,
+    /// How many parts are read and checked: resuming starts after them.
+    #[serde(default)]
+    done: usize,
     /// A question with a known answer (`--score`): nothing is saved, and
     /// nothing saved is looked at.
     #[serde(skip)]
@@ -413,6 +428,7 @@ impl Study {
             before: String::new(),
             typed: String::new(),
             again: vec![],
+            done: 0,
             trial: false,
             sources: vec![],
         };
@@ -695,20 +711,29 @@ impl Study {
     /// The answer: short first, then claims with their sources, then what
     /// stayed open.
     pub fn report(&self) -> Vec<String> {
+        self.told().0
+    }
+
+    /// The same, and the quotes behind each source number.
+    fn told(&self) -> (Vec<String>, Vec<Vec<&Cite>>) {
         // Numbered in the order they are first cited.
         let mut labels: Vec<String> = vec![];
-        let mut cite = |c: &Cite| -> usize {
+        let mut quotes: Vec<Vec<&Cite>> = vec![];
+        let mut cite = |c| -> usize {
+            let c: &Cite = c;
             let l = match self.source(&c.source) {
                 Some(s) => clean(&s.label(c.line)),
                 None => c.source.clone(),
             };
-            match labels.iter().position(|x| *x == l) {
-                Some(i) => i + 1,
-                None => {
-                    labels.push(l);
-                    labels.len()
-                }
+            let i = labels.iter().position(|x| *x == l).unwrap_or_else(|| {
+                labels.push(l);
+                quotes.push(vec![]);
+                labels.len() - 1
+            });
+            if !quotes[i].iter().any(|o| o.quote == c.quote) {
+                quotes[i].push(c);
             }
+            i + 1
         };
         let marks = |n: Vec<usize>| {
             let mut n = n;
@@ -820,9 +845,62 @@ impl Study {
             out.extend(open.iter().map(|p| format!("- {p}")));
             if self.status == Status::Stopped {
                 out.push(format!("- stopped early: {}", self.now));
+                out.push(format!("- to go on: hal study --resume {}", self.id));
             }
         }
-        out
+        (out, quotes)
+    }
+
+    /// How far a running study is.
+    pub fn progress(&self) -> String {
+        let mut l = vec![];
+        let n = self.parts.len();
+        if n > 1 {
+            l.push(format!("part {} of {n}", (self.done + 1).min(n)));
+        }
+        l.push(format!("{} sources", self.sources.len()));
+        if !self.claims.is_empty() {
+            l.push(format!("{} claims", self.claims.len()));
+        }
+        l.push(format!(
+            "{} of at most {} model calls",
+            self.steps, self.limits.steps
+        ));
+        let since = chrono::NaiveDateTime::parse_from_str(&self.started, "%Y-%m-%d %H:%M");
+        if let Ok(t) = since {
+            let gone = (chrono::Local::now().naive_local() - t)
+                .num_minutes()
+                .max(0);
+            let left = (self.limits.minutes as i64 - gone).max(0);
+            l.push(format!("at most {left} min left"));
+        }
+        l.join(" \u{b7} ")
+    }
+
+    /// Make one that ended early ready to go on after the parts it finished,
+    /// with these limits, or its own where they were higher.
+    fn reopen(mut self, l: &Limits) -> Result<Self> {
+        match self.status() {
+            "running" => bail!("{} is still running", self.id),
+            "finished" => bail!("{} is finished; ask more with --follow {0}", self.id),
+            _ => {}
+        }
+        // A part that broke off is done again; its sources are kept.
+        let done = self.done;
+        self.claims.retain(|c| c.part < done);
+        self.conflicts.clear();
+        self.answer.clear();
+        self.limits.steps = self.steps + self.limits.steps.max(l.steps);
+        self.limits.max_usd = self.cost_usd + self.limits.max_usd.max(l.max_usd);
+        self.limits.minutes = self.limits.minutes.max(l.minutes);
+        self.started = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+        (self.status, self.now) = (Status::Running, "going on".into());
+        let stop = self.dir.join("stop");
+        if stop.exists() {
+            std::fs::remove_file(stop)?;
+        }
+        self.save()?;
+        Ok(self)
     }
 
     fn footer(&self) -> String {
@@ -868,6 +946,8 @@ struct Worker {
     concluding: bool,
     /// The files HAL opened itself for this part.
     opened: Vec<String>,
+    /// The model failed.
+    broken: bool,
     /// When arXiv was last asked; it wants pauses.
     asked: Option<tokio::time::Instant>,
 }
@@ -883,6 +963,24 @@ fn room_of(a: &Agent) -> usize {
     window.map_or(40_000, |t| {
         ((t as usize * 2).saturating_sub(1500)).clamp(2_500, 40_000)
     })
+}
+
+/// What went wrong with the model, and what to do about it.
+fn trouble(e: &hal_providers::ProviderError, url: Option<&str>) -> String {
+    use hal_providers::ErrorKind::*;
+    let url = url.unwrap_or("its address");
+    match e.kind {
+        Network if url.contains("127.0.0.1") || url.contains("localhost") => format!(
+            "nothing answers at {url}; is the model server running? For Ollama: `ollama serve`"
+        ),
+        Network => format!("{url} can't be reached; is this machine online?"),
+        StreamBroken => format!(
+            "the model at {url} stopped in the middle of an answer ({})",
+            e.message
+        ),
+        Auth => format!("{url} doesn't accept the key ({})", e.message),
+        _ => format!("the model call failed: {}", e.message),
+    }
 }
 
 /// The study ends here and keeps what it has.
@@ -980,6 +1078,7 @@ impl Worker {
             room,
             until,
             opened: vec![],
+            broken: false,
             asked: None,
             concluding: false,
         })
@@ -1036,7 +1135,10 @@ impl Worker {
             t = retry::send_with_retry(provider.as_ref(), &req, &sink, tries) => t,
             _ = self.cancel.cancelled() => return Err(Ended(self.why.lock().unwrap().clone())),
         };
-        let turn = turn.map_err(|e| Ended(format!("the model call failed: {e}")))?;
+        let turn = turn.map_err(|e| {
+            self.broken = true;
+            Ended(trouble(&e, provider.base_url()))
+        })?;
         self.s.cost_usd += pricing::cost_usd(&turn.model, &turn.usage);
         Ok(turn.message.text())
     }
@@ -2012,11 +2114,13 @@ impl Worker {
     }
 
     async fn find_out(&mut self) -> Result<(), Ended> {
-        self.split().await?;
+        if self.s.parts.is_empty() {
+            self.split().await?;
+        }
         self.read_again().await;
         self.named_pages().await;
         self.s.sources = self.rec.lock().unwrap().sources.clone();
-        for part in 0..self.s.parts.len() {
+        for part in self.s.done..self.s.parts.len() {
             self.gather(part).await?;
             let claims = self.claims(part).await;
             if claims.is_err() && !self.cancel.is_cancelled() {
@@ -2026,6 +2130,7 @@ impl Worker {
             }
             claims?;
             self.check(part).await?;
+            self.s.done = part + 1;
         }
         Ok(())
     }
@@ -2465,10 +2570,13 @@ async fn run_here(mut s: Study) -> Result<Study> {
     s = match Worker::new(s, cancel, why).await {
         Ok(mut w) => {
             let end = w.work().await;
+            // "No source answers this" would be wrong: nobody looked.
+            let nothing = w.broken && w.s.claims.is_empty();
             let mut s = w.s;
             s.sources = w.rec.lock().unwrap().sources.clone();
             (s.status, s.now) = match end {
                 Ok(()) => (Status::Finished, String::new()),
+                Err(Ended(why)) if nothing => (Status::Failed, why),
                 Err(Ended(why)) => (Status::Stopped, why),
             };
             s
@@ -2506,7 +2614,7 @@ pub fn all() -> Vec<Study> {
 pub fn find(id: &str) -> Result<Study> {
     all()
         .into_iter()
-        .find(|s| s.id == id)
+        .find(|s| s.id == id || id == "last")
         .with_context(|| format!("no study {id} (`hal study` lists them)"))
 }
 
@@ -2518,10 +2626,20 @@ pub fn forget(id: &str) -> Result<()> {
     Ok(std::fs::remove_dir_all(&s.dir)?)
 }
 
+/// A line of the result. `hal study | head` closes the pipe early; that is
+/// no reason to crash.
+fn print(l: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout(), "{l}");
+}
+
 /// The whole result as text.
 pub fn lines(s: &Study) -> Vec<String> {
     if s.status == Status::Failed {
-        return vec![format!("the study failed: {}", s.now)];
+        return vec![
+            format!("the study failed: {}", s.now),
+            format!("to go on: hal study --resume {}", s.id),
+        ];
     }
     let mut v = s.report();
     if !s.typed.is_empty() {
@@ -2545,6 +2663,26 @@ pub async fn cli(cmd: StudyArgs, args: &RunArgs) -> Result<i32> {
         // Said before the work, not after it.
         report::free(p)?;
     }
+    if let Some(ids) = &cmd.compare {
+        for l in look::compare(&find(&ids[0])?, &find(&ids[1])?) {
+            print(&l);
+        }
+        return Ok(0);
+    }
+    if let (Some(id), Some(n)) = (&cmd.show, cmd.source) {
+        for l in look::source(&find(id)?, n)? {
+            print(&l);
+        }
+        return Ok(0);
+    }
+    if let Some(id) = &cmd.resume {
+        let s = run_here(find(id)?.reopen(&cmd.limits)?).await?;
+        if s.status != Status::Failed {
+            print(&format!("{}\n", s.question));
+        }
+        lines(&s).iter().for_each(|l| print(l));
+        return Ok(i32::from(s.status == Status::Failed));
+    }
     let s = match (&cmd.question, &cmd.show, &cmd.run) {
         (Some(q), _, _) => {
             let s = Study::create(&root()?, args, q, cmd.limits)?.with_more(&cmd.more)?;
@@ -2558,12 +2696,12 @@ pub async fn cli(cmd: StudyArgs, args: &RunArgs) -> Result<i32> {
                 println!("no studies yet: hal study \"<question>\"");
             }
             for s in all {
-                println!(
+                print(&format!(
                     "{}  {:<13} {}",
                     s.id,
                     s.status(),
                     crate::eco::trunc(&s.question, 100)
-                );
+                ));
             }
             return Ok(0);
         }
@@ -2572,16 +2710,16 @@ pub async fn cli(cmd: StudyArgs, args: &RunArgs) -> Result<i32> {
         eprintln!("hal: {}", lines(&s).join("\n"));
         return Ok(1);
     }
-    println!(
+    print(&format!(
         "{}\n",
         if s.typed.is_empty() {
             &s.question
         } else {
             &s.typed
         }
-    );
+    ));
     for l in lines(&s) {
-        println!("{l}");
+        print(&l);
     }
     if let Some(p) = &cmd.report {
         let (md, bib) = report::write(&s, p)?;
@@ -2638,7 +2776,6 @@ fn parse_line(line: &str) -> Result<Line> {
 
 /// Start a study in a process of its own, which outlives this one.
 pub fn start(line: &str, ws: &Path, model: &ModelArgs) -> Result<String> {
-    use std::os::unix::process::CommandExt;
     let l = parse_line(line)?;
     let args = RunArgs {
         cwd: Some(ws.to_path_buf()),
@@ -2646,6 +2783,17 @@ pub fn start(line: &str, ws: &Path, model: &ModelArgs) -> Result<String> {
         ..model.run_args()
     };
     let s = Study::create(&root()?, &args, &l.question, l.limits)?.with_more(&l.more)?;
+    in_background(&s)?;
+    Ok(s.id)
+}
+
+/// Go on with one in the background.
+pub fn resume(id: &str) -> Result<()> {
+    in_background(&find(id)?.reopen(&parse_line("-")?.limits)?)
+}
+
+fn in_background(s: &Study) -> Result<()> {
+    use std::os::unix::process::CommandExt;
     let log = std::fs::File::create(s.dir.join("log.txt"))?;
     let exe = std::env::current_exe()?;
     // A test's own program isn't hal.
@@ -2653,14 +2801,14 @@ pub fn start(line: &str, ws: &Path, model: &ModelArgs) -> Result<String> {
     let exe = std::env::var_os("HAL_TEST_BIN").map_or(exe, PathBuf::from);
     let mut c = std::process::Command::new(exe)
         .args(["study", "--run", &s.id])
-        .current_dir(ws)
+        .current_dir(&s.ws)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
         .process_group(0)
         .spawn()?;
     std::thread::spawn(move || c.wait());
-    Ok(s.id)
+    Ok(())
 }
 
 /// Wait for a study started here.
@@ -2676,7 +2824,7 @@ pub async fn wait(id: &str) -> Vec<String> {
                 "interrupted" if idle < 10 => idle += 1,
                 "interrupted" => {
                     return vec![format!(
-                        "the study's process ended early; see {}",
+                        "the study's process ended early; hal study --resume {id} goes on from there (log: {})",
                         s.dir.join("log.txt").display()
                     )];
                 }

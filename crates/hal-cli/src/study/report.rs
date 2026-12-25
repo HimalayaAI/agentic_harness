@@ -2,7 +2,7 @@
 //! papers, pages and files it cites. Put together by code from the checked
 //! record; no model writes any of it, so it can't invent a reference.
 
-use super::{Cite, Claim, Study, Verdict, clean, plain};
+use super::{Cite, Claim, Study, Verdict, clean, doc, plain};
 use crate::evidence::Source;
 use anyhow::{Context, Result, bail};
 use hal_tools::search::family;
@@ -332,9 +332,18 @@ pub fn both(s: &Study) -> (String, String) {
     (out, bib.join("\n"))
 }
 
-/// The two files for `path`, neither of which may exist.
+/// The two files for `path`, neither of which may exist. `.docx` and `.html`
+/// are written as such, anything else as Markdown.
 pub fn free(path: &Path) -> Result<(PathBuf, PathBuf)> {
-    let md = path.with_extension("md");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let md = path.with_extension(match ext.to_ascii_lowercase().as_str() {
+        "docx" => "docx",
+        "html" | "htm" => "html",
+        "pdf" => bail!(
+            "HAL doesn't write PDF itself: write FILE.html or FILE.docx and print that to PDF"
+        ),
+        _ => "md",
+    });
     let bib = path.with_extension("bib");
     if let Some(p) = [&md, &bib].into_iter().find(|p| p.exists()) {
         bail!("{} exists already; name another file", p.display());
@@ -346,9 +355,14 @@ pub fn free(path: &Path) -> Result<(PathBuf, PathBuf)> {
 pub fn write(s: &Study, path: &Path) -> Result<(PathBuf, PathBuf)> {
     let (md, bib) = free(path)?;
     let (text, refs) = both(s);
-    for (p, t) in [(&md, text), (&bib, refs)] {
+    let text = match md.extension().and_then(|e| e.to_str()) {
+        Some("docx") => doc::docx(&text)?,
+        Some("html") => doc::html(&text).into_bytes(),
+        _ => text.into_bytes(),
+    };
+    for (p, t) in [(&md, text), (&bib, refs.into_bytes())] {
         std::fs::File::create_new(p)
-            .and_then(|mut f| f.write_all(t.as_bytes()))
+            .and_then(|mut f| f.write_all(&t))
             .with_context(|| format!("can't write {}", p.display()))?;
     }
     Ok((md, bib))

@@ -519,6 +519,20 @@ async fn a_study_that_runs_out_keeps_and_labels_what_it_has() {
         out.contains("stopped early: all 11 steps are used"),
         "{out}"
     );
+    assert!(out.contains("hal study --resume "), "{out}");
+    // It goes on with fresh limits, and then there is nothing to go on with.
+    let (ok, out) = w.hal(&["study", "--resume", "last"]);
+    assert!(
+        ok && under(&out, "Claims, each with").contains("[1]"),
+        "{out}"
+    );
+    let (ok, out) = w.hal(&["study", "--show", "last", "--source", "1"]);
+    assert!(
+        ok && out.contains("Quoted for: ") && out.contains("[["),
+        "{out}"
+    );
+    let (ok, out) = w.hal(&["study", "--compare", "last", "last"]);
+    assert!(ok && !out.contains("Only now"), "{out}");
 
     // ctrl+c late in the work: the checked claims are still shown and saved.
     w.seen.lock().unwrap().hang = true;
