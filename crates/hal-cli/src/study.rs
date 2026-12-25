@@ -176,6 +176,10 @@ pub struct StudyArgs {
     /// With --score: ask everything this many times.
     #[arg(long, default_value_t = 1, requires = "score", value_parser = clap::value_parser!(u32).range(1..=20))]
     times: u32,
+    /// With --score: fail (exit code 1) if fewer than this percentage of the
+    /// questions come out all right. For automatic checks.
+    #[arg(long, value_name = "PERCENT", requires = "score", value_parser = clap::value_parser!(u32).range(1..=100))]
+    min: Option<u32>,
     /// With --score: only the checker's part, or only the questions.
     #[arg(long, requires = "score", value_parser = ["checks", "questions"])]
     only: Option<String>,
@@ -1889,6 +1893,7 @@ impl Worker {
                             .filter_map(|q| Some(self.s.source(&q.source)?.origin.as_str())),
                     );
                     sibling(&self.s.question, &c.text, &texts)
+                        .or_else(|| miscredited(&c.text, &texts))
                 });
                 let (v, why) = match silent {
                     // Don't leave this to a small model.
@@ -2312,6 +2317,23 @@ fn best<T>(all: Vec<T>, about: &str, n: usize, text: impl Fn(&T) -> String) -> V
         .collect();
     v.sort_by_key(|(k, _)| std::cmp::Reverse(*k));
     v.into_iter().take(n).map(|(_, t)| t).collect()
+}
+
+/// Authors a claim credits ("Wood et al.", "Wood (2023)") that neither its
+/// passages nor their sources name: the fact is somebody else's.
+fn miscredited(claim: &str, texts: &[&str]) -> Option<String> {
+    static NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(\p{Lu}[\p{L}'\u{2019}-]+)(?:\s+et\s+al\b|,?\s+\((?:18|19|20)\d\d[a-z]?\))",
+        )
+        .expect("valid")
+    });
+    NAME.captures_iter(claim)
+        .map(|c| c[1].to_string())
+        .find(|n| {
+            let n = n.to_lowercase();
+            !texts.iter().any(|t| t.to_lowercase().contains(&n))
+        })
 }
 
 /// Whether a paper studied other beings or machines than the question names.
@@ -3094,6 +3116,17 @@ mod tests {
         assert_eq!(read_queries(Some(&v), &tried), ["walking pace", "slope"]);
         assert!(read_queries(None, &tried).is_empty());
         assert!(is_code("SPEED = 5.0 # km per hour on the flat"));
+        let own = ["estimate.py", "SPEED = 5.0 # km per hour"];
+        let wood = ["Wood et al. (2023), Improved prediction", "a is 1.580"];
+        for c in [
+            "The model by Wood et al. uses 5.0 km/h.",
+            "Wood (2023) uses 5.0.",
+        ] {
+            assert_eq!(miscredited(c, &own).as_deref(), Some("Wood"));
+            assert_eq!(miscredited(c, &wood), None);
+        }
+        assert_eq!(miscredited("The limit (2023) was raised.", &own), None);
+        assert_eq!(miscredited("Speed is 5.0 km per hour.", &own), None);
         assert!(is_code("return 60 * km / SPEED"));
         assert!(!is_code("Speed fell on slopes (p = 0.03)."));
     }

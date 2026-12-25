@@ -1859,6 +1859,7 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
+ "crc32fast",
  "crossterm",
  "dirs",
  "futures",

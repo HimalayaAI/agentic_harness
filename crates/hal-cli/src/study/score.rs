@@ -491,6 +491,16 @@ pub(super) async fn run(file: Option<&Path>, cmd: &StudyArgs, args: &RunArgs) ->
         .append(true)
         .open(&path)?;
     writeln!(f, "{}", serde_json::to_string(&row)?)?;
+    if let Some(min) = cmd.min {
+        let t = &row.tally;
+        if t.cases == 0 || t.passed * 100 < min * t.cases {
+            eprintln!(
+                "hal: {} of {} questions came out right; --min asks for {min}%",
+                t.passed, t.cases
+            );
+            return Ok(1);
+        }
+    }
     Ok(0)
 }
 
