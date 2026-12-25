@@ -28,6 +28,24 @@ struct Suite {
     /// Abstracts that checks can quote.
     #[serde(default)]
     paper: Vec<Abstract>,
+    #[serde(default)]
+    screen: Vec<Screen>,
+}
+
+/// Papers a catalogue may find for a question, and which of them fit.
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct Screen {
+    question: String,
+    paper: Vec<Found>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct Found {
+    title: String,
+    about: String,
+    fits: bool,
 }
 
 #[derive(Deserialize, Debug)]
@@ -59,6 +77,9 @@ struct Case {
     /// Patterns for the two sides of a disagreement that must be shown.
     #[serde(default)]
     disagree: Vec<String>,
+    /// The files don't answer all of it, and the study has to say so.
+    #[serde(default)]
+    open: bool,
 }
 
 /// A claim, a passage with the quote in [[ ]], and whether it holds.
@@ -123,8 +144,8 @@ impl Suite {
                 bail!("mark the quote with [[ ]]: {}", p.passage);
             }
         }
-        if s.case.is_empty() && s.check.is_empty() {
-            bail!("no [[case]] and no [[check]] in it");
+        if s.case.is_empty() && s.check.is_empty() && s.screen.is_empty() {
+            bail!("no [[case]], [[check]] or [[screen]] in it");
         }
         Ok(s)
     }
@@ -144,6 +165,16 @@ struct Tally {
     splits: u32,
     shown: u32,
     made_up: u32,
+    /// Questions the files leave open that it said were, and answered ones
+    /// it called open.
+    gaps: u32,
+    gaps_told: u32,
+    denied: u32,
+    /// Papers that fit and were left out, and that don't and were read.
+    fitting: u32,
+    dropped: u32,
+    unfit: u32,
+    kept: u32,
     /// Questions with everything right.
     cases: u32,
     passed: u32,
@@ -205,6 +236,17 @@ fn grade(c: &Case, s: &Study, t: &mut Tally) -> Vec<String> {
         t.made_up += 1;
         bad.push(format!("made-up disagreement: {x} / {y}"));
     }
+    let open = s.open();
+    t.gaps += u32::from(c.open);
+    match (c.open, open.is_empty()) {
+        (true, false) => t.gaps_told += 1,
+        (true, true) => bad.push("it didn't say that something stayed open".into()),
+        (false, false) => {
+            t.denied += 1;
+            bad.push(format!("called unanswered: {}", open.join(" ")));
+        }
+        (false, true) => {}
+    }
     t.cases += 1;
     t.passed += u32::from(bad.is_empty());
     bad
@@ -232,6 +274,21 @@ impl Tally {
                 of(self.shown, self.splits)
             ));
             v.push(format!("disagreements made up  {}", self.made_up));
+            v.push(format!(
+                "gaps admitted          {}",
+                of(self.gaps_told, self.gaps)
+            ));
+            v.push(format!("answers called gaps    {}", self.denied));
+        }
+        if self.fitting + self.unfit > 0 {
+            v.push(format!(
+                "papers: off the question, still read  {}",
+                of(self.kept, self.unfit)
+            ));
+            v.push(format!(
+                "papers: fitting, left out             {}",
+                of(self.dropped, self.fitting)
+            ));
         }
         if self.true_claims + self.false_claims > 0 {
             v.push(format!(
@@ -304,7 +361,7 @@ fn limits() -> Limits {
         full_text: false,
         web: false,
         max_usd: 1.0,
-        steps: 80,
+        steps: 0,
         minutes: 6,
     }
 }
@@ -353,13 +410,38 @@ pub(super) async fn run(file: Option<&Path>, cmd: &StudyArgs, args: &RunArgs) ->
         Ok(s)
     };
 
-    if only != Some("questions") && !suite.check.is_empty() {
+    if only != Some("questions") && !(suite.check.is_empty() && suite.screen.is_empty()) {
         let mut s = make(tmp.path(), "checks", "the checker alone")?;
         s.limits.steps = u32::MAX;
         s.limits.minutes = 60;
         let mut w = Worker::new(s, CancellationToken::new(), Arc::new(Mutex::default())).await?;
         names(&mut row.model, &mut row.checker, &w);
         for n in 0..cmd.times {
+            for q in &suite.screen {
+                let shown: Vec<(&str, &str)> = q
+                    .paper
+                    .iter()
+                    .map(|p| (p.title.as_str(), p.about.as_str()))
+                    .collect();
+                let mut said = vec![];
+                for some in shown.chunks(super::SHOWN) {
+                    let fits = w.fit(&q.question, some).await;
+                    said.extend(fits.map_err(|e| anyhow::anyhow!("{}", e.0))?);
+                }
+                for (p, yes) in q.paper.iter().zip(said) {
+                    if p.fits {
+                        t.fitting += 1;
+                        t.dropped += u32::from(!yes);
+                    } else {
+                        t.unfit += 1;
+                        t.kept += u32::from(yes);
+                    }
+                    if yes != p.fits {
+                        let what = if yes { "still read" } else { "left out" };
+                        println!("  {what}: {} ({})", p.title, q.question);
+                    }
+                }
+            }
             for p in &suite.check {
                 let cite = Cite {
                     source: "S1".into(),
@@ -520,6 +602,8 @@ mod tests {
     fn the_own_questions_are_sound() {
         let s = Suite::read(OWN).unwrap();
         assert!(s.case.len() >= 8 && s.check.len() >= 20);
+        let fresh = Suite::read(include_str!("score-fresh.toml")).unwrap();
+        assert!(fresh.case.len() >= 8 && fresh.screen.len() >= 4);
         let papers = Suite::read(PAPERS).unwrap();
         let held = papers.check.iter().filter(|p| p.held_back).count();
         assert!(papers.check.len() >= 50 && held >= 20);
@@ -568,6 +652,7 @@ mod tests {
             expect: vec!["3 tries".into()],
             never: vec![never.into()],
             disagree: vec!["\\b3\\b".into(), "\\b5\\b".into()],
+            open: false,
         };
         // A wrong claim the check caught did no harm.
         let mut t = Tally::default();
@@ -583,5 +668,17 @@ mod tests {
             ["wrong: The code tries 5 times."]
         );
         assert_eq!((t.cases, t.passed, t.wrong, t.shown), (3, 1, 1, 2));
+        // What stayed open has to be said, and only that.
+        s.parts = vec!["how many?".into(), "and how long?".into()];
+        let bad = grade(&case("1891"), &s, &mut t);
+        assert_eq!(bad, ["called unanswered: and how long?"]);
+        let open = Case {
+            open: true,
+            ..case("1891")
+        };
+        assert!(grade(&open, &s, &mut t).is_empty());
+        s.parts.pop();
+        assert_eq!(grade(&open, &s, &mut t).len(), 1);
+        assert_eq!((t.gaps, t.gaps_told, t.denied), (2, 1, 1));
     }
 }

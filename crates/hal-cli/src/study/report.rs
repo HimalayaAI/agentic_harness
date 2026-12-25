@@ -228,9 +228,15 @@ pub fn both(s: &Study) -> (String, String) {
     } else if s.answer.is_empty() {
         out.push_str("No short answer held up. These are the claims the sources support.\n");
     }
+    if let Some(l) = s.no_answer() {
+        out.push_str(&format!("{l}\n\n"));
+    }
     for (text, on) in &s.answer {
         let cites: Vec<Cite> = on.iter().flat_map(|i| s.claims[*i].cites.clone()).collect();
         out.push_str(&format!("{} {}\n", md(text), r.marks(&cites)));
+    }
+    if let Some(l) = s.partly().filter(|_| !supported.is_empty()) {
+        out.push_str(&format!("\n{}\n", md(&l)));
     }
     if !supported.is_empty()
         && let Some(t) = s.rests_on()

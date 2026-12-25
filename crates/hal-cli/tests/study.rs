@@ -196,6 +196,14 @@ fn answer(req: &Value, seen: &Mutex<Seen>) -> String {
             r#"{"thing": "tries", "clash": true}"#
         });
     }
+    if system.contains("got one statement as the reply") {
+        assert!(user.contains("Statement: The code allows five") && !user.contains("[["));
+        return say(if user.contains("Question: Who") {
+            r#"{"asked": "a person", "gives": "a number", "kind": "other thing"}"#
+        } else {
+            r#"{"asked": "a number", "gives": "a number", "kind": "answer"}"#
+        });
+    }
     assert!(system.contains("You answer a question"), "{system}");
     assert!(user.contains("Claims 1 and 2 disagree"));
     say(
@@ -311,6 +319,7 @@ async fn only_checked_quotes_become_sources() {
         "{out}"
     );
     assert!(!out.contains("well known") && !out.contains("Everybody"));
+    assert!(out.contains("\nNot answered: Who chose it?\n"), "{out}");
     let claims = under(&out, "Claims, each with");
     assert!(
         claims.contains("- The code retries five times. [1]"),
