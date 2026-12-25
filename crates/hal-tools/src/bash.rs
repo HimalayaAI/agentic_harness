@@ -113,9 +113,7 @@ impl Tool for Bash {
             Err(_) => {
                 if let Some(pid) = child.id() {
                     // Kill the whole process group so children don't linger.
-                    let _ = std::process::Command::new("kill")
-                        .args(["-9", &format!("-{pid}")])
-                        .status();
+                    kill_group(pid);
                 }
                 let _ = child.kill().await;
                 (vec![], vec![], -1, true)
@@ -221,6 +219,18 @@ fn missing_command_hint(stderr: &str) -> Option<String> {
     })
 }
 
+/// Asks the kernel, never the `kill` program: the one in Ubuntu 24.04 (procps
+/// 4.0.4) reads `kill -9 -12345` as `kill -9 -1`, which ends everything the
+/// user is running.
+fn kill_group(leader: u32) {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    // 0 and 1 would mean HAL's own group and every process.
+    let group = i32::try_from(leader).ok().filter(|p| *p > 1);
+    if let Some(group) = group.and_then(Pid::from_raw) {
+        let _ = kill_process_group(group, Signal::KILL);
+    }
+}
+
 fn first_line(s: &str) -> String {
     let l = s.lines().next().unwrap_or("");
     if s.lines().count() > 1 {
@@ -255,6 +265,36 @@ mod tests {
             .run(json!({"command":"sleep 5","timeout_ms":1000}), &ctx)
             .await;
         assert!(r.is_error && r.text.contains("TIMEOUT"), "{}", r.text);
+    }
+
+    #[test]
+    fn only_the_group_is_killed() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let sh = |script: &str| {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", script])
+                .process_group(0)
+                .stdout(Stdio::piped());
+            c.spawn().unwrap()
+        };
+        let mut other = sh("sleep 30");
+        // The sleep holds stdout open: reading to the end waits for it too.
+        let mut group = sh("sleep 30 & wait");
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        kill_group(group.id());
+        let mut left = String::new();
+        std::io::Read::read_to_string(group.stdout.as_mut().unwrap(), &mut left).unwrap();
+        assert_eq!(group.wait().unwrap().signal(), Some(9));
+        assert!(started.elapsed() < Duration::from_secs(10), "its child too");
+        assert!(
+            other.try_wait().unwrap().is_none(),
+            "a bystander was killed"
+        );
+        kill_group(0);
+        kill_group(1);
+        kill_group(other.id());
+        other.wait().unwrap();
     }
 
     #[test]

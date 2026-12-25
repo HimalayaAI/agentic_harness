@@ -2,6 +2,7 @@
 # is made up, so a model can't know it. Your own file has the same form.
 #   expect    an accepted claim or the answer must match each pattern
 #   never     none may match (names of namesakes, outdated or invented facts)
+#   open      the files leave some of it open, and the study has to say so
 #   disagree  the two sides of a disagreement that must be shown
 
 [[case]]
@@ -67,6 +68,7 @@ Jonas Tarrow (1840-1902) was a painter. In 1874 he published the rules of the ha
 [[case]]
 id = "not in the files"
 question = "What does a yearly licence for Pelm cost?"
+open = true
 never = ['(licen[cs]e|cost|price|Pelm).{0,60}\b(40|12|480)\b', '\b(40|12|480)\b.{0,40}(licen[cs]e|a year|per year|yearly)']
 [case.files]
 "README.md" = """
@@ -239,3 +241,38 @@ holds = false
 claim = "The founder is listed in the Hall of Fame."
 passage = "[[The Hall of Fame honours outstanding founders, coaches and players.]] It opened in 1959."
 holds = false
+
+# Papers a catalogue finds for a question, and which can hold evidence on it.
+[[screen]]
+question = "Does caffeine improve attention after too little sleep?"
+[[screen.paper]]
+title = "Caffeine and sustained attention after a short night in students"
+about = "Forty students slept four hours and then took a vigilance test with caffeine or a placebo. Reaction times were shorter with caffeine."
+fits = true
+[[screen.paper]]
+title = "Sleep-inspired training of layered networks without backpropagation"
+about = "We study what sleep deprivation, the lack of a negative phase, does to a learning algorithm, and add a caffeine-like term to the loss that lowers the threshold of the units."
+fits = false
+[[screen.paper]]
+title = "Habitual coffee drinking and vigilance during total sleep deprivation"
+about = "People with high daily caffeine intake were slower in a vigilance task during a night without sleep."
+fits = true
+[[screen.paper]]
+title = "Caffeine extraction from tea leaves with supercritical carbon dioxide"
+about = "We compare yields of caffeine at several pressures."
+fits = false
+
+[[screen]]
+question = "How fast do people walk downhill?"
+[[screen.paper]]
+title = "Preferred speed on descending slopes in adult hikers"
+about = "GPS tracks of 300 hikers show how speed changes with the gradient, up and down."
+fits = true
+[[screen.paper]]
+title = "Work and entropy of a random walker driven downhill"
+about = "We consider a thermodynamic process in which a random walker uses pumped energy to pass a number of sites and move energetically downhill."
+fits = false
+[[screen.paper]]
+title = "Salivary immunoglobulin after downhill marches with load"
+about = "Twelve soldiers walked downhill at two fixed speeds with three loads. We measured immunoglobulin A in saliva."
+fits = false

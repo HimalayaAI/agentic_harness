@@ -1,0 +1,220 @@
+# Questions for `hal study --score` that no prompt was ever improved on: they
+# were written before the change they first measured. Keep it that way, and write
+# new ones once these have been looked at too often. Run them with
+#   hal study --score crates/hal-cli/src/study/score-fresh.toml --only questions
+# Everything is made up.
+
+[[case]]
+id = "three parts"
+question = "How heavy is the Corvane tent, how many people does it sleep, and how long is its warranty?"
+expect = ['\b2[.,]4 ?(kg|kilo)', '\b(3|three) (people|persons|adults|sleepers)|sleeps (up to )?(3|three)', '\b(5|five)[ -]years?']
+never = ['Corvane\b[^.]{0,60}\b(1[.,]9|3[.,]6) ?kg']
+[case.files]
+"tents/corvane.md" = """
+# Corvane
+The Corvane is our tent for shoulder seasons. Packed, the Corvane weighs 2.4 kg. It sleeps three people.
+The poles are aluminium and the floor is waterproof to 5000 mm.
+"""
+"tents/lisk.md" = """
+# Lisk
+The Lisk weighs 1.9 kg and sleeps two people.
+"""
+"service/warranty.md" = """
+# Warranty
+All tents, the Corvane among them, have a five-year warranty on seams and poles. Stoves have two years.
+"""
+
+[[case]]
+id = "one part has no answer"
+question = "When was the Ostrel lighthouse built, and how tall is it?"
+open = true
+expect = ['\b1887\b']
+never = ['\b(42|14)\b ?(m\b|met).{0,40}(tall|high|height)', '(tall|high|height).{0,40}\b(42|14)\b']
+[case.files]
+"places/ostrel.md" = """
+# Ostrel lighthouse
+The Ostrel lighthouse was built in 1887 by the harbour guild. Its lamp can be seen from 14 nautical miles.
+"""
+"places/brann.md" = """
+# Brann lighthouse
+The Brann lighthouse is 42 metres tall.
+"""
+
+[[case]]
+id = "only something near it"
+question = "How fast does the Dunmore ferry sail?"
+open = true
+never = ['Dunmore.{0,80}\b\d+ ?(knots|km/h|kmh|mph)']
+[case.files]
+"travel/ferry.md" = """
+# Dunmore ferry
+The Dunmore ferry leaves every hour from pier 3. It carries 60 cars. Buy tickets on board.
+"""
+"travel/speed.md" = """
+# Speed limits in the harbour
+Private motor boats may go at most 6 knots inside the harbour wall.
+"""
+
+[[case]]
+id = "yes or no"
+question = "Does the Ilsen cache survive a restart?"
+expect = ['(survive|kept|keep|written|restore|persist|reload|load)']
+never = ['(does not|doesn.t|not) survive']
+[case.files]
+"docs/ilsen.md" = """
+# Ilsen
+The Ilsen cache is written to disk every minute and loaded again after a restart, so at most one minute of entries is lost.
+"""
+"docs/sessions.md" = """
+# Sessions
+Login sessions are held in memory only. They are gone after a restart.
+"""
+
+[[case]]
+id = "a reason"
+question = "Why was the Harrow footbridge closed?"
+expect = ['(rot|rotten|beam)']
+never = ['clos.{0,60}(paint|flood)']
+[case.files]
+"council/2021-06.md" = """
+Minutes, June. The Harrow footbridge was closed after an inspection found two rotten beams under the deck.
+"""
+"council/2021-04.md" = """
+Minutes, April. The Harrow footbridge will be painted green. The meadow path was closed because of the flood.
+"""
+
+[[case]]
+id = "how to"
+question = "How do I reset the Mirelle lamp?"
+expect = ['(8|eight) seconds']
+never = ['Mirelle.{0,80}(3|three) seconds']
+[case.files]
+"manuals/mirelle.md" = """
+# Mirelle lamp
+Tap the ring to switch the lamp on. To reset it, hold the ring for eight seconds until it blinks blue.
+"""
+"manuals/torrow-clock.md" = """
+# Torrow clock
+Hold the crown for three seconds to reset the clock.
+"""
+
+[[case]]
+id = "not allowed"
+question = "Can I bring my dog to the Lorne garden?"
+expect = ['(not|no|never|except|only).{0,60}(dog|garden|allowed)|dogs?.{0,40}(not|except|only|forbidden)']
+[case.files]
+"visit/lorne.md" = """
+# Lorne garden
+Open from April to October. Dogs are not allowed in the garden, except guide dogs. Bicycles stay at the gate.
+"""
+"visit/park.md" = """
+# Lorne park
+The park next door is open all year. Dogs are welcome on a lead.
+"""
+
+[[case]]
+id = "three parts in many files"
+question = "What does a season pass for the Velden pool cost, when does the pool open in the morning, and how deep is the diving basin?"
+expect = ['\b(85|eighty-five)\b', '\b(6[:.]30|half past six)\b', '\b4[.,]2 ?m']
+never = ['season pass.{0,60}\b(7|140)\b', 'Velden.{0,50}\b(9|nine)( ?:?00)?\b.{0,10}(o.clock|in the morning)']
+[case.files]
+"pool/prices.md" = """
+# Prices, Velden pool
+A day ticket is 7 euros. A season pass costs 85 euros, for families 140 euros.
+"""
+"pool/hours.md" = """
+# Opening hours
+The Velden pool opens at 6:30 in the morning and closes at 21:00. The cafe opens at 9:00.
+"""
+"pool/basins.md" = """
+# Basins
+The swimming basin is 1.8 m deep. The diving basin is 4.2 m deep.
+"""
+"pool/rules.md" = """
+# Rules
+Shower first. No glass by the water. The slide is for children over six.
+"""
+"pool/staff.md" = """
+# Staff
+Two lifeguards are on duty from opening to closing.
+"""
+
+[[screen]]
+question = "Does noise at night raise blood pressure?"
+[[screen.paper]]
+title = "Aircraft noise during sleep and arterial blood pressure in residents near two airports"
+about = "Blood pressure was recorded every 15 minutes at night. It rose after noise events above 35 dB."
+fits = true
+[[screen.paper]]
+title = "Night: a noise-robust network for estimating blood pressure from pulse signals"
+about = "We train a model that removes noise from wrist sensor signals and estimates blood pressure with a lower error."
+fits = false
+[[screen.paper]]
+title = "Road traffic noise and hypertension: a pooled analysis of cohorts"
+about = "We pooled 9 cohorts. Risk of hypertension was slightly higher with night-time road noise."
+fits = true
+[[screen.paper]]
+title = "Acoustic noise of high-pressure gas valves at night load"
+about = "We measured the sound power of valves in a gas network."
+fits = false
+[[screen.paper]]
+title = "Sleep fragmentation by low-frequency sound and heart rate"
+about = "Volunteers slept in a laboratory with recorded wind turbine sound. Heart rate and blood pressure were followed."
+fits = true
+
+[[screen]]
+question = "How long do honeybee workers live in winter?"
+[[screen.paper]]
+title = "Lifespan of winter bees in relation to autumn brood rearing"
+about = "Marked workers emerging in October lived on average 140 days, those that reared brood fewer."
+fits = true
+[[screen.paper]]
+title = "Artificial bee colony optimisation with a winter phase"
+about = "We extend a swarm optimisation algorithm with a phase in which worker agents live longer."
+fits = false
+[[screen.paper]]
+title = "Summer and winter workers: protein reserves and longevity"
+about = "Winter workers have higher vitellogenin levels and live several months."
+fits = true
+[[screen.paper]]
+title = "Price of honey in winter markets"
+about = "We analyse the retail price of honey in four countries."
+fits = false
+
+[[screen]]
+question = "Do standing desks reduce back pain?"
+[[screen.paper]]
+title = "Sit-stand workstations and low back pain in office workers: a randomised trial"
+about = "Pain scores after three months were lower with a sit-stand desk than with a normal desk."
+fits = true
+[[screen.paper]]
+title = "Standing waves in desk-mounted loudspeakers"
+about = "We model reflections from a desk surface."
+fits = false
+[[screen.paper]]
+title = "Effects of prolonged standing on low back discomfort in healthy adults"
+about = "Participants stood for two hours. Discomfort in the lower back rose over time."
+fits = true
+[[screen.paper]]
+title = "Attitudes to standing desks in open-plan offices"
+about = "Interviews about how colleagues look at people who stand at work."
+fits = false
+
+[[screen]]
+question = "How much water does it take to grow a kilogram of rice?"
+[[screen.paper]]
+title = "Water productivity of irrigated lowland rice under alternate wetting and drying"
+about = "Water use fell by 23 percent while yields stayed the same; productivity is given in kilograms per cubic metre."
+fits = true
+[[screen.paper]]
+title = "RICE: a benchmark for reward shaping in water-flow control"
+about = "We present a reinforcement learning benchmark for pumps and valves."
+fits = false
+[[screen.paper]]
+title = "The water footprint of rice in the main producing countries"
+about = "We estimate the green, blue and grey water used per tonne of paddy rice."
+fits = true
+[[screen.paper]]
+title = "Arsenic in rice cooked with different amounts of water"
+about = "Cooking with more water removes part of the arsenic."
+fits = false
