@@ -129,6 +129,31 @@ pub async fn drive(
                     }
                     let _ = reply.send(a);
                 }
+                AgentEvent::HelpersStarted { helpers, .. } if !quiet && !json_out => {
+                    for (i, h) in helpers.iter().enumerate() {
+                        let owns = if h.files.is_empty() {
+                            "reads only".to_string()
+                        } else {
+                            format!("owns {}", h.files.join(", "))
+                        };
+                        let on = h.model.as_ref().map(|m| format!(" on {m}"));
+                        eprintln!(
+                            "  ⑂ s{} {} ({owns}){}",
+                            i + 1,
+                            h.label,
+                            on.unwrap_or_default()
+                        );
+                    }
+                }
+                AgentEvent::HelperProgress {
+                    index, activity, ..
+                } if !quiet && !json_out => {
+                    let a: String = activity.chars().take(100).collect();
+                    eprintln!("    s{} · {a}", index + 1);
+                }
+                AgentEvent::HelperUsage {
+                    session_cost_usd, ..
+                } => cost = session_cost_usd,
                 AgentEvent::Notice { level, text } if !quiet && !json_out => {
                     let tag = match level {
                         NoticeLevel::Info => "info",
@@ -274,6 +299,37 @@ pub fn event_json(ev: &AgentEvent) -> Option<serde_json::Value> {
             reason,
         } => {
             json!({"type": "lane_changed", "lane": format!("{lane:?}").to_lowercase(), "model": model, "reason": reason})
+        }
+        AgentEvent::HelpersStarted {
+            id,
+            helpers,
+            parallel,
+            ..
+        } => json!({"type": "helpers_started", "id": id, "parallel": parallel,
+            "helpers": helpers.iter().map(|h| json!({"label": h.label, "task": h.task, "files": h.files, "model": h.model})).collect::<Vec<_>>()}),
+        AgentEvent::HelperProgress {
+            id,
+            index,
+            steps,
+            tool,
+            activity,
+        } => {
+            json!({"type": "helper_progress", "id": id, "index": index, "steps": steps, "tool": tool, "activity": activity})
+        }
+        AgentEvent::HelperUsage {
+            id,
+            index,
+            model,
+            cost_usd,
+            tokens,
+            session_cost_usd,
+        } => json!({"type": "helper_usage", "id": id, "index": index, "model": model,
+            "cost_usd": cost_usd, "tokens": tokens, "session_cost_usd": session_cost_usd}),
+        AgentEvent::HelpersFinished { id, results, ms } => {
+            json!({"type": "helpers_finished", "id": id, "ms": ms,
+            "results": results.iter().map(|r| json!({"label": r.label, "reason": format!("{:?}", r.reason),
+                "steps": r.steps, "changed": r.changed, "cost_usd": r.cost_usd,
+                "tokens": r.tokens, "model": r.model, "stopped": r.stopped})).collect::<Vec<_>>()})
         }
         AgentEvent::TurnEnded {
             reason,

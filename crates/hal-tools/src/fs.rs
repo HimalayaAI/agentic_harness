@@ -43,7 +43,7 @@ impl ReadFile {
     pub fn new() -> Self {
         Self(spec(
             "read_file",
-            "Read a text file, with line numbers. Reads 400 lines from `offset` (1-based) by default; \
+            "Read a text file, with line numbers, or a PDF, where offset and limit count pages. Reads 400 lines from `offset` (1-based) by default; \
              use offset/limit to page through large files. Read a file before editing it: edits are \
              rejected for files you haven't read since they last changed.",
             json!({"type":"object","additionalProperties":false,"required":["path"],"properties":{
@@ -74,6 +74,7 @@ impl Tool for ReadFile {
             summary: format!("read {}", rel(ctx, &p)),
             paths: vec![p],
             command: None,
+            host: None,
         }
     }
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
@@ -106,6 +107,26 @@ impl Tool for ReadFile {
             }
             Err(e) => return ToolOutput::err("IO_ERROR", e.to_string(), ""),
         };
+        if crate::pdf::is_pdf(&bytes) {
+            let got = tokio::task::spawn_blocking(move || crate::pdf::pages(&bytes)).await;
+            return match got.unwrap_or_else(|_| Err("the PDF reader failed".into())) {
+                Err(e) => ToolOutput::err("PDF", e, "go on without it"),
+                Ok(p) if offset > p.len() => {
+                    ToolOutput::err("NO_PAGE", format!("it has {} pages", p.len()), "")
+                }
+                Ok(p) => {
+                    let mut out = crate::pdf::paged(&p, offset, limit);
+                    let last = (offset - 1).saturating_add(limit).min(p.len());
+                    if offset > 1 || last < p.len() {
+                        out.push_str(&format!(
+                            "[showing pages {offset}-{last} of {}; use offset/limit for more]\n",
+                            p.len()
+                        ));
+                    }
+                    ToolOutput::ok(cap_output(&out, self.0.max_result_tokens, ctx, "read"))
+                }
+            };
+        }
         if bytes.iter().take(8000).any(|&b| b == 0) {
             return ToolOutput::err(
                 "BINARY_FILE",
@@ -307,6 +328,7 @@ impl Tool for WriteFile {
             summary: format!("{verb} {}", rel(ctx, &p)),
             paths: vec![p],
             command: None,
+            host: None,
         }
     }
     fn precheck(&self, input: &Value, ctx: &ToolCtx) -> Option<ToolOutput> {
@@ -391,6 +413,7 @@ impl Tool for EditFile {
             summary: format!("edit {}", rel(ctx, &p)),
             paths: vec![p],
             command: None,
+            host: None,
         }
     }
     fn precheck(&self, input: &Value, ctx: &ToolCtx) -> Option<ToolOutput> {
@@ -494,7 +517,8 @@ impl Grep {
     pub fn new() -> Self {
         Self(spec(
             "grep",
-            "Search file contents with a regex (Rust regex syntax), respecting .gitignore. Returns \
+            "If you have bash, prefer `rg` or `grep -rn` there: it combines with pipes and other steps. \
+             Search file contents with a regex (Rust regex syntax), respecting .gitignore. Returns \
              path:line: text, up to 50 matches by default. Narrow with `path` or `glob` when results \
              are truncated.",
             json!({"type":"object","additionalProperties":false,"required":["pattern"],"properties":{
@@ -531,6 +555,7 @@ impl Tool for Grep {
             ),
             paths: vec![p],
             command: None,
+            host: None,
         }
     }
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
@@ -586,6 +611,16 @@ fn walker(root: &Path, glob: Option<&str>) -> Result<ignore::Walk, String> {
         b.overrides(ob.build().map_err(|e| e.to_string())?);
     }
     Ok(b.build())
+}
+
+/// The files a search looks at: what git ignores is left out.
+pub fn files(root: &Path) -> impl Iterator<Item = std::path::PathBuf> {
+    walker(root, None)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .map(|e| e.into_path())
 }
 
 fn grep_blocking(
@@ -649,7 +684,7 @@ impl Glob {
     pub fn new() -> Self {
         Self(spec(
             "glob",
-            "Find files by glob pattern (e.g. **/*.rs, src/**/mod.rs), respecting .gitignore. \
+            "If you have bash, prefer `find`, `ls` or `git ls-files` there. Find files by glob pattern (e.g. **/*.rs, src/**/mod.rs), respecting .gitignore. \
              Newest first, up to 200 paths.",
             json!({"type":"object","additionalProperties":false,"required":["pattern"],"properties":{
                 "pattern":{"type":"string"},
@@ -678,6 +713,7 @@ impl Tool for Glob {
             summary: format!("glob {}", str_arg(input, "pattern").unwrap_or("")),
             paths: vec![p],
             command: None,
+            host: None,
         }
     }
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {

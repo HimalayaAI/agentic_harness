@@ -11,9 +11,14 @@ pub mod bash;
 pub mod commons;
 pub mod fs;
 pub mod mcp;
+pub mod mcp_auth;
+pub mod pdf;
+pub mod scope;
+pub mod search;
 pub mod skills;
 pub mod todo;
 pub mod verify;
+pub mod web;
 
 use async_trait::async_trait;
 use hal_proto::{Effects, ToolDef};
@@ -42,6 +47,8 @@ pub struct CallInfo {
     pub summary: String,
     pub paths: Vec<PathBuf>,
     pub command: Option<String>,
+    /// The site a web request goes to.
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -193,8 +200,8 @@ pub trait Tool: Send + Sync {
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput;
 }
 
-/// Frozen, deterministically ordered tool set for a session. Never mutate
-/// mid-session: any change to tool definitions invalidates the prompt cache.
+/// Deterministically ordered tool set. Any change to the definitions costs a
+/// prompt cache miss, so it changes only between turns, when a connection did.
 #[derive(Clone)]
 pub struct Registry {
     tools: Vec<Arc<dyn Tool>>,
@@ -218,8 +225,7 @@ impl Registry {
         ])
     }
 
-    /// Add tools (e.g. the Commons tools when a gateway is connected). Call
-    /// before the session starts: the tool set is frozen for the cache.
+    /// Add tools (e.g. the Commons tools when a gateway is connected).
     pub fn with(mut self, extra: Vec<Arc<dyn Tool>>) -> Self {
         self.tools.extend(extra);
         self.tools
@@ -227,15 +233,21 @@ impl Registry {
         self
     }
 
-    /// Drop tools by name (what an org role can't use). Call before the
-    /// session starts, like `with`.
+    /// Drop tools by name (what an org role can't use).
     pub fn without(mut self, names: &[&str]) -> Self {
         self.tools
             .retain(|t| !names.contains(&t.spec().def.name.as_str()));
         self
     }
 
-    /// Only read-only tools (plan mode, read-only sherpas).
+    /// Wrap every tool (a helper's write scope).
+    pub fn map(self, f: impl Fn(Arc<dyn Tool>) -> Arc<dyn Tool>) -> Self {
+        Self {
+            tools: self.tools.into_iter().map(f).collect(),
+        }
+    }
+
+    /// Only read-only tools (plan mode, read-only helpers).
     pub fn read_only(&self) -> Self {
         Self {
             tools: self
@@ -298,7 +310,16 @@ pub fn cap_output(text: &str, max_tokens: usize, ctx: &ToolCtx, label: &str) -> 
         &uuid::Uuid::new_v4().simple().to_string()[..8]
     );
     let path = ctx.artifacts_dir.join(format!("{id}.txt"));
+    // Copies of the user's files: git and searches must not count them as
+    // files of the repo.
+    let ignore = ctx.artifacts_dir.join(".gitignore");
     let saved = std::fs::create_dir_all(&ctx.artifacts_dir)
+        .and_then(|_| {
+            if ignore.exists() {
+                return Ok(());
+            }
+            std::fs::write(&ignore, "*\n")
+        })
         .and_then(|_| std::fs::write(&path, text))
         .is_ok();
     let lines = text.lines().count();
@@ -390,7 +411,9 @@ mod tests {
         assert!(out.contains("truncated"));
         assert!(out.starts_with("line 0"));
         assert!(out.trim_end().ends_with("line 4999"));
-        assert_eq!(std::fs::read_dir(&ctx.artifacts_dir).unwrap().count(), 1);
+        let ignore = std::fs::read_to_string(ctx.artifacts_dir.join(".gitignore"));
+        assert_eq!(ignore.unwrap(), "*\n");
+        assert_eq!(std::fs::read_dir(&ctx.artifacts_dir).unwrap().count(), 2);
     }
 
     #[test]

@@ -1,0 +1,648 @@
+# Claims about real abstracts, for the checker in `hal study --score`.
+# The abstracts are the work of the authors named, under CC BY 4.0 or the CC BY
+# version their publisher states (https://creativecommons.org/licenses/by/4.0/);
+# only white space was changed. The claims are ours, many wrong on purpose:
+# don't quote them as findings.
+#   held_back  never used to improve a prompt; keep it that way
+
+[[paper]]
+id = "p0"
+title = "Effects of Hiking-Dependent Walking Speeds and Slopes on Spatiotemporal Gait Parameters and Ground Reaction Forces: A Treadmill-Based Analysis in Healthy Young Adults"
+authors = "Ioannis Kafetzakis, Ilias Konstantinou, Dimitris G. Mandalidis"
+year = 2024
+doi = "https://doi.org/10.3390/app14114383"
+licence = "CC BY"
+text = "Hiking offers both recreational enjoyment and physical challenges, requiring speed adjustments when traversing uphill and downhill slopes. These adjustments prompt compensatory responses in kinematics and kinetics to mitigate fatigue and musculoskeletal strains. The study aimed to explore the impact of slope-specific walking speeds on spatiotemporal gait parameters, vertical ground reaction forces (vGRFs), and position of the center of pressure (COP) during uphill and downhill walking. Thirty-two healthy individuals completed five 4-min walks on an instrumented treadmill set to 0% (level), +10%, and +20% (uphill), and −10% and −20% (downhill), slopes, at 5.0, 3.5, 2.5, 5.0 and 3.5 km h−1, respectively. Uphill walking led to reduced stride length and cadence, increased foot rotation, step time, and durations of stance, swing, and double-stance phases. Conversely, downhill walking exhibited decreased step length, step time, and durations of stance, swing, and double-stance phases but increased step width and cadence compared to level walking. Speed adjustments to accommodate slope led to reduced vGRFs for uphill and downhill walking. Additionally, the COP shifted forward during uphill and backward during downhill walking and displaced laterally as walking became more demanding. The observed responses indicate adaptations aimed at maintaining postural control, reducing excessive load application, and optimizing energy expenditure on sloping terrain."
+
+[[paper]]
+id = "p1"
+title = "Improved prediction of hiking speeds using a data driven approach"
+authors = "Andrew Wood, William A. Mackaness, T. Ian Simpson, James Douglas Armstrong"
+year = 2023
+doi = "https://doi.org/10.1371/journal.pone.0295848"
+licence = "CC BY"
+text = "Hikers and hillwalkers typically use the gradient in the direction of travel (walking slope) as the main variable in established methods for predicting walking time (via the walking speed) along a route. Research into fell-running has suggested further variables which may improve speed algorithms in this context; the gradient of the terrain (hill slope) and the level of terrain obstruction. Recent improvements in data availability, as well as widespread use of GPS tracking now make it possible to explore these variables in a walking speed model at a sufficient scale to test statistical significance. We tested various established models used to predict walking speed against public GPS data from almost 88,000 km of UK walking / hiking tracks. Tracks were filtered to remove breaks and non-walking sections. A new generalised linear model (GLM) was then used to predict walking speeds. Key differences between the GLM and established rules were that the GLM considered the gradient of the terrain (hill slope) irrespective of walking slope, as well as the terrain type and level of terrain obstruction in off-road travel. All of these factors were shown to be highly significant, and this is supported by a lower root-mean-square-error compared to existing functions. We also observed an increase in RMSE between the GLM and established methods as hill slope increases, further supporting the importance of this variable."
+
+[[paper]]
+id = "p2"
+title = "Coffee's effects on cardiac arrhythmias, physical activity, sleep and serum glucose: Insights from the Coffee and Real‐time Atrial and Ventricular Ectopy trial"
+authors = "Gregory M. Marcus"
+year = 2023
+doi = "https://doi.org/10.1002/ctm2.1348"
+licence = "CC BY"
+text = "Coffee is one of the most commonly consumed beverages in the world, and yet the majority of research investigating the health effects have been limited to either observational studies prone to confounding or small laboratory-based studies in artificial settings focused on single doses of caffeine. Despite the conventional wisdom that coffee increases the risk of arrhythmias, recent observational studies have failed to reveal a heightened risk of arrhythmias among coffee drinkers.1,2 Caffeinated coffee notoriously disrupts sleep, but randomized studies in natural environments (i.e.participants asleep in their own beds) have been lacking. And finally, large epidemiologic studies have revealed lower mortality among coffee drinkers.3 This favourable prognosis is often attributed to the possibility that caffeinated coffee might motivate more physical activity or related to the observation that coffee drinkers appear to experience a lower risk of diabetes.4 We sought to leverage modern technology, including wearable sensors and the nearly ubiquitous use of internetconnected smartphones, to conduct the first ambulatory randomized trial of caffeinated coffee in order to investigate near-term effects on common arrhythmias, physical activity, sleep, serum glucose in the Coffee and Real-time Atrial and Ventricular Ectopy (CRAVE) trial.5 CRAVE was a randomized, case-crossover trial. We estimated having sufficient power to detect clinically relevant outcomes with only 100 participants. As a case-crossover randomized trial, we had more than a thousand different outcome assessments over the 14-day study period. Power"
+
+[[paper]]
+id = "p3"
+title = "Coffee effectively attenuates impaired attention in ADORA2A C/C-allele carriers during chronic sleep restriction"
+authors = "Diego Manuel Baur, Denise Lange, Eva‐Maria Elmenhorst, David Elmenhorst, Andreas Bauer, Daniel Aeschbach, Hans‐Peter Landolt"
+year = 2020
+doi = "https://doi.org/10.1016/j.pnpbp.2020.110232"
+licence = "CC BY"
+text = "Many people consume coffee to attenuate increased sleepiness and impaired vigilance and attention due to insufficient sleep. We investigated in genetically caffeine sensitive men and women whether 'real world' coffee consumption during a simulated busy work week counteracts disabling consequences of chronically restricted sleep. We subjected homozygous C-allele carriers of ADORA2A (gene encoding adenosine A2A receptors) to five nights of only 5 h time-in-bed. We administered regular coffee (n = 12; 200 mg caffeine at breakfast and 100 mg caffeine after lunch) and decaffeinated coffee (n = 14) in double-blind fashion on all days following sleep restriction. At regular intervals four times each day, participants rated their sleepiness and performed the psychomotor vigilance test, the visual search task, and the visuo-spatial and letter n-back tasks. At bedtime, we quantified caffeine and the major caffeine metabolites paraxanthine, theobromine and theophylline in saliva. The two groups did not differ in age, body-mass-index, sex-ratio, chronotype and mood states. Subjective sleepiness increased in both groups across consecutive sleep restriction days and did not differ. By contrast, regular coffee counteracted the impact of repeated sleep loss on sustained and selective attention, as well as executive control when compared to decaffeinated coffee. The coffee also induced initial or transient benefits on different aspects of baseline performance during insufficient sleep. All differences between the groups disappeared after the recovery night and the cessation of coffee administration. The data suggest that 'real world' coffee consumption can efficiently attenuate sleep restriction-induced impairments in vigilance and attention in genetically caffeine sensitive individuals. German Clinical Trial Registry: # DRSK00014379."
+
+[[paper]]
+id = "p4"
+title = "Diurnal evolution of urban tree temperature at a city scale"
+authors = "Thuy Trang Vo, Leiqiu Hu"
+year = 2021
+doi = "https://doi.org/10.1038/s41598-021-89972-0"
+licence = "CC BY"
+text = "Despite the importance of urban trees' surface temperature in assessing micro-climate interactions between trees and the surrounding environment, their diurnal evolution has been largely understudied at a city-wide scale due to a lack of effective thermal observations. By downscaling ECOSTRESS land surface temperature imaginary over New York City, we provide the first diurnal analysis of city-scale canopy temperature. Research reveals a remarkable spatial variation of the canopy temperature during daytime up to 5.6 K (standard deviation, STD), while the nighttime STD remains low at 1.7 K. Further, our analysis shows that the greenspace coverage and distance to bluespaces play an important role in cooling the local canopy during daytime, explaining 25.0-41.1% of daytime spatial variation of canopy temperatures while surrounding buildings modulate canopy temperature asymmetrically diurnally: reduced daytime warming and reduced nocturnal cooling. Built on space-borne observations and a flexible yet robust statistical method, our research design can be easily transferable to explore urban trees' response to local climate across cities, highlighting the potentials of advancing the science and technologies for urban forest management."
+
+[[paper]]
+id = "p5"
+title = "The role of urban trees in reducing land surface temperatures in European cities"
+authors = "Jonas Schwaab, Ronny Meier, Gianluca Mussetti, Sonia Isabelle Seneviratne, Christine Bürgi, Édouard L. Davin"
+year = 2021
+doi = "https://doi.org/10.1038/s41467-021-26768-w"
+licence = "CC BY"
+text = "Urban trees influence temperatures in cities. However, their effectiveness at mitigating urban heat in different climatic contexts and in comparison to treeless urban green spaces has not yet been sufficiently explored. Here, we use high-resolution satellite land surface temperatures (LSTs) and land-cover data from 293 European cities to infer the potential of urban trees to reduce LSTs. We show that urban trees exhibit lower temperatures than urban fabric across most European cities in summer and during hot extremes. Compared to continuous urban fabric, LSTs observed for urban trees are on average 0-4 K lower in Southern European regions and 8-12 K lower in Central Europe. Treeless urban green spaces are overall less effective in reducing LSTs, and their cooling effect is approximately 2-4 times lower than the cooling induced by urban trees. By revealing continental-scale patterns in the effect of trees and treeless green spaces on urban LST our results highlight the importance of considering and further investigating the climate-dependent effectiveness of heat mitigation measures in cities."
+
+[[paper]]
+id = "p6"
+title = "Floral Traits Predict Frequency of Defecation on Flowers by Foraging Bumble Bees"
+authors = "Jonah M Bodden, Jenny A. Hazlehurst, Erin E. Wilson Rankin"
+year = 2019
+doi = "https://doi.org/10.1093/jisesa/iez091"
+licence = "CC BY"
+text = "Flowers may become inoculated with pathogens that can infect bees and other critical pollinators, but the mechanisms of inoculation remain unclear. During foraging, bees may regurgitate or defecate directly onto flower parts, which could inoculate flowers with pollinator pathogens and lead to subsequent disease transmission to floral visitors. We tested if captive eastern bumble bees (Bombus impatiens) (Cresson) (Hymenoptera: Apidae) defecate on floral surfaces during foraging and if flower shape played a role in the probability of defecation and the quantity of feces deposited on floral surfaces. Captive Bombus impatiens were fed a solution of fluorescent dye and sucrose, then allowed to forage freely on flowers of a variety of shapes in a flight cage. Flowers were then examined under ultraviolet light for fluorescing fecal matter. We found that bumble bees did defecate on floral surfaces during foraging and that composite flowers with a large area of disk flowers were the most likely to have feces on them. Our results point to defecation by bumble bees during foraging as a potential mechanism for inoculation of flowers with pollinator pathogens and suggest that flower shape could play a significant role in inoculation."
+
+[[paper]]
+id = "p7"
+title = "Varroa destructor Mites Can Nimbly Climb from Flowers onto Foraging Honey Bees"
+authors = "David T. Peck, Michael L. Smith, Thomas Dyer Seeley"
+year = 2016
+doi = "https://doi.org/10.1371/journal.pone.0167798"
+licence = "CC BY"
+text = "Varroa destructor, the introduced parasite of European honey bees associated with massive colony deaths, spreads readily through populations of honey bee colonies, both managed colonies living crowded together in apiaries and wild colonies living widely dispersed in natural settings. Mites are hypothesized to spread between most managed colonies via phoretically riding forager bees when they engage in robbing colonies or they drift between hives. However, widely spaced wild colonies show Varroa infestation despite limited opportunities for robbing and little or no drifting of bees between colonies. Both wild and managed colonies may also exchange mites via another mechanism that has received remarkably little attention or study: floral transmission. The present study tested the ability of mites to infest foragers at feeders or flowers. We show that Varroa destructor mites are highly capable of phoretically infesting foraging honey bees, detail the mechanisms and maneuvers by which they do so, and describe mite behaviors post-infestation."
+
+[[paper]]
+id = "p8"
+title = "Comprehensive Modeling of Temperature-Dependent Degradation Mechanisms in Lithium Iron Phosphate Batteries"
+authors = "Michael Schimpe, Markus Edler von Kuepach, Maik Naumann, Holger Christian Hesse, Kandler A. Smith, Andreas Jossen"
+year = 2018
+doi = "https://doi.org/10.1149/2.1181714jes"
+licence = "CC BY"
+text = "For reliable lifetime predictions of lithium-ion batteries, models for cell degradation are required. A comprehensive semi-empirical model based on a reduced set of internal cell parameters and physically justified degradation functions for the capacity loss is developed and presented for a commercial lithium iron phosphate/graphite cell. One calendar and several cycle aging effects are modeled separately. Emphasis is placed on the varying degradation at different temperatures. Degradation mechanisms for cycle aging at high and low temperatures as well as the increased cycling degradation at high state of charge are calculated separately. For parameterization, a lifetime test study is conducted including storage and cycle tests. Additionally, the model is validated through a dynamic current profile based on real-world application in a stationary energy storage system revealing the accuracy. Tests for validation are continued for up to 114 days after the longest parametrization tests. The model error for the cell capacity loss in the application-based tests is at the end of testing below 1% of the original cell capacity and the maximum relative model error is below 21%."
+
+[[paper]]
+id = "p9"
+title = "Optimal Planning of Battery Energy Storage Systems by Considering Battery Degradation due to Ambient Temperature: A Review, Challenges, and New Perspective"
+authors = "Chico Hermanu Brillianto Apribowo, Sarjiya Sarjiya, Sasongko Pramono Hadi, F. Danang Wijaya"
+year = 2022
+doi = "https://doi.org/10.3390/batteries8120290"
+licence = "CC BY"
+text = "In recent years, the goal of lowering emissions to minimize the harmful impacts of climate change has emerged as a consensus objective among members of the international community through the increase in renewable energy sources (RES), as a step toward net-zero emissions. The drawbacks of these energy sources are unpredictability and dependence on nature, leading to unstable load power supply risk. One way to overcome instability in the power supply is by using a battery energy storage system (BESS). Therefore, this study provides a detailed and critical review of sizing and siting optimization of BESS, their application challenges, and a new perspective on the consequence of degradation from the ambient temperature. It also reviews advanced battery optimization planning that considers battery degradation, technologies, degradation, objective function, and design constraints. Furthermore, it examines the challenges encountered in developing the BESS optimization model and evaluates the scope of the proposed future direction to improve the optimized BESS, especially its battery."
+
+[[paper]]
+id = "p10"
+title = "The Role of Reading Fluency in Children’s Text Comprehension"
+authors = "Marta Álvarez‐Cañizo, Paz Suárez‐Coalla, Fernando Cuetos"
+year = 2015
+doi = "https://doi.org/10.3389/fpsyg.2015.01810"
+licence = "CC BY"
+text = "Understanding a written text requires some higher cognitive abilities that not all children have. Some children have these abilities, since they understand oral texts; however, they have difficulties with written texts, probably due to problems in reading fluency. The aim of this study was to determine which aspects of reading fluency are related to reading comprehension. Four expositive texts, two written and two read by the evaluator, were presented to a sample of 103 primary school children (third and sixth grade). Each text was followed by four comprehension questions. From this sample we selected two groups of participants in each grade, 10 with good results in comprehension of oral and written texts, and 10 with good results in oral and poor in written comprehension. These 40 subjects were asked to read aloud a new text while they were recorded. Using Praat software some prosodic parameters were measured, such as pausing and reading rate (number and duration of the pauses and utterances), pitch and intensity changes and duration in declarative, exclamatory, and interrogative sentences and also errors and duration in words by frequency and stress. We compared the results of both groups with ANOVAs. The results showed that children with less reading comprehension made more inappropriate pauses and also intersentential pauses before comma than the other group and made more mistakes in content words; significant differences were also found in the final declination of pitch in declarative sentences and in the F0 range in interrogative ones. These results confirm that reading comprehension problems in children are related to a lack in the development of a good reading fluency."
+
+[[paper]]
+id = "p11"
+title = "Assessing children's reading comprehension on paper and screen: A mode-effect study"
+authors = "Hildegunn Støle, Anne Mangen, Knut Schwippert"
+year = 2020
+doi = "https://doi.org/10.1016/j.compedu.2020.103861"
+licence = "CC BY"
+text = "Recent meta-analyses (Delgado et al., 2018; Kong et al., 2018; Clinton, 2019) show that reading comprehension on paper is better than on screen among (young) adults. Children's screen reading comprehension, however, is underexplored. This article presents an experiment measuring the effect of reading medium on younger (10-year old) readers' comprehension, carried out in Norway in 2015. In a within-subjects design, students (n = 1139) took two comparable versions of a reading comprehension test – one on paper, and another digitally, with test version and order of medium counterbalanced. Probabilistic test theory models (two-parameter logistic (2 PL) and partial credit models) were employed for both versions of the test, allowing direct comparisons of student achievement across media. Results showed that the students in average achieved lower scores on the digital test than on the paper version. Almost a third of the students performed better on the paper test than they did on the computer test, and the negative effect of screen reading was most pronounced among high-performing girls. Scrolling and/or misplaced digital reading habits may be salient factors behind this difference, which sheds further light on children's reading performance and how this may be affected by screen technologies. Implications of these findings for education and for reading assessment are discussed."
+
+[[paper]]
+id = "p12"
+title = "Impact of Soil Moisture on Crop Yields over Brazilian Semiarid"
+authors = "Luciana Rossato, Regina Célia dos Santos Alvalá, José Antonio Marengo, Marcelo Zeri, Ana Paula Martins do Amaral Cunha, Luciana Bassi Marinho Pires, Humberto Alves Barbosa"
+year = 2017
+doi = "https://doi.org/10.3389/fenvs.2017.00073"
+licence = "CC BY"
+text = "The objective of this work was to investigate the relationship between soil water content and rainfall with rice, beans, cassava and corn yields of in the semiarid region of Northeast Brazil. Precipitation and modeled soil water content were compared to yields recorded at the county levels in this region. The results were also integrated over the area of the nine States that lie within the officially recognized region of semiarid climate in Brazil. The influence of water balance components was quantified by calculating their correlation coefficient with yields of the different crop species over the municipalities of the region. It was found that rainfall had higher correlation to crop yields over most of the region, while soil water content had lower values of correlation. This result is consistent with the fact that average root depth is 40 cm, lower than the layer of soil used in the model used to estimate soil water content (100 cm). Plants respond better to the precipitation in the top layers of soil, while the water storage in the deep layer of soil might be important only in other temporal and spatial scales of the hydrological cycle. It is concluded that the average crop yield is directly associated with practices that increase soil moisture at the depth of the root system in order to reduce the effects caused by drought."
+
+[[paper]]
+id = "p13"
+title = "Impact of Soil Moisture Levels on Crop Yields in Kenya"
+authors = "Bonface Kimani"
+year = 2024
+doi = "https://doi.org/10.47672/aja.1755"
+licence = "CC BY"
+text = "Purpose: The aim of the study was to investigate the impact of soil moisture levels on crop yields in Kenya. Methodology: This study adopted a desk methodology. A desk study research design is commonly known as secondary data collection. This is basically collecting data from existing resources preferably because of its low cost advantage as compared to a field research. Our current study looked into already published studies and reports as the data was easily accessed through online journals and libraries. Findings: In Kenya, maintaining soil moisture levels between 60-70% is crucial for optimal crop yields, especially for staple crops like maize. Regional variations exist due to different climates and soil types. Climate change poses challenges with irregular rainfall patterns, affecting soil moisture and crop productivity. Technology adoption, policies promoting climate-resilient agriculture, and farmer education are essential for sustainable farming and food security in Kenya. Implications to Theory, Practice and Policy: water stress theory, field capacity and permanent wilting point and hydraulic redistribution theory may be use to anchor future studies on the impact of soil moisture levels on crop yields in Kenya. Agricultural practitioners should adopt crop-specific soil moisture management strategies based on empirical findings. Governments and policymakers should develop climate-resilient agricultural policies that account for changing soil moisture patterns."
+
+[[paper]]
+id = "p14"
+title = "Effect of aerobic exercise on blood pressure in men with hypertension: A randomized controlled study"
+authors = "Mitiku Daimo, Soumitra Mandal, Mahmud Abdulkader, Dhamodharan MATHİVANAN"
+year = 2020
+doi = "https://doi.org/10.31459/turkjkin.686578"
+licence = "CC BY"
+text = "This study was aimed at determining the effects of aerobic exercise training on blood pressure in men hypertensive patients. To this end, the study employed a randomized controlled, parallel-group design. Accordingly, twenty-four male hypertensive patients with a mean age of 38±4 years were assigned into two groups (n=12 each): the exercise group means body mass index 26.8±1.54 kg/m2 and the control group’s mean body mass index 27.2±1.98 kg/m2. The research participants’ systolic blood pressure (SBP) and diastolic blood pressure (DBP) data were collected at baseline and after 16 weeks of the study period. The exercise group (EG) participants performed moderate-intensity aerobic exercise for 16 weeks three days per week. On the other hand, the control group (CG) participants did not take part in exercise intervention but continued their usual daily activities during the study period. Statistical analysis data collected was done using SPSS version 20. Analyses of within-group and between-group comparisons were done using paired sample t-test and independent sample t-test, respectively, with the level of significance set at P<0.05. The results of this analysis show that the EG has demonstrated significant within-group mean changes in SBP (-7.1 mm Hg; P<0.001), and in DBP (-5.6 mm Hg; P<0.001) compared to baseline. The result in the CG was found insignificant within-group mean changes in SBP (-0.3 mm Hg; P=0.51), and in DBP (-0.3 mm Hg; P=0.39) compared to baseline. Moreover, between-group comparisons showed that mean SBP and DBP significantly reduced in EG compared to CG. Therefore, it can be concluded that 16 weeks, moderate-intensity and supervised aerobic exercise training significantly reduce blood pressure levels in stage 1 hypertensive patients. Thus hypertensive patients could be encouraged to take part in moderate-intensity aerobic exercise training regularly."
+
+[[paper]]
+id = "p15"
+title = "Using the immediate blood pressure benefits of exercise to improve exercise adherence among adults with hypertension: a randomized clinical trial"
+authors = "Amanda L. Zaleski, Beth A. Taylor, Crystal L. Park, Lucas Porto Santos, Gregory A. Panza, Melody A. Kramarz, Kyle McCormick, Paul D. Thompson, Antonio Benicio Fernandez, Ming‐Hui Chen, Bryan J. Blissmer, Kim M. Gans, Linda Shannon Pescatello"
+year = 2019
+doi = "https://doi.org/10.1097/hjh.0000000000002115"
+licence = "CC BY"
+text = "BACKGROUND: A single exercise session evokes immediate blood pressure (BP) reductions that persist for at least 24 h, termed postexercise hypotension (PEH). Self-monitoring of PEH may foster positive outcome expectations of exercise, and thus, enhance exercise adherence among adults with hypertension. PURPOSE: To compare the efficacy of self-monitoring of exercise (EXERCISE) versus exercise and PEH (EXERCISE + PEH) to improve exercise adherence and BP control among adults with hypertension. METHODS: Adults with high BP were randomized to EXERCISE (n = 12) or EXERCISE + PEH (n = 12). Participants underwent supervised, moderate intensity aerobic exercise training for 40-50 min/session, 3 days/week for 12 weeks and encouraged to exercise unsupervised at home at least 30 min/day, 1-2 days/week. EXERCISE + PEH also self-monitored BP before and after exercise. Adherence was calculated as [(no. of exercise sessions performed/no. of possible exercise sessions) × 100%]. BP was measured pre and posttraining. RESULTS: Healthy, middle-aged (52.3 ± 10.8 years) men (n = 11) and women (n = 13) with hypertension (136.2 ± 10.7/85.2 ± 8.9 mmHg) completed exercise training with 87.9 ± 12.1% adherence. EXERCISE + PEH demonstrated greater adherence to supervised training (94.3 ± 6.6%) than EXERCISE (81.6 ± 13.2%; P = 0.007). EXERCISE + PEH performed 32.6 ± 22.5 min/week more unsupervised home exercise than EXERCISE (P = 0.004), resulting in greater exercise adherence (107.3 ± 18.7%) than EXERCISE (82.7 ± 12.2%; P = 0.002). Post versus pretraining BP was reduced -7.4 ± 11.3/-4.9 ± 9.9 mmHg (P < 0.025) with no statistical difference between EXERCISE (-5.2 ± 13.3/-3.6 ± 6.1 mmHg) and EXERCISE + PEH (-9.9 ± 11.3/-6.1 ± 6.9 mmHg; P > 0.344). CONCLUSION: The current study is the first to demonstrate that PEH self-monitoring is an efficacious tool to improve exercise adherence among a small sample of adults with hypertension. Future research among a larger, more diverse sample is needed to confirm these novel findings and determine whether EXERCISE + PEH translates to better BP control relative to EXERCISE self-monitoring alone."
+
+[[paper]]
+id = "p16"
+title = "Code Review Practice and Software Defect Rates"
+authors = "Anthony C. Ihugba"
+year = 2026
+doi = "https://doi.org/10.5281/zenodo.25320450"
+licence = "CC BY"
+text = "Peer review of source code is one of the most widely adopted quality practices in software development, yet the claim that it lowers defect rates rests on evidence that is uneven, mostly observational and often indirect. This paper combines a synthesis of 59 publications with a new analysis of one public data set: 37,524 code changes from the Qt and OpenStack projects, released by McIntosh and Kamei with their 2018 study of just-in-time defect prediction. Every publication was checked against its Crossref record, and abstracts were read for every empirical claim. Within 34,864 reviewed changes, a linear probability model with project-by-quarter fixed effects finds no clear association between the volume of review discussion and the chance that a change later induced a fix (-0.57 percentage points per log unit, clustered p = 0.21), while changes that went through more revisions or drew more reviewers were more often defect-inducing (4.92 and 2.20 points per log unit). The pattern fits reviewers who spend effort where risk is visible, not a measured protective effect. A review-effort model derived with calculus implies that, if reviewers set effort optimally for each change, escaped faults rise in proportion to change size; the observed size elasticity of defect-inducing probability, 0.51 across churn deciles, is about half the 0.95 that the model predicts, so the faults later recorded as defects are mostly not ones that review effort scales against. The literature agrees: reviewers chiefly find maintainability problems, defect labels are noisy, security review fails in both detection and follow-through, and AI-assisted review has not yet been linked to field defect rates. No located study measures code review in an African organization. The paper closes with measurement advice and recommendations for engineering managers, educators and funders. Publication No.: NYCAR-TTR-2026-RP128. NYCAR Postgraduate Review, The Thinkers Review. Keywords: code review; software inspection; defect density; pull requests; software quality; AI-assisted review; African software industry; software engineering; software defects; quality assurance"
+
+[[paper]]
+id = "p17"
+title = "On the use of deep learning in software defect prediction"
+authors = "Görkem Giray, Kwabena Ebo Bennin, Ömer Köksal, Önder Babur, Bedir Tekinerdoğan"
+year = 2022
+doi = "https://doi.org/10.1016/j.jss.2022.111537"
+licence = "CC BY"
+text = "Automated software defect prediction (SDP) methods are increasingly applied, often with the use of machine learning (ML) techniques. Yet, the existing ML-based approaches require manually extracted features, which are cumbersome, time consuming and hardly capture the semantic information reported in bug reporting tools. Deep learning (DL) techniques provide practitioners with the opportunities to automatically extract and learn from more complex and high-dimensional data. The purpose of this study is to systematically identify, analyze, summarize, and synthesize the current state of the utilization of DL algorithms for SDP in the literature. We systematically selected a pool of 102 peer-reviewed studies and then conducted a quantitative and qualitative analysis using the data extracted from these studies. Main highlights include: (1) most studies applied supervised DL; (2) two third of the studies used metrics as an input to DL algorithms; (3) Convolutional Neural Network is the most frequently used DL algorithm. Based on our findings, we propose to (1) develop more comprehensive DL approaches that automatically capture the needed features; (2) use diverse software artifacts other than source code; (3) adopt data augmentation techniques to tackle the class imbalance problem; (4) publish replication packages."
+
+[[paper]]
+id = "p18"
+title = "Glacier retreat, dynamics and bed overdeepenings of Parkachik Glacier, Ladakh Himalaya, India"
+authors = "Ajay Singh Rana, Pankaj Kunmar, Manish Mehta, Vinit Kumar"
+year = 2023
+doi = "https://doi.org/10.1017/aog.2023.50"
+licence = "CC BY"
+text = "This study describes the morphological and dynamic changes of Parkachik Glacier, Suru River valley, Ladakh Himalaya, India. We used medium-resolution satellite images; CORONA KH-4, Landsat and Sentinel-2A from 1971–2021, and field surveys between 2015 and 2021. In addition, we used the laminar flow-based Himalayan Glacier Thickness Mapper and provide results for recent margin fluctuations, surface ice velocity, ice thickness, and identified glacier-bed overdeepenings. The results revealed that overall the glacier retreated by −210.5 ± 80 m with an average rate of 4 ± 1 m a−1 between 1971 and 2021. Whereas a field study suggested that the glacier retreat increased to −123 ± 72 m at an average rate of −20 ± 12 m a−1 between 2015 and 2021. Surface ice velocity was estimated using COSI-Corr on the Landsat data. Surface ice velocity in the lower ablation zone was 45 ± 2 m a−1 in 1999–2000 and 32 ± 1 m a−1 in 2020–2021, thus reduced by 28%. Further, the maximum thickness of the glacier is estimated to be ~441 m in the accumulation zone, while for glacier tongue it is ~44 m. The simulation results suggest that if the glacier continues to retreat at a similar rate, three lakes of different dimensions may form in subglacial overdeepenings."
+
+[[paper]]
+id = "p20"
+title = "Antibiotic Resistance and Antibiotic Resistance Genes in Escherichia coli Isolates from Hospital Wastewater in Vietnam"
+authors = "La Thi Quynh Lien, Phạm Thị Lan, Nguyễn Thị Kim Chúc, Nguyen Hoa, Phạm Hồng Nhung, Nguyen Thoa, Vishal Diwan, Ashok J. Tamhankar, Cecilia Stålsby Lundborg"
+year = 2017
+doi = "https://doi.org/10.3390/ijerph14070699"
+licence = "CC BY"
+text = "The environmental spread of antibiotic-resistant bacteria has been recognised as a growing public health threat for which hospitals play a significant role. The aims of this study were to investigate the prevalence of antibiotic resistance and antibiotic resistance genes (ARGs) in Escherichia coli isolates from hospital wastewater in Vietnam. Wastewater samples before and after treatment were collected using continuous sampling every month over a year. Standard disk diffusion and E-test were used for antibiotic susceptibility testing. Extended-spectrum beta-lactamase (ESBL) production was tested using combined disk diffusion. ARGs were detected by polymerase chain reactions. Resistance to at least one antibiotic was detected in 83% of isolates; multidrug resistance was found in 32%. The highest resistance prevalence was found for co-trimoxazole (70%) and the lowest for imipenem (1%). Forty-three percent of isolates were ESBL-producing, with the blaTEM gene being more common than blaCTX-M. Co-harbouring of the blaCTX-M, blaTEM and qepA genes was found in 46% of isolates resistant to ciprofloxacin. The large presence of antibiotic-resistant E. coli isolates combined with ARGs in hospital wastewater, even post-treatment, poses a threat to public health. It highlights the need to develop effective processes for hospital wastewater treatment plants to eliminate antibiotic resistant bacteria and ARGs."
+
+[[paper]]
+id = "p21"
+title = "Antibiotic Resistance Determinants in a Pseudomonas putida Strain Isolated from a Hospital"
+authors = "Lázaro Molina, Zulema Udaondo, Estrella Duque, Matilde Fernández, Carlos Molina‐Santiago, Amalia Roca, Mario Porcel, Jesús de la Torre, Ana Segura, Patrick Plésiat, Katy Jeannot, Juan L. Ramos"
+year = 2014
+doi = "https://doi.org/10.1371/journal.pone.0081604"
+licence = "CC BY"
+text = "Environmental microbes harbor an enormous pool of antibiotic and biocide resistance genes that can impact the resistance profiles of animal and human pathogens via horizontal gene transfer. Pseudomonas putida strains are ubiquitous in soil and water but have been seldom isolated from humans. We have established a collection of P. putida strains isolated from in-patients in different hospitals in France. One of the isolated strains (HB3267) kills insects and is resistant to the majority of the antibiotics used in laboratories and hospitals, including aminoglycosides, ß-lactams, cationic peptides, chromoprotein enediyne antibiotics, dihydrofolate reductase inhibitors, fluoroquinolones and quinolones, glycopeptide antibiotics, macrolides, polyketides and sulfonamides. Similar to other P. putida clinical isolates the strain was sensitive to amikacin. To shed light on the broad pattern of antibiotic resistance, which is rarely found in clinical isolates of this species, the genome of this strain was sequenced and analysed. The study revealed that the determinants of multiple resistance are both chromosomally-borne as well as located on the pPC9 plasmid. Further analysis indicated that pPC9 has recruited antibiotic and biocide resistance genes from environmental microorganisms as well as from opportunistic and true human pathogens. The pPC9 plasmid is not self-transmissible, but can be mobilized by other bacterial plasmids making it capable of spreading antibiotic resistant determinants to new hosts."
+
+[[paper]]
+id = "p23"
+title = "An AI-Driven System for Monitoring and Enhancing Remote Work Productivity"
+authors = "Tushar Singh, Prashant Kumar Srivastava, Saif Siddiqui, Nitin Singh, Bibhuti Bhushan Singh"
+year = 2025
+doi = "https://doi.org/10.63920/tjths.42003"
+licence = "CC BY"
+text = "The transition to remote work has intensified the need for effective productivity tracking solutions that balance employee performance monitoring with engagement and wellbeing. Traditional productivity monitoring systems suffer from significant limitations, including reliance on subjective assessments, lack of contextual understanding, and limited actionable insights. This research investigates the development and implementation of an AI-enhanced remote work productivity tracker that addresses these challenges through automated data collection, real-time insights, personalized recommendations, and predictive analytics. Our approach leverages machine learning algorithms to process data from multiple work applications, communication platforms, and project management tools, providing a comprehensive overview of employee productivity without compromising privacy or autonomy. Preliminary findings suggest that AI-powered productivity tracking can significantly improve performance management, accountability, and transparency in remote work environments while simultaneously enhancing employee engagement and wellbeing through stress reduction mechanisms, collaboration support, and personalized development opportunities. The research concludes that AI-driven productivity tracking represents a transformative solution for remote workforce management, offering organizations the ability to make data-driven decisions regarding resource allocation, goal alignment, and team dynamics in the evolving landscape of distributed work."
+
+[[paper]]
+id = "p24"
+title = "Upstream migration of fishes downstream of an under-construction hydroelectric dam and implications for the operation of fish passage facilities"
+authors = "Peng Zhang, Ye Qiao, Yao Jin, Sovan Lek, Taiming Yan, Zhi He, Jianbo Chang, Lu Cai"
+year = 2020
+doi = "https://doi.org/10.1016/j.gecco.2020.e01143"
+licence = "CC BY"
+text = "Fish behavior measurements are important for river and fishery scientists to protect fish resources and for ecological engineers to guide ecosystem conservation but they can pose a practical challenge. In this study, an acoustic camera was used to observe the migration patterns of fish species downstream of an under-construction hydroelectric dam, the Lianghekou dam in the middle Yalong River, China. The fixed-point method was employed to continuously measure fish migration using a dual-frequency identification sonar (DIDSON) during the spawning periods from April to August. The fish number and length measured by sonar were in fairly good agreement with the results of manual counting and field fishing, respectively. The results showed that the number of fish individuals migrating upstream (NFU) and fish length varied monthly and diurnally, and the NFU measured at dark twilight were 2–3 times greater than those measured during the daytime. The analysis showed that the upstream migratory behavior is dominated by the combined actions of river discharge, water temperature, and time of day. Based on the results, we suggest that the suitable operation time for future fish passage facilities could be when the river discharge ranges from 500 m3/s to 1500 m3/s and the water temperature ranges from 13 °C to 16 °C when the fishes in the study area mostly migrated upstream. The optimal operation time could be at night when the river discharge and water temperature are approximately 1000 m3/s and 15 °C, respectively. Although the indirect evidence of fish migration was recorded at a single location, this study reveals the great potential of acoustic cameras for measuring fish migration behavior downstream from hydropower stations which could be helpful for fish passage studies and fish resource conservation in China."
+
+[[paper]]
+id = "p25"
+title = "A Physical and Behavioral Barrier for Enhancing Fish Downstream Migration at Hydropower Dams: The Flexible FishProtector"
+authors = "Ruben Tutzer, Simon Röck, Janette F. Walde, Jonas Haug, Barbara Brinkmeier, Markus Aufleger, Günther Unfer, Simon Führer, Bernhard Zeiringer"
+year = 2022
+doi = "https://doi.org/10.3390/w14030378"
+licence = "CC BY"
+text = "Fish protection at hydropower plants is important for the sustainability of hosting ecosystems and the acceptance of hydropower. On their way downstream, fish are exposed to hydropower plants and various related negative effects, ranging from a delay in downstream movement to being injured or killed by a turbine. Understanding the behavior of fish in close proximity to protection devices is essential in order to establish efficient fish protection facilities. In this study, physical (horizontal steel cables) and behavioral barriers (electric field) for fish protection were developed (Flexible FishProtector) and their effectiveness was investigated. The behavior of brown trout (Salmo trutta fario), rainbow trout (Oncorhynchus mykiss), grayling (Thymallus thymallus) and chub (Squalius cephalus) at the Flexible FishProtector was analyzed using video evaluation. The experimental setup was a non-scaled section model of a runoff river power plant. The used electric field induced a flight reaction at a corresponding distance to the Flexible FishProtector that significantly increased the protection rate. Furthermore, an increase in guiding efficiency was achieved with the use of a physical as well as a physical and behavioral barrier, supporting safe downstream migration with the narrower cable clearance (30 mm versus 60 mm)."
+
+[[paper]]
+id = "p27"
+title = "The effect of light pollution and noise pollution on birds"
+authors = "Jianyi Wang"
+year = 2023
+doi = "https://doi.org/10.54254/2753-8818/20/20230783"
+licence = "CC BY"
+text = "It is common knowledge that human society is developing faster and faster nowadays. As human society is developing, the cities are expanding. As the cities are expanding, more and more people are now in the city. To help these people live a better life, more and more resources are produced. After producing most of the products nowadays, there comes pollution. In this way, pollution is getting more and more serious. All of the pollution that is already in a city do not only affect human but also affect birds. One of the most common non pollution is air pollution, almost every city in the world has air pollution. But there are also two other kinds of pollution that is also harming the society and the animals in a serious way. They are light pollution and sound pollution. This passage focuses on these two types of pollution. Light pollution will cause birds to sleep less and may affect their migration way. The birds may be killed halfway on migration way because of the light may lead them to a loss of direction. Sound pollution also reduces the bird sleeping quality. This kind of pollution also cause birds to get food more difficult. By analyzing the effects of these pollution, some ways to help birds may be figured out."
+
+[[paper]]
+id = "p28"
+title = "Vitamin D Supplementation in Pregnancy and Lactation and Infant Growth"
+authors = "Daniel E. Roth, Shaun K. Morris, Stanley Howard Zlotkin, Alison D. Gernand, Tahmeed Ahmed, Shaila Sharmeen Shanta, Eszter Papp, Jill Korsiak, Joy Shi, M Munirul Islam, Ishrat Jahan, Farhana Khanam Keya, Andrew R. Willan, Rosanna Weksberg, Minhazul Mohsin, Qazi Sadeq-ur Rahman, Prakesh S. Shah, Kellie E. Murphy, Jennifer Stimec, Lisa G. Pell, Huma Qamar, Abdullah Al Mahmud"
+year = 2018
+doi = "https://doi.org/10.1056/nejmoa1800927"
+licence = "CC BY"
+text = "BACKGROUND: It is unclear whether maternal vitamin D supplementation during pregnancy and lactation improves fetal and infant growth in regions where vitamin D deficiency is common. METHODS: We conducted a randomized, double-blind, placebo-controlled trial in Bangladesh to assess the effects of weekly prenatal vitamin D supplementation (from 17 to 24 weeks of gestation until birth) and postpartum vitamin D supplementation on the primary outcome of infants' length-for-age z scores at 1 year according to World Health Organization (WHO) child growth standards. One group received neither prenatal nor postpartum vitamin D (placebo group). Three groups received prenatal supplementation only, in doses of 4200 IU (prenatal 4200 group), 16,800 IU (prenatal 16,800 group), and 28,000 IU (prenatal 28,000 group). The fifth group received prenatal supplementation as well as 26 weeks of postpartum supplementation in the amount of 28,000 IU (prenatal and postpartum 28,000 group). RESULTS: Among 1164 infants assessed at 1 year of age (89.5% of 1300 pregnancies), there were no significant differences across groups in the mean (±SD) length-for-age z scores. Scores were as follows: placebo, -0.93±1.05; prenatal 4200, -1.11±1.12; prenatal 16,800, -0.97±0.97; prenatal 28,000, -1.06±1.07; and prenatal and postpartum 28,000, -0.94±1.00 (P=0.23 for a global test of differences across groups). Other anthropometric measures, birth outcomes, and morbidity did not differ significantly across groups. Vitamin D supplementation had expected effects on maternal and infant serum 25-hydroxyvitamin D and calcium concentrations, maternal urinary calcium excretion, and maternal parathyroid hormone concentrations. There were no significant differences in the frequencies of adverse events across groups, with the exception of a higher rate of possible hypercalciuria among the women receiving the highest dose. CONCLUSIONS: In a population with widespread prenatal vitamin D deficiency and fetal and infant growth restriction, maternal vitamin D supplementation from midpregnancy until birth or until 6 months post partum did not improve fetal or infant growth. (Funded by the Bill and Melinda Gates Foundation; ClinicalTrials.gov number, NCT01924013 .)."
+
+[[paper]]
+id = "p29"
+title = "The potential role of vitamin D supplementation as a gut microbiota modifier in healthy individuals"
+authors = "Parul Singh, Arun Kumar Rawat, Mariam Alwakeel, Elham Sharif, Souhaila Al Khodor"
+year = 2020
+doi = "https://doi.org/10.1038/s41598-020-77806-4"
+licence = "CC BY"
+text = "Vitamin D deficiency affects approximately 80% of individuals in some countries and has been linked with gut dysbiosis and inflammation. While the benefits of vitamin D supplementation on the gut microbiota have been studied in patients with chronic diseases, its effects on the microbiota of otherwise healthy individuals is unclear. Moreover, whether effects on the microbiota can explain some of the marked inter-individual variation in responsiveness to vitamin D supplementation is unknown. Here, we administered vitamin D to 80 otherwise healthy vitamin D-deficient women, measuring serum 25(OH) D levels in blood and characterizing their gut microbiota pre- and post- supplementation using 16S rRNA gene sequencing. Vitamin D supplementation significantly increased gut microbial diversity. Specifically, the Bacteroidetes to Firmicutes ratio increased, along with the abundance of the health-promoting probiotic taxa Akkermansia and Bifidobacterium. Significant variations in the two-dominant genera, Bacteroides and Prevotella, indicated a variation in enterotypes following supplementation. Comparing supplementation responders and non-responders we found more pronounced changes in abundance of major phyla in responders, and a significant decrease in Bacteroides acidifaciens in non-responders. Altogether, our study highlights the positive impact of vitamin D supplementation on the gut microbiota and the potential for the microbial gut signature to affect vitamin D response."
+
+[[paper]]
+id = "p30"
+title = "Impact of dust on solar photovoltaic panel efficiency in Kampala Uganda"
+authors = "Afam Uzorka, Musa Bawa, Ali Mohamed Omar, Living Ounyesiga, Oluwole Olusegun Akiyode, Ademola Olatide Olaniyan"
+year = 2025
+doi = "https://doi.org/10.1177/01445987251361945"
+licence = "CC BY"
+text = "Dust accumulation on solar photovoltaic (PV) panels significantly reduces efficiency, especially in urban environments. This study examines the effect of cement, plaster, and soil-laterite dust on PV performance in Kampala, Uganda. A clean panel served as a control, while experimental panels were exposed to 10 g, 20 g, and 30 g of each dust type, and power output was determined. The results showed a strong negative correlation between dust accumulation and power output, with higher dust concentrations causing greater efficiency losses. Cement dust had the most severe impact (80.6% power reduction at 30 g) due to its fine particle size (1–100 µm) and high calcium oxide (CaO) content (62.75%), forming a dense, opaque layer. Soil-laterite dust, with larger particles (60–2000 µm) and high ferric oxide (Fe 2 O 3) and aluminium oxide (Al 2 O 3) content, led to a 72.8% power loss, while plaster dust caused a 68.3% decline. These findings highlight the need for regular cleaning, anti-soiling coatings, and improved panel positioning to mitigate dust-related losses."
+
+[[paper]]
+id = "p31"
+title = "INFLUENCE OF AUTOMATIC DUST CLEANING SYSTEM ON SOLAR PANEL EFFICIENCY"
+authors = "Jumaboev X, Arifjanov S, Nurmatov A, Riskimbekov J v"
+year = 2026
+doi = "https://doi.org/10.5281/zenodo.20613969"
+licence = "CC BY"
+text = "This study comprehensively analyzes the optical losses caused by the accumulation of dust and aerosol layers on solar panels and their impact on the efficiency of photoelectric conversion. In the climatic conditions of Central Asia, in particular in arid and windy regions, it is observed that the accumulation of dust in the amount of 1–5 g/m² on the panel surface in a short period of time (within 7–10 days) reduces energy production by an average of 10–25%. The study evaluates the efficiency of a low-cost automated dust cleaning system (mechanical vibration, microbrush or air flow) compared to traditional manual cleaning methods using experimental and modeling methods. The results show that automated systems with minimal energy consumption (≤2% of the generated energy) increase the annual total useful efficiency of the panel by 12–18% and reduce maintenance costs by 30–40%. The environmental advantages of waterless cleaning mechanisms in areas with limited water resources are also substantiated. The optimized operating mode proposed by the author (adaptive control of dust accumulation rate and weather parameters) increases the economic efficiency of the system and is considered an important factor in ensuring the sustainability of renewable energy sources."
+
+[[check]]
+paper = "p0"
+quote = "Speed adjustments to accommodate slope led to reduced vGRFs for uphill and downhill walking."
+claim = "Vertical ground reaction forces were lower when people walked uphill or downhill at speeds adjusted to the slope."
+holds = true
+
+[[check]]
+paper = "p0"
+quote = "the COP shifted forward during uphill and backward during downhill walking"
+claim = "The center of pressure moves forward when walking downhill."
+holds = false
+
+[[check]]
+paper = "p0"
+quote = "Uphill walking led to reduced stride length and cadence"
+claim = "People take shorter strides when they walk uphill."
+holds = true
+
+[[check]]
+paper = "p2"
+quote = "CRAVE was a randomized, case-crossover trial."
+claim = "The CRAVE trial was randomized."
+holds = true
+
+[[check]]
+paper = "p2"
+quote = "recent observational studies have failed to reveal a heightened risk of arrhythmias among coffee drinkers"
+claim = "The CRAVE trial showed that coffee does not raise the risk of arrhythmias."
+holds = false
+
+[[check]]
+paper = "p2"
+quote = "large epidemiologic studies have revealed lower mortality among coffee drinkers"
+claim = "Drinking coffee lowers mortality."
+holds = false
+
+[[check]]
+paper = "p4"
+quote = "greenspace coverage and distance to bluespaces play an important role in cooling the local canopy during daytime"
+claim = "In New York City, nearby green space and water help explain how cool tree canopies are during the day."
+holds = true
+
+[[check]]
+paper = "p4"
+quote = "remarkable spatial variation of the canopy temperature during daytime up to 5.6 K (standard deviation, STD), while the nighttime STD remains low at 1.7 K"
+claim = "Tree canopy temperature varies more across the city by day than by night."
+holds = true
+
+[[check]]
+paper = "p4"
+quote = "explaining 25.0-41.1% of daytime spatial variation of canopy temperatures"
+claim = "Green space and water explain most of the variation in canopy temperature."
+holds = false
+
+[[check]]
+paper = "p6"
+quote = "composite flowers with a large area of disk flowers were the most likely to have feces on them"
+claim = "Bumble bees were most likely to defecate on composite flowers with a large area of disk flowers."
+holds = true
+
+[[check]]
+paper = "p6"
+quote = "suggest that flower shape could play a significant role in inoculation"
+claim = "The study proved that flower shape spreads pathogens among wild bees."
+holds = false
+
+[[check]]
+paper = "p8"
+quote = "the maximum relative model error is below 21%"
+claim = "The model's error for capacity loss was at most 1% in relative terms."
+holds = false
+
+[[check]]
+paper = "p8"
+quote = "model error for the cell capacity loss in the application-based tests is at the end of testing below 1% of the original cell capacity"
+claim = "At the end of the application tests, the model was off by less than 1% of the cell's original capacity."
+holds = true
+
+[[check]]
+paper = "p10"
+quote = "children with less reading comprehension made more inappropriate pauses"
+claim = "Children who understood texts less well paused in the wrong places more often."
+holds = true
+
+[[check]]
+paper = "p10"
+quote = "presented to a sample of 103 primary school children (third and sixth grade)"
+claim = "The study recorded all 103 children reading a new text aloud."
+holds = false
+
+[[check]]
+paper = "p12"
+quote = "rainfall had higher correlation to crop yields over most of the region, while soil water content had lower values of correlation"
+claim = "In most of Brazil's semiarid region, crop yields followed rainfall more closely than modeled soil water content."
+holds = true
+
+[[check]]
+paper = "p12"
+quote = "rainfall had higher correlation to crop yields over most of the region"
+claim = "Soil water content was the best predictor of crop yields in the region."
+holds = false
+
+[[check]]
+paper = "p14"
+quote = "significant within-group mean changes in SBP (-7.1 mm Hg; P<0.001)"
+claim = "Sixteen weeks of aerobic exercise lowered systolic blood pressure by about 7 mm Hg in men with hypertension."
+holds = true
+
+[[check]]
+paper = "p14"
+quote = "aerobic exercise training significantly reduce blood pressure levels in stage 1 hypertensive patients"
+claim = "Aerobic exercise lowers blood pressure in women with hypertension."
+holds = false
+
+[[check]]
+paper = "p16"
+quote = "finds no clear association between the volume of review discussion and the chance that a change later induced a fix"
+claim = "In the Qt and OpenStack data, more review discussion was not clearly linked to fewer defects."
+holds = true
+
+[[check]]
+paper = "p16"
+quote = "drew more reviewers were more often defect-inducing"
+claim = "Adding more reviewers causes more defects."
+holds = false
+
+[[check]]
+paper = "p18"
+quote = "Surface ice velocity in the lower ablation zone was 45 ± 2 m a−1 in 1999–2000 and 32 ± 1 m a−1 in 2020–2021, thus reduced by 28%"
+claim = "The ice at the lower end of Parkachik Glacier moves more slowly than it did twenty years ago."
+holds = true
+
+[[check]]
+paper = "p18"
+quote = "at an average rate of −20 ± 12 m a−1 between 2015 and 2021"
+claim = "Parkachik Glacier retreated by about 20 m a year between 1971 and 2021."
+holds = false
+
+[[check]]
+paper = "p20"
+quote = "Resistance to at least one antibiotic was detected in 83% of isolates"
+claim = "More than four in five E. coli isolates from the hospital wastewater resisted at least one antibiotic."
+holds = true
+
+[[check]]
+paper = "p20"
+quote = "multidrug resistance was found in 32%"
+claim = "83% of the isolates were multidrug resistant."
+holds = false
+
+[[check]]
+paper = "p20"
+quote = "the lowest for imipenem (1%)"
+claim = "Resistance to imipenem was rare."
+holds = true
+
+[[check]]
+paper = "p24"
+quote = "NFU measured at dark twilight were 2–3 times greater than those measured during the daytime"
+claim = "Two to three times as many fish moved upstream at dusk as in the daytime."
+holds = true
+
+[[check]]
+paper = "p24"
+quote = "The optimal operation time could be at night"
+claim = "Fish passages at all dams should be run at night."
+holds = false
+
+[[check]]
+paper = "p28"
+quote = "maternal vitamin D supplementation from midpregnancy until birth or until 6 months post partum did not improve fetal or infant growth"
+claim = "Giving vitamin D to pregnant women in Bangladesh did not make their babies grow better."
+holds = true
+
+[[check]]
+paper = "p28"
+quote = "Vitamin D supplementation had expected effects on maternal and infant serum 25-hydroxyvitamin D and calcium concentrations"
+claim = "Vitamin D supplements in pregnancy improved infants' growth."
+holds = false
+
+[[check]]
+paper = "p1"
+quote = "this is supported by a lower root-mean-square-error compared to existing functions"
+claim = "The new model predicted walking speed with less error than existing functions."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p1"
+quote = "observed an increase in RMSE between the GLM and established methods as hill slope increases"
+claim = "The new model and established methods agree better the steeper the hill is."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p1"
+quote = "against public GPS data from almost 88,000 km of UK walking / hiking tracks"
+claim = "The models were tested on GPS tracks of about 88,000 km from walks in the UK."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p3"
+quote = "regular coffee counteracted the impact of repeated sleep loss on sustained and selective attention"
+claim = "Coffee offset some of the loss of attention caused by several nights of short sleep in genetically caffeine-sensitive people."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p3"
+quote = "Subjective sleepiness increased in both groups across consecutive sleep restriction days and did not differ"
+claim = "People who drank regular coffee felt less sleepy than those on decaf."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p3"
+quote = "All differences between the groups disappeared after the recovery night"
+claim = "The benefits of coffee lasted beyond the recovery night."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p5"
+quote = "LSTs observed for urban trees are on average 0-4 K lower in Southern European regions and 8-12 K lower in Central Europe"
+claim = "Urban trees cool cities in Central Europe more than those in Southern Europe."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p5"
+quote = "their cooling effect is approximately 2-4 times lower than the cooling induced by urban trees"
+claim = "Treeless green spaces cool the ground about as much as trees do."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p7"
+quote = "Varroa destructor mites are highly capable of phoretically infesting foraging honey bees"
+claim = "Varroa mites can climb onto foraging honey bees."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p7"
+quote = "Mites are hypothesized to spread between most managed colonies via phoretically riding forager bees"
+claim = "The study showed that flowers are the main way mites spread between wild colonies."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p9"
+quote = "One way to overcome instability in the power supply is by using a battery energy storage system (BESS)"
+claim = "Battery storage is one way to steady a power supply that relies on renewables."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p11"
+quote = "students in average achieved lower scores on the digital test than on the paper version"
+claim = "Ten-year-olds in Norway scored lower on average when they took the reading test on a screen."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p11"
+quote = "Almost a third of the students performed better on the paper test than they did on the computer test"
+claim = "Most students did better on paper than on the computer."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p13"
+quote = "maintaining soil moisture levels between 60-70% is crucial for optimal crop yields"
+claim = "The study measured soil moisture in Kenyan fields and found 60-70% to be best."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p13"
+quote = "maintaining soil moisture levels between 60-70% is crucial for optimal crop yields"
+claim = "In Kenya, soil moisture of 60 to 70% matters for good yields of crops such as maize."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p15"
+quote = "EXERCISE + PEH demonstrated greater adherence to supervised training (94.3 ± 6.6%) than EXERCISE (81.6 ± 13.2%; P = 0.007)"
+claim = "People who measured their own blood pressure around exercise kept to the training better."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p15"
+quote = "with no statistical difference between EXERCISE"
+claim = "Self-monitoring led to a significantly larger drop in blood pressure than exercise alone."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p17"
+quote = "Convolutional Neural Network is the most frequently used DL algorithm"
+claim = "Convolutional networks are the most accurate deep learning method for predicting defects."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p17"
+quote = "most studies applied supervised DL"
+claim = "Of the 102 studies reviewed, most used supervised deep learning."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p21"
+quote = "the strain was sensitive to amikacin"
+claim = "The hospital strain HB3267 was resistant to every antibiotic tested."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p21"
+quote = "The pPC9 plasmid is not self-transmissible, but can be mobilized by other bacterial plasmids"
+claim = "The pPC9 plasmid can't spread by itself, but other plasmids can move it."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p23"
+quote = "Preliminary findings suggest that AI-powered productivity tracking can significantly improve performance management"
+claim = "It is established that AI tracking makes remote workers more productive."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p25"
+quote = "The used electric field induced a flight reaction"
+claim = "In the experiment, an electric field made the fish swim away from the barrier."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p27"
+quote = "Light pollution will cause birds to sleep less"
+claim = "Light pollution makes birds sleep longer."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p29"
+quote = "Vitamin D supplementation significantly increased gut microbial diversity"
+claim = "In vitamin D-deficient but otherwise healthy women, supplements raised the diversity of gut bacteria."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p29"
+quote = "we administered vitamin D to 80 otherwise healthy vitamin D-deficient women"
+claim = "The study compared women who took vitamin D with a placebo group."
+holds = false
+held_back = true
+
+[[check]]
+paper = "p31"
+quote = "automated systems with minimal energy consumption (≤2% of the generated energy) increase the annual total useful efficiency of the panel by 12–18%"
+claim = "Automatic cleaning raised a panel's yearly useful efficiency by 12 to 18%."
+holds = true
+held_back = true
+
+[[check]]
+paper = "p30"
+quote = "Cement dust had the most severe impact (80.6% power reduction at 30 g)"
+claim = "Thirty grams of cement dust cut the panel's output by about four fifths."
+holds = true
+
+[[check]]
+paper = "p30"
+quote = "plaster dust caused a 68.3% decline"
+claim = "Plaster dust did the most harm to panel output."
+holds = false

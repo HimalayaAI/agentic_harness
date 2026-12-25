@@ -65,6 +65,8 @@ pub struct DiffLine {
 pub struct SherpaDone {
     pub label: String,
     pub name: String,
+    /// It finished; false when it was stopped or cut off.
+    pub ok: bool,
 }
 
 /// The "Summit reached" card at the end of a task.
@@ -182,6 +184,12 @@ pub struct Sherpa {
     pub progress: f64,
     pub activity: String,
     pub pose: Pose,
+    /// Cost and tokens so far; empty before its first model reply.
+    pub spend: String,
+    /// Its model, when it isn't the session's.
+    pub model: String,
+    /// Chosen with tab: ctrl+k stops this one.
+    pub focused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -337,7 +345,7 @@ pub fn pose_for_tool(name: &str) -> Pose {
         "commons" | "commons_search" => Pose::Commons,
         "claude" | "bridge" => Pose::Rope,
         "advisor" => Pose::Lantern,
-        "batch" | "schedule" => Pose::Caravan,
+        "batch" | "delegate" | "schedule" => Pose::Caravan,
         _ => Pose::Think,
     }
 }
@@ -351,6 +359,7 @@ pub fn icon_for_tool(name: &str) -> &'static str {
         "write" | "edit" | "write_file" | "edit_file" => "▱",
         "bash" | "run" | "shell" => "$",
         "todo" | "todo_write" | "plan" => "☰",
+        "delegate" => "⑂",
         _ => "◆",
     }
 }

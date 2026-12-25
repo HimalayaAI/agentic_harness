@@ -27,10 +27,17 @@ pub struct SandboxConfig {
     pub enabled: bool,
     pub workspace: PathBuf,
     pub allow_network: bool,
+    /// Mount the workspace read-only; only `extra_rw` paths stay writable
+    /// (helper agents, which own just part of the repo).
+    pub workspace_ro: bool,
     /// Extra writable paths (e.g. a cargo registry), opt-in.
     pub extra_rw: Vec<PathBuf>,
     /// Paths hidden from sandboxed processes.
     pub masked: Vec<PathBuf>,
+    /// Hidden too, but may lie inside the workspace (held-out data).
+    pub hidden: Vec<PathBuf>,
+    /// Devices commands may use, e.g. /dev/nvidia0.
+    pub devices: Vec<PathBuf>,
     /// Proxy for allowlisted domains when the network is otherwise cut.
     pub egress: Option<Egress>,
     /// The T1 tier for job runs (findings/00 §9): run the command under
@@ -47,8 +54,11 @@ impl SandboxConfig {
             enabled: true,
             workspace: workspace.into(),
             allow_network: false,
+            workspace_ro: false,
             extra_rw: vec![],
             masked: default_masked(),
+            hidden: vec![],
+            devices: vec![],
             egress: None,
             gvisor: None,
         }
@@ -88,6 +98,7 @@ pub fn default_masked() -> Vec<PathBuf> {
         ".config/hal/credentials",
         ".config/hal/orgs",
         ".config/hal/individual",
+        ".config/hal/mcp-auth",
         ".local/share/keyrings",
     ]
     .iter()
@@ -152,12 +163,24 @@ pub fn wrap(cfg: &SandboxConfig, program: &str, args: &[String]) -> (String, Vec
         mask(&mut a, m);
     }
     let ws = cfg.workspace.to_string_lossy().to_string();
-    a.extend(["--bind".into(), ws.clone(), ws.clone()]);
+    let mount = if cfg.workspace_ro {
+        "--ro-bind"
+    } else {
+        "--bind"
+    };
+    a.extend([mount.into(), ws.clone(), ws.clone()]);
     for p in &cfg.extra_rw {
         if p.exists() {
             let s = p.to_string_lossy().to_string();
             a.extend(["--bind".into(), s.clone(), s]);
         }
+    }
+    for m in &cfg.hidden {
+        mask(&mut a, m);
+    }
+    for d in &cfg.devices {
+        let s = d.to_string_lossy().to_string();
+        a.extend(["--dev-bind-try".into(), s.clone(), s]);
     }
     a.extend(["--chdir".into(), ws, "--".into()]);
     if let Some(e) = egress {
@@ -225,6 +248,8 @@ mod tests {
     fn wrap_shapes_argv() {
         let cfg = SandboxConfig {
             masked: vec![],
+            hidden: vec![],
+            devices: vec![],
             ..SandboxConfig::new("/work")
         };
         let (prog, argv) = wrap(&cfg, "bash", &["-c".into(), "ls".into()]);
@@ -252,6 +277,8 @@ mod tests {
         std::fs::create_dir_all(&ws).unwrap();
         let cfg = SandboxConfig {
             masked: vec![secret_dir.clone()],
+            hidden: vec![],
+            devices: vec![],
             ..SandboxConfig::new(&ws)
         };
         let script = format!(

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" font-family="ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace"><title>How /study checks an answer</title><defs><marker id="accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#40cfde"/></marker><marker id="stop" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f2a93b"/></marker></defs><rect width="960" height="400" rx="14" fill="#0a1730"/><text x="28" y="40" font-size="16" fill="#eaf2ff" font-weight="700" text-anchor="start">How /study gets from a question to an answer</text>
+<text x="28" y="62" font-size="12.5" fill="#9db2d6" text-anchor="start">Green steps are done by code, not by a model.</text>
+<rect x="28.0" y="88" width="136" height="136" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5"/>
+<text x="42.0" y="113" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Question</text>
+<text x="42.0" y="134" font-size="12" fill="#9db2d6" text-anchor="start">split into</text>
+<text x="42.0" y="152" font-size="12" fill="#9db2d6" text-anchor="start">parts</text>
+<text x="42.0" y="212" font-size="11.5" fill="#40cfde" font-weight="700" text-anchor="start">model</text>
+<rect x="181.6" y="88" width="136" height="136" rx="9" fill="#10234a" stroke="#4fbf7a" stroke-width="1.5"/>
+<text x="195.6" y="113" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Sources</text>
+<text x="195.6" y="134" font-size="12" fill="#9db2d6" text-anchor="start">your files,</text>
+<text x="195.6" y="152" font-size="12" fill="#9db2d6" text-anchor="start">papers, web;</text>
+<text x="195.6" y="170" font-size="12" fill="#9db2d6" text-anchor="start">kept as read</text>
+<text x="195.6" y="212" font-size="11.5" fill="#4fbf7a" font-weight="700" text-anchor="start">code + model</text>
+<polyline points="164.0,150 181.6,150" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)"/>
+<rect x="335.2" y="88" width="136" height="136" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5"/>
+<text x="349.2" y="113" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Claims</text>
+<text x="349.2" y="134" font-size="12" fill="#9db2d6" text-anchor="start">each one with</text>
+<text x="349.2" y="152" font-size="12" fill="#9db2d6" text-anchor="start">an exact quote</text>
+<text x="349.2" y="212" font-size="11.5" fill="#40cfde" font-weight="700" text-anchor="start">model</text>
+<polyline points="317.6,150 335.2,150" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)"/>
+<rect x="488.79999999999995" y="88" width="136" height="136" rx="9" fill="#10234a" stroke="#4fbf7a" stroke-width="1.5"/>
+<text x="502.79999999999995" y="113" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Quote there?</text>
+<text x="502.79999999999995" y="134" font-size="12" fill="#9db2d6" text-anchor="start">looked up in</text>
+<text x="502.79999999999995" y="152" font-size="12" fill="#9db2d6" text-anchor="start">the source,</text>
+<text x="502.79999999999995" y="170" font-size="12" fill="#9db2d6" text-anchor="start">word for word</text>
+<text x="502.79999999999995" y="212" font-size="11.5" fill="#4fbf7a" font-weight="700" text-anchor="start">code</text>
+<polyline points="471.2,150 488.79999999999995,150" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)"/>
+<rect x="642.4" y="88" width="136" height="136" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5"/>
+<text x="656.4" y="113" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Says so?</text>
+<text x="656.4" y="134" font-size="12" fill="#9db2d6" text-anchor="start">claim and quote</text>
+<text x="656.4" y="152" font-size="12" fill="#9db2d6" text-anchor="start">alone, in a</text>
+<text x="656.4" y="170" font-size="12" fill="#9db2d6" text-anchor="start">new request</text>
+<text x="656.4" y="212" font-size="11.5" fill="#40cfde" font-weight="700" text-anchor="start">model, or a 2nd</text>
+<polyline points="624.8,150 642.4,150" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)"/>
+<rect x="796.0" y="88" width="136" height="136" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5"/>
+<text x="810.0" y="113" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Answer</text>
+<text x="810.0" y="134" font-size="12" fill="#9db2d6" text-anchor="start">checked claims</text>
+<text x="810.0" y="152" font-size="12" fill="#9db2d6" text-anchor="start">only, numbered</text>
+<text x="810.0" y="170" font-size="12" fill="#9db2d6" text-anchor="start">sources</text>
+<text x="810.0" y="212" font-size="11.5" fill="#40cfde" font-weight="700" text-anchor="start">model, checked</text>
+<polyline points="778.4,150 796.0,150" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)"/>
+<rect x="412" y="284" width="240" height="84" rx="9" fill="#10234a" stroke="#f2a93b" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="426" y="309" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">No: set apart</text>
+<text x="426" y="330" font-size="12" fill="#9db2d6" text-anchor="start">listed as not backed</text>
+<text x="426" y="348" font-size="12" fill="#9db2d6" text-anchor="start">by a source</text>
+<rect x="676" y="284" width="256" height="84" rx="9" fill="#10234a" stroke="#f2a93b" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="690" y="309" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">No: cut down to its quote</text>
+<text x="690" y="330" font-size="12" fill="#9db2d6" text-anchor="start">and checked once more, or</text>
+<text x="690" y="348" font-size="12" fill="#9db2d6" text-anchor="start">listed as not supported</text>
+<polyline points="548.8,224 548.8,284" fill="none" stroke="#f2a93b" stroke-width="2" marker-end="url(#stop)"/>
+<polyline points="710.4,224 710.4,284" fill="none" stroke="#f2a93b" stroke-width="2" marker-end="url(#stop)"/>
+<rect x="28" y="284" width="340" height="84" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5"/>
+<text x="42" y="309" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Also shown</text>
+<text x="42" y="330" font-size="12" fill="#9db2d6" text-anchor="start">where sources disagree, what nobody</text>
+<text x="42" y="348" font-size="12" fill="#9db2d6" text-anchor="start">answered, how thin the evidence is</text></svg>

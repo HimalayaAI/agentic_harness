@@ -2,6 +2,7 @@
 //! (`hal_ui::model`), handles keys, and renders through `hal_ui` screens so a
 //! real session looks exactly like the mockups.
 
+use crate::helpers::{self, Helpers};
 use crate::input::Input;
 use crate::palette;
 use crate::trek_row;
@@ -23,6 +24,12 @@ use unicode_width::UnicodeWidthChar;
 pub enum Action {
     None,
     Submit(String),
+    /// `/batch <task>`: the main agent splits the task across helpers.
+    Batch(String),
+    /// Set up a scored research run for this goal.
+    Research(String),
+    /// Answer this question from sources, in the background.
+    Study(String),
     Interrupt,
     Clear,
     Quit,
@@ -42,6 +49,8 @@ pub enum Action {
     OpenPanel(String, Option<String>),
     /// Make a change from a panel row: (panel, key, values).
     ApplyPanel(String, String, Vec<String>),
+    /// Keep the turn on offer (or the last one) as a test case.
+    SaveCase,
     /// `/effort LEVEL` (None: the model's default).
     Effort(Option<String>),
 }
@@ -51,6 +60,8 @@ struct Pending {
     reply: Option<oneshot::Sender<ApprovalAnswer>>,
     /// No "don't ask again" option (Commons saves): choice 1 declines.
     once_only: bool,
+    /// The helper that asks (its place in the summit view).
+    helper: Option<usize>,
 }
 
 /// The gateway budget for this user and team, from `hald`.
@@ -103,33 +114,64 @@ const PREVIEWS: &[(&str, &str)] = &[
 
 /// Commands from the design that don't exist yet: they say so instead of
 /// showing sample data.
-const NOT_BUILT: &[(&str, &str)] = &[
-    (
-        "summit",
-        "Parallel sub-agents (sherpas) aren't in HAL yet.\nFor now, split the work into separate tasks, or run several `hal -p` sessions side by side.",
-    ),
-    (
-        "pack",
-        "Compacting the context on demand isn't in HAL yet.\nClaude models compact automatically near the limit; /clear starts fresh.",
-    ),
-    (
-        "batch",
-        "Half-price batch runs aren't in HAL yet.\n`hal eval` runs a task suite; on an org server, `hal jobs` runs work unattended.",
-    ),
-];
+const NOT_BUILT: &[(&str, &str)] = &[(
+    "pack",
+    "Compacting the context on demand isn't in HAL yet.\nClaude models compact automatically near the limit; /clear starts fresh.",
+)];
+
+/// `/batch` and `/summit` tasks may span lines, unlike other commands.
+fn is_batch(text: &str) -> bool {
+    matches!(
+        text.split_whitespace().next(),
+        Some("/batch" | "/summit" | "/research")
+    )
+}
+
+/// What the agent gets for a line the user sent: `/batch` (a queued one,
+/// too) becomes the delegation request.
+pub fn to_send(text: String) -> String {
+    match text.strip_prefix("/batch ") {
+        Some(task) => hal_core::delegate::batch_prompt(task.trim()),
+        None => match text.strip_prefix("/research ") {
+            Some(goal) => format!("{}\n\n{RESEARCH_NOTE}", goal.trim()),
+            None => text,
+        },
+    }
+}
+
+const RESEARCH_NOTE: &str = "Set this up as a scored research run with the research_start tool; don't do the research yourself.\n\
+1. Check what's already known (saved findings, the repo).\n\
+2. Find or work out a command that prints `score: NUMBER` for this goal, and run it once to see that it works and how long it takes. \
+If there is none, write a small scoring script and ask the user to review and commit it before going on.\n\
+3. Call research_start with that command, the fewest files that make sense (never the scorer or its data), and sensible limits. \
+Leave out every option you have no reason for; never create data or folders to fill one in.\n\
+If the goal has no number to improve, say so, answer it as a normal research question, and mention that `/study` answers questions from checked sources.";
+
+pub const BATCH_HELP: &str = "HAL splits the task into independent parts and hands each to a helper agent.\n\
+The helpers run at the same time, each with a fresh context; HAL checks and combines their reports.\n\
+Helpers that change files each own different files. HAL runs the repo's checks on everything at the end.\n\
+e.g. /batch find every place we parse dates and list the formats each accepts";
 
 pub const HELP: &str = "commands
   /model /effort /backend   model, effort, inference backend
   /context /budget /diff    context window, spend, changes since the last commit
-  /commons /claude /mcp     Commons, the Claude Code bridge, MCP servers
-  /skills /batch /chiya     skills, batch and background jobs
-  /summit /plan /pack       parallel sherpas, plan mode, compaction
+  /commons /claude          Commons, the Claude Code bridge
+  /eco /mcp                 connections (models, agents, data), MCP servers
+  /batch <task>             split a task across helpers that run in parallel
+  /research <goal>          improve a score over many tries, unattended
+  /study <question>         answer a question from checked sources
+                            (--papers, --web: search online too)
+  /improve                  practise on test cases, tune HAL's lessons
+  /case                     keep the last turn that taught HAL something
+  /skills /chiya            skills, background jobs
+  /plan /pack               plan mode, compaction
   /settings /yeti on|off    sharing settings, the mascot
   /mode [m] /status /clear /exit
 keys
   ⏎ send (queued while HAL works) · ⇧⏎ ctrl+j newline · esc interrupt
   ⇧tab mode · ctrl+o expand thoughts · ctrl+t toggle plan · ctrl+g teams
-  approvals: ↑↓ or a number to choose · ⏎ confirm · esc decline (type first to say why)";
+  approvals: ↑↓ or a number to choose · ⏎ confirm · esc decline (type first to say why)
+  helpers: tab picks one · ctrl+k stops it, or the one asking for approval · the rest go on";
 
 pub struct Live {
     pub s: Session,
@@ -139,7 +181,22 @@ pub struct Live {
     pub input: Input,
     pub mode: ModeCell,
     approval: Option<Pending>,
+    /// Helpers running for a `delegate` call (the summit view), kept so the
+    /// view comes back after an approval prompt.
+    helpers: Option<Helpers>,
     pub queued: Vec<String>,
+    /// The agent has the `delegate` tool (role and engine allow it).
+    pub batch_on: bool,
+    /// The agent can start research runs.
+    pub research_on: bool,
+    /// Turns can become test cases here.
+    pub cases_on: bool,
+    /// The test case on offer, and whether it was shown yet.
+    case: Option<(crate::cases::Offer, bool)>,
+    /// Finished studies (question, answer), shown between turns.
+    pub arrived: Vec<(String, Vec<String>)>,
+    /// Columns of the terminal when it was last drawn.
+    cols: std::cell::Cell<i32>,
     pub frame: u32,
     pub focused: bool,
     pub reduce: bool,
@@ -161,6 +218,8 @@ pub struct Live {
     text_buf: String,
     turn_start: Option<Instant>,
     turn_tokens: u64,
+    /// What the session has cost so far, running helpers included.
+    session_cost: f64,
     pub window: u64,
     pub admin: bool,
     /// Org functions the role hides (their slash commands are hidden too).
@@ -212,15 +271,18 @@ fn idle_stage() -> StageView {
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut out = vec![];
     for para in text.lines() {
-        let mut line = String::new();
-        let mut w = 0usize;
-        for word in para.split(' ') {
+        // Code keeps its indent, also where a line goes on below.
+        let words = para.trim_start_matches(' ');
+        let indent = (para.len() - words.len()).min(width / 2);
+        let mut line = " ".repeat(indent);
+        let mut w = indent;
+        for word in words.split(' ') {
             let ww: usize = word.chars().map(|c| c.width().unwrap_or(0)).sum();
-            if w > 0 && w + 1 + ww > width {
-                out.push(std::mem::take(&mut line));
-                w = 0;
+            if w > indent && w + 1 + ww > width {
+                out.push(std::mem::replace(&mut line, " ".repeat(indent)));
+                w = indent;
             }
-            if w > 0 {
+            if w > indent {
                 line.push(' ');
                 w += 1;
             }
@@ -324,7 +386,7 @@ fn thinking_stage() -> StageView {
 }
 
 /// "read src/x.py" → "src/x.py"; "bash: cargo test" → "cargo test".
-fn args_from_summary(name: &str, summary: &str) -> String {
+pub(crate) fn args_from_summary(name: &str, summary: &str) -> String {
     let shown = display_name(name);
     for p in [
         format!("{shown} "),
@@ -395,7 +457,14 @@ impl Live {
             input: Input::default(),
             mode,
             approval: None,
+            helpers: None,
             queued: vec![],
+            batch_on: true,
+            research_on: true,
+            cases_on: false,
+            case: None,
+            arrived: vec![],
+            cols: std::cell::Cell::new(112),
             frame: 0,
             focused: true,
             reduce: crate::showcase::reduce_motion(),
@@ -412,6 +481,7 @@ impl Live {
             text_buf: String::new(),
             turn_start: None,
             turn_tokens: 0,
+            session_cost: 0.0,
             window: 200_000,
             admin: false,
             hidden: vec![],
@@ -436,6 +506,11 @@ impl Live {
         self.s.busy
     }
 
+    /// Room for text in the transcript, as last drawn.
+    fn text_width(&self) -> usize {
+        (self.cols.get().min(112) - 6).max(20) as usize
+    }
+
     pub fn say(&mut self, msg: impl Into<String>) {
         self.flash = Some((msg.into(), Instant::now()));
     }
@@ -449,8 +524,33 @@ impl Live {
         });
     }
 
+    pub fn study_started(&mut self, r: Result<String, String>) {
+        match r {
+            Ok(_) => self.notice(
+                Tone::Info,
+                "Studying in the background",
+                "The answer appears here when it's done; /study shows progress and can stop it.",
+            ),
+            Err(e) => self.notice(Tone::Warn, "The study didn't start", e),
+        }
+    }
+
     /// Animation frame to draw: frozen when unfocused or with reduced motion.
     pub fn tick(&mut self) {
+        // Never into the middle of a turn's output.
+        if !self.s.busy {
+            for (q, a) in std::mem::take(&mut self.arrived) {
+                self.started = true;
+                let mut l = vec![format!("Study: {q}"), String::new()];
+                for line in a {
+                    if line.is_empty() {
+                        l.push(String::new());
+                    }
+                    l.extend(wrap(&line, self.text_width()));
+                }
+                self.s.blocks.push(Block::Text(l));
+            }
+        }
         if self.focused && !self.reduce {
             self.frame = self.frame.wrapping_add(1);
         }
@@ -537,7 +637,7 @@ impl Live {
     fn end_thinking(&mut self) {
         if let Some((t0, text)) = self.thinking.take() {
             let secs = t0.elapsed().as_secs_f64();
-            let lines = wrap(text.trim(), 104);
+            let lines = wrap(text.trim(), self.text_width());
             let turn_start = self
                 .s
                 .blocks
@@ -565,7 +665,7 @@ impl Live {
     fn stream_text(&mut self, delta: &str) {
         self.end_thinking();
         self.text_buf.push_str(delta);
-        let lines = wrap(self.text_buf.trim_start_matches('\n'), 106);
+        let lines = wrap(self.text_buf.trim_start_matches('\n'), self.text_width());
         if self.streaming
             && let Some(Block::Text(l)) = self.s.blocks.last_mut()
         {
@@ -659,6 +759,64 @@ impl Live {
                     self.s.apply(UiEvent::StageProgress(thinking_stage()));
                 }
             }
+            AgentEvent::HelpersStarted {
+                id, helpers, stops, ..
+            } => {
+                self.end_thinking();
+                let h = Helpers::new(id, &helpers, stops);
+                let n = h.rows.len();
+                self.s.apply(UiEvent::SummitStart {
+                    note: format!(
+                        "sending {n} helper{} up in parallel, each with its own context",
+                        if n == 1 { "" } else { "s" }
+                    ),
+                    sherpas: h.rows.clone(),
+                });
+                self.helpers = Some(h);
+            }
+            AgentEvent::HelperProgress {
+                index,
+                steps,
+                tool,
+                activity,
+                ..
+            } => {
+                if let Some(h) = &mut self.helpers {
+                    h.progress(index, steps, &tool, &activity);
+                    self.redraw_helpers();
+                }
+            }
+            AgentEvent::HelperUsage {
+                index,
+                model,
+                cost_usd,
+                tokens,
+                session_cost_usd,
+                ..
+            } => {
+                if let Some(h) = &mut self.helpers {
+                    self.turn_tokens += h.usage(index, model, cost_usd, tokens);
+                    self.session_cost = session_cost_usd;
+                    self.s.status.tokens = Some(if session_cost_usd > 0.0 {
+                        format!(
+                            "session ${session_cost_usd:.2}  ·  {}",
+                            ktok(self.turn_tokens)
+                        )
+                    } else {
+                        ktok(self.turn_tokens)
+                    });
+                    self.redraw_helpers();
+                }
+            }
+            AgentEvent::HelpersFinished { results, ms, .. } => {
+                let (note, sherpas) = helpers::done(&results, ms);
+                self.s.blocks.push(Block::SummitDone { note, sherpas });
+                self.helpers = None;
+                self.s.status.tokens = None;
+                if matches!(self.s.dock, Dock::Summit(_)) {
+                    self.s.dock = Dock::None;
+                }
+            }
             AgentEvent::ApprovalNeeded {
                 id,
                 summary,
@@ -667,18 +825,43 @@ impl Live {
                 grant,
                 reply,
             } => {
+                let helper = self.helpers.as_ref().and_then(|h| h.asking(&id));
+                if let (Some(h), Some(i)) = (&self.helpers, helper)
+                    && !h.running(i)
+                {
+                    // Asked just before the user stopped it.
+                    return None;
+                }
                 self.end_thinking();
                 // A Commons save shows the full text the team will see.
                 let commons_save = summary.starts_with("save to Commons");
                 if commons_save {
                     let mut lines = vec![];
                     for l in detail.lines() {
-                        lines.extend(wrap(l, 104));
+                        lines.extend(wrap(l, self.text_width()));
                         if l.is_empty() {
                             lines.push(String::new());
                         }
                     }
                     self.s.blocks.push(Block::Text(lines));
+                }
+                // A web address or the words of a search, in full: the card
+                // would cut them short, and they can carry data out.
+                let page = summary
+                    .rfind("read web page ")
+                    .map(|i| summary[i + "read web page ".len()..].to_string())
+                    .or_else(|| {
+                        let search = ["search papers for ", "search Wikipedia for "]
+                            .iter()
+                            .chain(&["search SearXNG for ", "search Brave Search for "])
+                            .any(|s| summary.contains(s));
+                        search.then(|| summary.clone())
+                    });
+                if let Some(url) = &page {
+                    let url: Vec<char> = url.chars().collect();
+                    self.s.blocks.push(Block::Text(
+                        url.chunks(100).map(|c| c.iter().collect()).collect(),
+                    ));
                 }
                 let is_edit = summary.starts_with("edit ")
                     || summary.starts_with("write ")
@@ -730,6 +913,11 @@ impl Live {
                     .map(|_| format!("$ {}", detail.lines().next().unwrap_or("")));
                 let title = if command.is_some() {
                     "HAL wants to run a shell command".to_string()
+                } else if page.is_some() {
+                    format!(
+                        "HAL wants to read this page on {}",
+                        grant.pattern.as_deref().unwrap_or("the web")
+                    )
                 } else {
                     format!("HAL wants to {summary}")
                 };
@@ -766,7 +954,13 @@ impl Live {
                         "teammates will see the text above · trust t0 until someone verifies it"
                             .into();
                 }
+                if helper.is_some()
+                    && let Dock::Permission(p) = &mut self.s.dock
+                {
+                    p.footer = format!("ctrl+k stops this helper · {}", p.footer);
+                }
                 self.approval = Some(Pending {
+                    helper,
                     grant,
                     reply: Some(reply),
                     once_only: commons_save,
@@ -775,8 +969,10 @@ impl Live {
             AgentEvent::Usage {
                 usage,
                 context_tokens,
+                session_cost_usd,
                 ..
             } => {
+                self.session_cost = session_cost_usd;
                 self.turn_tokens +=
                     usage.input_tokens + usage.output_tokens + usage.cache_read_input_tokens;
                 self.s.status.ctx = context_tokens as f64 / self.window.max(1) as f64;
@@ -986,6 +1182,41 @@ impl Live {
         }
         self.s.apply(UiEvent::TurnEnd);
         self.animate_stage(14, STAGE_IDLE);
+        self.show_case();
+    }
+
+    /// A turn turned out to make a good test case (None: not any more).
+    pub fn offer_case(&mut self, o: Option<crate::cases::Offer>) {
+        self.case = o.map(|o| (o, false));
+        self.show_case();
+    }
+
+    /// Mention the offer once, between turns: HAL's answer isn't cut up.
+    fn show_case(&mut self) {
+        let Some((o, shown)) = self.case.as_mut().filter(|c| !c.1 && !self.s.busy) else {
+            return;
+        };
+        *shown = true;
+        let mut lines = o.lines.clone();
+        let first = lines.remove(0);
+        self.notice(
+            Tone::Info,
+            "Keep this as a test case for /improve? ctrl+s or /case saves it",
+            first,
+        );
+        let w = self.text_width();
+        let lines = lines.iter().flat_map(|l| wrap(l, w)).collect();
+        self.s.blocks.push(Block::Text(lines));
+    }
+
+    pub fn case_saved(&mut self, r: Result<String, String>) {
+        match r {
+            Ok(m) => {
+                self.case = None;
+                self.say(m);
+            }
+            Err(e) => self.say(e),
+        }
     }
 
     /// New gateway numbers. Warns once at 80% and once at 100% of the tighter cap.
@@ -1097,8 +1328,44 @@ impl Live {
             let id = pv.id.clone();
             self.s.apply(UiEvent::PermissionAnswer { id, choice });
         }
-        self.s.apply(UiEvent::StageProgress(thinking_stage()));
+        match &self.helpers {
+            Some(h) => self.s.dock = Dock::Summit(h.rows.clone()),
+            None => self.s.apply(UiEvent::StageProgress(thinking_stage())),
+        }
         self.say(label);
+    }
+
+    /// The summit view shows the helpers' latest state (unless an approval
+    /// prompt has its place).
+    fn redraw_helpers(&mut self) {
+        if let (Some(h), Dock::Summit(v)) = (&self.helpers, &mut self.s.dock) {
+            v.clone_from(&h.rows);
+        }
+    }
+
+    /// ctrl+k: stop the helper whose approval prompt is up, else the one
+    /// chosen with tab. Without either, nothing stops: the key is easy to
+    /// press by habit while typing.
+    fn stop_helper(&mut self) {
+        let asking = self.approval.as_ref().and_then(|p| p.helper);
+        let Some(h) = &mut self.helpers else {
+            return;
+        };
+        let Some(i) = asking.or(h.focus()) else {
+            if self.approval.is_none() {
+                self.say("tab picks a helper, then ctrl+k stops it");
+            }
+            return;
+        };
+        let msg = h.stop(i);
+        if asking.is_some() {
+            // Its prompt has nobody waiting for the answer any more.
+            self.approval = None;
+            self.s.status.attention = false;
+            self.s.dock = Dock::Summit(h.rows.clone());
+        }
+        self.redraw_helpers();
+        self.say(msg);
     }
 
     fn palette_items(&self) -> Option<Vec<palette::Item>> {
@@ -1194,6 +1461,7 @@ impl Live {
                 KeyCode::Esc if self.route_reply.is_some() => self.answer_approval(2),
                 KeyCode::Esc => self.answer_approval(n - 1),
                 KeyCode::Char('c') if ctrl => return Action::Interrupt,
+                KeyCode::Char('k') if ctrl => self.stop_helper(),
                 KeyCode::Backspace => self.input.backspace(),
                 KeyCode::Char(c) if !ctrl => self.input.insert(c),
                 _ => {}
@@ -1268,9 +1536,22 @@ impl Live {
                 }
                 self.view = Some("38_member_teams");
             }
+            KeyCode::Char('s') if ctrl => {
+                if self.case.is_some() {
+                    return Action::SaveCase;
+                }
+                self.say("no test case on offer");
+            }
             KeyCode::Char('j') if ctrl => self.input.insert('\n'),
             KeyCode::Char('u') if ctrl => self.input.clear(),
             KeyCode::Char('w') if ctrl => self.input.delete_word(),
+            KeyCode::Char('k') if ctrl => self.stop_helper(),
+            KeyCode::Tab => {
+                if let Some(h) = &mut self.helpers {
+                    h.focus_next();
+                    self.redraw_helpers();
+                }
+            }
             KeyCode::BackTab => {
                 let m = self.next_mode();
                 if m == self.mode.get() {
@@ -1292,7 +1573,7 @@ impl Live {
                 if text.is_empty() {
                     return Action::None;
                 }
-                if text.starts_with('/') && !text.contains('\n') {
+                if text.starts_with('/') && (!text.contains('\n') || is_batch(&text)) {
                     self.input.take();
                     return self.slash(&text);
                 }
@@ -1359,7 +1640,9 @@ impl Live {
             ));
             return Action::Effort(Some(level));
         }
-        if self.panel_names.iter().any(|n| n == name) {
+        // With a question or goal these start something; alone, the panel.
+        let starts = matches!(name, "study" | "research") && rest.is_some();
+        if !starts && self.panel_names.iter().any(|n| n == name) {
             self.panel = Some(crate::panels::View::new(name).with_arg(rest.clone()));
             return Action::OpenPanel(name.to_string(), rest);
         }
@@ -1389,6 +1672,7 @@ impl Live {
                     self.s.blocks.clear();
                     self.s.status.ctx = 0.0;
                     self.started = false;
+                    self.case = None;
                     return Action::Clear;
                 }
             }
@@ -1404,6 +1688,64 @@ impl Live {
                     .filter(|m| !m.is_empty())
                     .map(str::to_string);
                 return Action::Claude(msg);
+            }
+            "batch" | "summit" => {
+                let task = rest.as_deref().unwrap_or("");
+                if task.is_empty() {
+                    self.notice(Tone::Info, "/batch <task>", BATCH_HELP);
+                } else if !self.batch_on {
+                    self.notice(
+                        Tone::Warn,
+                        "/batch isn't available here",
+                        "It needs HAL's own engine, and on an org plan your role needs the \"Helper agents\" function.",
+                    );
+                } else if self.s.busy {
+                    self.queued.push(format!("/batch {task}"));
+                    self.say(format!(
+                        "queued ({}) · sent when HAL finishes",
+                        self.queued.len()
+                    ));
+                } else {
+                    return Action::Batch(task.to_string());
+                }
+            }
+            "research" if rest.is_some() => {
+                let goal = rest.as_deref().unwrap_or("");
+                if !self.research_on {
+                    self.notice(
+                        Tone::Warn,
+                        "/research isn't available here",
+                        "It needs HAL's own engine and the sandbox (the `bubblewrap` package), and on an org plan your role needs the \"Research runs\" function.",
+                    );
+                } else if self.s.busy {
+                    self.queued.push(format!("/research {goal}"));
+                    self.say(format!(
+                        "queued ({}) · sent when HAL finishes",
+                        self.queued.len()
+                    ));
+                } else {
+                    return Action::Research(goal.to_string());
+                }
+            }
+            "case" => {
+                if self.cases_on {
+                    return Action::SaveCase;
+                }
+                self.notice(
+                    Tone::Warn,
+                    "/case isn't available here",
+                    "It needs a git repo, the sandbox, HAL's own engine, and \"offer test cases\" on in /settings.",
+                );
+            }
+            "study" if rest.is_some() => {
+                if self.panel_names.iter().any(|n| n == "study") {
+                    return Action::Study(rest.unwrap_or_default());
+                }
+                self.notice(
+                    Tone::Warn,
+                    "/study isn't available here",
+                    "On an org plan your role needs the \"Studies\" function.",
+                );
             }
             "plan" => {
                 if self.set_mode(Mode::Plan) {
@@ -1484,9 +1826,10 @@ impl Live {
                 Tone::Info,
                 format!("{} · {}", self.s.model, self.s.status.mode),
                 format!(
-                    "sandbox {} · context {:.0}%",
+                    "sandbox {} · context {:.0}% · ${:.2} this session",
                     if self.sandbox { "on" } else { "off" },
-                    self.s.status.ctx * 100.0
+                    self.s.status.ctx * 100.0,
+                    self.session_cost
                 ),
             ),
             other => self.say(format!("unknown command /{other} · /help lists them")),
@@ -1536,6 +1879,7 @@ impl Live {
         self.s.status.ctx = 0.0;
         self.s.status.timer = None;
         self.queued.clear();
+        self.case = None;
         self.thinking = None;
         self.streaming = false;
         self.text_buf.clear();
@@ -1637,6 +1981,7 @@ impl Live {
     /// Draw the whole screen.
     pub fn render(&self, cols: i32, rows: i32) -> Term {
         let frame = self.frame;
+        self.cols.set(cols);
         if let Some(v) = &self.panel {
             let mut t = Term::new(cols, rows);
             v.draw(&mut t);
@@ -1663,6 +2008,22 @@ impl Live {
         } else {
             let mut s = self.s.clone();
             (s.input, s.input_cursor) = self.shown_input();
+            // Text from before the window got narrower.
+            let room = self.text_width();
+            for b in &mut s.blocks {
+                if let Block::Text(l) | Block::Thought { lines: l, .. } = b
+                    && l.iter()
+                        .any(|x| unicode_width::UnicodeWidthStr::width(x.as_str()) > room)
+                {
+                    *l = l
+                        .iter()
+                        .flat_map(|x| match x.is_empty() {
+                            true => vec![String::new()],
+                            false => wrap(x, room),
+                        })
+                        .collect();
+                }
+            }
             if let Some(t0) = self.turn_start {
                 let secs = t0.elapsed().as_secs();
                 let el = if secs < 60 {
@@ -2272,6 +2633,359 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_study_waits_for_the_turn_to_end() {
+        let mut l = live();
+        assert!(!matches!(l.slash("/study why?"), Action::Study(_)));
+        l.panel_names.push("study".into());
+        assert!(matches!(l.slash("/study why is it 5?"), Action::Study(q) if q == "why is it 5?"));
+        l.panel_names.push("research".into());
+        assert!(matches!(
+            l.slash("/research make it fast"),
+            Action::Research(_)
+        ));
+        l.s.busy = true;
+        l.arrived.push(("why?".into(), vec!["Because [1]".into()]));
+        let n = l.s.blocks.len();
+        l.tick();
+        assert_eq!(l.s.blocks.len(), n);
+        l.s.busy = false;
+        l.tick();
+        assert!(matches!(l.s.blocks.last(), Some(Block::Text(t)) if t[2] == "Because [1]"));
+        assert!(l.arrived.is_empty());
+        // A long quote is wrapped, not cut off.
+        let quote = format!("    \"{}end\"", "word ".repeat(40));
+        l.arrived.push(("how?".into(), vec![quote]));
+        l.tick();
+        let Some(Block::Text(t)) = l.s.blocks.last() else {
+            panic!()
+        };
+        assert!(
+            t.len() == 5 && t[4].ends_with("end\"") && t[4].starts_with("    "),
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn answers_fit_a_narrow_terminal_and_code_keeps_its_indent() {
+        let mut l = live();
+        l.started = true;
+        let long = format!("{}last\n\n    if x:\n        go()", "word ".repeat(40));
+        l.stream_text(&long);
+        // Written for a wide window, then drawn in a narrow one.
+        for _ in 0..2 {
+            let t = l.render(80, 40);
+            let all: Vec<String> = (0..t.rows).map(|y| t.row_text(y)).collect();
+            let all = all.join("\n");
+            assert!(all.contains("last"), "{all}");
+            assert!(
+                all.contains("      if x:\n") || all.contains("      if x: "),
+                "{all}"
+            );
+            assert!(all.contains("          go()"), "{all}");
+            assert!(!all.contains('…') || !all.contains("word…"), "{all}");
+            l.stream_text("");
+        }
+    }
+
+    #[test]
+    fn a_web_page_approval_shows_the_whole_address() {
+        let mut l = live();
+        let url = format!("https://docs.example/{}?q=end", "a".repeat(300));
+        let (reply, _rx) = oneshot::channel();
+        l.on_agent_event(AgentEvent::ApprovalNeeded {
+            id: "1".into(),
+            summary: format!("read web page {url}"),
+            reason: "r".into(),
+            detail: String::new(),
+            grant: Grant {
+                tool: "web_read".into(),
+                pattern: Some("docs.example".into()),
+            },
+            reply,
+        });
+        let shown: String =
+            l.s.blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Text(t) => Some(t.concat()),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(shown, url);
+        let Dock::Permission(p) = &l.s.dock else {
+            panic!("no card");
+        };
+        assert!(p.title.ends_with("this page on docs.example"));
+        assert!(p.options[1].ends_with("web pages on docs.example"));
+    }
+
+    #[test]
+    fn batch_sends_the_task_and_helpers_climb_the_summit() {
+        let mut l = live();
+        l.input.insert_str("/batch");
+        assert!(matches!(l.on_key(key(KeyCode::Enter)), Action::None));
+        assert!(
+            l.s.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Notice { title, .. } if title == "/batch <task>"))
+        );
+        l.input.insert_str("/batch audit the date parsers");
+        match l.on_key(key(KeyCode::Enter)) {
+            Action::Batch(t) => {
+                assert_eq!(t, "audit the date parsers");
+                let p = to_send(format!("/batch {t}"));
+                assert!(p.starts_with("audit the date parsers\n") && p.contains("delegate tool"));
+            }
+            _ => panic!("expected a batch"),
+        }
+        l.begin_turn("/batch audit the date parsers");
+        // While HAL works it queues, several lines included.
+        l.input.insert_str("/batch first\nsecond");
+        assert!(matches!(l.on_key(key(KeyCode::Enter)), Action::None));
+        assert_eq!(l.queued, vec!["/batch first\nsecond".to_string()]);
+        l.queued.clear();
+        let h = |label: &str, files: &[&str]| hal_core::HelperInfo {
+            label: label.into(),
+            task: "t".into(),
+            files: files.iter().map(|f| f.to_string()).collect(),
+            model: None,
+            waits: false,
+        };
+        l.on_agent_event(AgentEvent::HelpersStarted {
+            id: "d".into(),
+            helpers: vec![h("parsers", &[]), h("tests", &["tests/dates.rs"])],
+            parallel: 2,
+            stops: hal_core::delegate::HelperStops::new(&Default::default(), 2),
+        });
+        assert!(
+            matches!(&l.s.dock, Dock::Summit(v) if v.len() == 2 && v[1].activity == "owns tests/dates.rs")
+        );
+        l.on_agent_event(AgentEvent::HelperProgress {
+            id: "d".into(),
+            index: 0,
+            steps: 8,
+            tool: "read_file".into(),
+            activity: "read src/date.rs".into(),
+        });
+        match &l.s.dock {
+            Dock::Summit(v) => {
+                assert_eq!(v[0].activity, "src/date.rs");
+                assert_eq!(v[0].pose, Pose::Read);
+                assert!((v[0].progress - 0.5).abs() < 1e-9);
+            }
+            d => panic!("{d:?}"),
+        }
+        let t = l.render(112, 40);
+        assert!((0..t.rows).any(|r| t.row_text(r).contains("parsers")));
+        // A helper's approval takes the dock; the summit comes back after.
+        let (tx, mut rx) = oneshot::channel();
+        l.on_agent_event(AgentEvent::ApprovalNeeded {
+            id: "d/1/e".into(),
+            summary: "edit tests/dates.rs".into(),
+            reason: "helper 'tests': edits ask in this mode".into(),
+            detail: "x".into(),
+            grant: Grant {
+                tool: "edit_file".into(),
+                pattern: None,
+            },
+            reply: tx,
+        });
+        assert!(matches!(l.s.dock, Dock::Permission(_)));
+        l.on_key(key(KeyCode::Enter));
+        assert_eq!(rx.try_recv().unwrap(), ApprovalAnswer::Once);
+        assert!(matches!(l.s.dock, Dock::Summit(_)));
+        l.on_agent_event(AgentEvent::HelpersFinished {
+            id: "d".into(),
+            results: vec![
+                hal_core::HelperResult {
+                    label: "parsers".into(),
+                    reason: EndReason::Done,
+                    steps: 9,
+                    changed: vec![],
+                    cost_usd: 0.0,
+                    tokens: 0,
+                    model: None,
+                    stopped: false,
+                },
+                hal_core::HelperResult {
+                    label: "tests".into(),
+                    reason: EndReason::MaxIterations,
+                    steps: 40,
+                    changed: vec!["tests/dates.rs".into()],
+                    cost_usd: 0.0,
+                    tokens: 0,
+                    model: None,
+                    stopped: false,
+                },
+            ],
+            ms: 72_000,
+        });
+        assert!(matches!(l.s.dock, Dock::None));
+        assert!(
+            l.s.blocks
+                .iter()
+                .any(|b| matches!(b, Block::SummitDone { note, sherpas }
+            if note == "2 helpers · 1m 12s" && sherpas[1].name == "tests (stopped)"))
+        );
+    }
+
+    /// Two helpers at work: `parsers` on another model, `tests` writing.
+    fn climbing(l: &mut Live) -> hal_core::delegate::HelperStops {
+        let stops = hal_core::delegate::HelperStops::new(&Default::default(), 2);
+        let h = |label: &str, file: Option<&str>, model: Option<&str>| hal_core::HelperInfo {
+            label: label.into(),
+            task: "t".into(),
+            files: file.map(str::to_string).into_iter().collect(),
+            model: model.map(str::to_string),
+            waits: false,
+        };
+        l.begin_turn("/batch x");
+        l.on_agent_event(AgentEvent::HelpersStarted {
+            id: "d/x".into(),
+            helpers: vec![
+                h("parsers", None, Some("claude-haiku-5-5")),
+                h("tests", Some("tests/a.rs"), None),
+            ],
+            parallel: 2,
+            stops: stops.clone(),
+        });
+        stops
+    }
+
+    fn screen(l: &Live) -> String {
+        let t = l.render(112, 44);
+        (0..t.rows).map(|r| t.row_text(r) + "\n").collect()
+    }
+
+    #[test]
+    fn helpers_show_their_model_and_running_cost() {
+        let mut l = live();
+        climbing(&mut l);
+        let usage = |index, model: Option<&str>, cost_usd, tokens, session_cost_usd| {
+            AgentEvent::HelperUsage {
+                id: "d/x".into(),
+                index,
+                model: model.map(str::to_string),
+                cost_usd,
+                tokens,
+                session_cost_usd,
+            }
+        };
+        l.on_agent_event(usage(0, Some("claude-haiku-5-5"), 0.012, 34_100, 1.012));
+        l.on_agent_event(usage(1, None, 0.25, 9_000, 1.262));
+        l.on_agent_event(usage(0, Some("claude-haiku-5-5"), 0.02, 50_000, 1.27));
+        let s = screen(&l);
+        for want in [
+            "$0.020 · 50k tok",
+            "$0.25 · 9k tok",
+            "· haiku-5-5",
+            "session $1.27",
+            "59.0k tokens",
+            "ctrl+k stop one",
+        ] {
+            assert!(s.contains(want), "no {want:?} in\n{s}");
+        }
+        // Nothing charged: tokens still show.
+        l.on_agent_event(usage(1, None, 0.0, 9_500, 1.27));
+        assert!(matches!(&l.s.dock, Dock::Summit(v) if v[1].spend == "10k tok"));
+        let r = |label: &str, model: Option<&str>, stopped| hal_core::HelperResult {
+            label: label.into(),
+            reason: if stopped {
+                EndReason::Interrupted
+            } else {
+                EndReason::Done
+            },
+            steps: 1,
+            changed: vec![],
+            cost_usd: 0.25,
+            tokens: 50_000,
+            model: model.map(str::to_string),
+            stopped,
+        };
+        l.on_agent_event(AgentEvent::HelpersFinished {
+            id: "d/x".into(),
+            results: vec![
+                r("parsers", Some("claude-haiku-5-5"), false),
+                r("tests", None, true),
+            ],
+            ms: 5_000,
+        });
+        let s = screen(&l);
+        for want in [
+            "2 helpers · 5s · $0.50 · 100k tok",
+            "✓ s1 parsers · $0.25 · 50k tok · claude-haiku-5-5",
+            "× s2 tests (you stopped it) · $0.25 · 50k tok",
+        ] {
+            assert!(s.contains(want), "no {want:?} in\n{s}");
+        }
+    }
+
+    #[test]
+    fn tab_and_ctrl_k_stop_one_helper_while_typing_and_from_its_prompt() {
+        let ctrl_k = KeyEvent {
+            modifiers: KeyModifiers::CONTROL,
+            ..key(KeyCode::Char('k'))
+        };
+        let mut l = live();
+        let stops = climbing(&mut l);
+        // A message half typed: ctrl+k alone stops nothing.
+        l.input.insert_str("then also");
+        l.on_key(ctrl_k);
+        assert!(stops.running(0) && stops.running(1));
+        l.on_key(key(KeyCode::Tab));
+        l.on_key(key(KeyCode::Tab));
+        assert!(screen(&l).contains("▸s2 tests"), "{}", screen(&l));
+        l.on_key(ctrl_k);
+        assert!(stops.running(0) && !stops.running(1));
+        assert_eq!(l.input.text, "then also");
+        assert!(screen(&l).contains("you stopped it"));
+        // Steps still in flight don't bring it back, and tab skips it.
+        l.on_agent_event(AgentEvent::HelperProgress {
+            id: "d/x".into(),
+            index: 1,
+            steps: 3,
+            tool: "bash".into(),
+            activity: "bash: ls".into(),
+        });
+        l.on_key(key(KeyCode::Tab));
+        l.on_key(key(KeyCode::Tab));
+        assert!(
+            matches!(&l.s.dock, Dock::Summit(v) if v[0].focused && v[1].activity == "you stopped it")
+        );
+
+        // From an approval prompt: the helper that asks.
+        let mut l = live();
+        let stops = climbing(&mut l);
+        let ask = |i: usize| {
+            let (tx, rx) = oneshot::channel();
+            let ev = AgentEvent::ApprovalNeeded {
+                id: format!("d/x/{i}/call"),
+                summary: "bash: make".into(),
+                reason: "helper: asks".into(),
+                detail: "make".into(),
+                grant: Grant {
+                    tool: "bash".into(),
+                    pattern: None,
+                },
+                reply: tx,
+            };
+            (ev, rx)
+        };
+        let (ev, mut rx) = ask(1);
+        l.on_agent_event(ev);
+        assert!(screen(&l).contains("ctrl+k stops this helper"));
+        l.on_key(ctrl_k);
+        assert!(stops.running(0) && !stops.running(1));
+        assert!(rx.try_recv().is_err(), "not approved");
+        assert!(matches!(l.s.dock, Dock::Summit(_)) && l.approval.is_none());
+        // A prompt it sent just before being stopped never shows.
+        l.on_agent_event(ask(1).0);
+        assert!(matches!(l.s.dock, Dock::Summit(_)));
+        l.on_agent_event(ask(0).0);
+        assert!(matches!(l.s.dock, Dock::Permission(_)));
+    }
+
+    #[test]
     fn slash_previews_and_admin_gate() {
         let mut l = live();
         l.input.insert_str("/mcp");
@@ -2289,6 +3003,80 @@ mod tests {
                 |b| matches!(b, Block::Notice { title, .. } if title == "Needs admin approval")
             )
         );
+    }
+
+    fn a_case() -> Option<crate::cases::Offer> {
+        Some(crate::cases::Offer {
+            lines: vec!["“Fix median”".into(), "Check: pytest -q".into()],
+        })
+    }
+
+    fn ctrl_s() -> KeyEvent {
+        KeyEvent {
+            modifiers: KeyModifiers::CONTROL,
+            ..key(KeyCode::Char('s'))
+        }
+    }
+
+    fn notices(l: &Live) -> usize {
+        l.s.blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Notice { title, .. } if title.contains("ctrl+s")))
+            .count()
+    }
+
+    #[test]
+    fn a_test_case_is_offered_once_and_leaves_the_keyboard_alone() {
+        let mut l = live();
+        l.cases_on = true;
+        assert_eq!(l.on_key(ctrl_s()), Action::None, "nothing on offer");
+        l.input.insert_str("half a thou");
+        l.offer_case(a_case());
+        assert_eq!(notices(&l), 1);
+        let t = l.render(112, 40);
+        for want in ["ctrl+s or /case saves it", "Fix median", "Check: pytest"] {
+            assert!((0..t.rows).any(|y| t.row_text(y).contains(want)), "{want}");
+        }
+        // Typing goes on as if nothing happened.
+        for c in "ght s".chars() {
+            assert_eq!(l.on_key(key(KeyCode::Char(c))), Action::None);
+        }
+        assert_eq!(l.input.text, "half a thought s");
+        assert_eq!(l.on_key(ctrl_s()), Action::SaveCase);
+        assert_eq!(l.input.text, "half a thought s");
+        l.case_saved(Ok("saved fix-median".into()));
+        assert_eq!(l.on_key(ctrl_s()), Action::None, "saved once");
+        assert_eq!(l.slash("/case"), Action::SaveCase);
+        l.cases_on = false;
+        assert_eq!(l.slash("/case"), Action::None);
+    }
+
+    #[test]
+    fn an_offer_waits_for_the_turn_to_end_and_can_be_taken_back() {
+        let end = |l: &mut Live| {
+            l.on_agent_event(AgentEvent::TurnEnded {
+                reason: EndReason::Done,
+                detail: None,
+                facts: TurnFacts::default(),
+            });
+        };
+        let mut l = live();
+        l.begin_turn("next thing");
+        l.on_agent_event(AgentEvent::Delta(StreamDelta::Text { text: "a".into() }));
+        l.offer_case(a_case());
+        assert_eq!(notices(&l), 0, "not in the middle of an answer");
+        end(&mut l);
+        assert_eq!(notices(&l), 1);
+        l.begin_turn("more");
+        end(&mut l);
+        assert_eq!(notices(&l), 1, "said once");
+        // You said the work was wrong before it was shown.
+        l.begin_turn("no, that's wrong");
+        l.offer_case(a_case());
+        l.offer_case(None);
+        end(&mut l);
+        assert_eq!(notices(&l), 1);
+        assert_eq!(l.on_key(ctrl_s()), Action::None);
     }
 
     #[test]

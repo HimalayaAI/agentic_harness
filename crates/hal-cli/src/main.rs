@@ -1,19 +1,29 @@
 //! `hal`: an open-source research agent for your terminal.
 
 mod access;
+mod capture;
 mod config;
 mod config_edit;
+mod connections;
 mod eco;
 mod eco_tools;
 mod eval;
+mod evidence;
 mod findings;
 mod gateway;
 mod headless;
+mod helper_lane;
+mod improve;
 mod jobs;
 mod mcp_cmd;
 mod models;
 mod panels;
 mod profile;
+mod progress;
+mod research;
+mod seek;
+mod snapshot;
+mod study;
 mod update;
 mod verify_cmd;
 
@@ -71,7 +81,8 @@ pub struct RunArgs {
     /// Allow network access inside the sandbox.
     #[arg(long, global = true)]
     pub allow_network: bool,
-    /// Let sandboxed commands reach this domain through HAL's egress proxy (repeatable).
+    /// Let sandboxed commands reach this domain through HAL's egress proxy,
+    /// and web_read open its pages without asking (repeatable).
     #[arg(long = "allow-domain", global = true, value_name = "DOMAIN")]
     pub allow_domains: Vec<String>,
     /// Stop when this session has spent this many USD.
@@ -106,6 +117,9 @@ pub struct RunArgs {
     /// gateway, with HAL deciding permissions).
     #[arg(long, global = true)]
     pub engine: Option<String>,
+    /// Use the lessons in this file instead of the adopted ones (for testing a playbook).
+    #[arg(long, global = true, value_name = "FILE")]
+    pub playbook: Option<PathBuf>,
     /// Resume a session: a path to its .jsonl, or no value for the latest in this workspace.
     #[arg(long, num_args = 0..=1, default_missing_value = "latest")]
     pub resume: Option<String>,
@@ -206,6 +220,18 @@ enum Cmd {
         /// Only say whether a newer release exists.
         #[arg(long)]
         check: bool,
+    },
+    /// Improve something that has a score, over many unattended attempts.
+    Research {
+        #[command(subcommand)]
+        cmd: research::ResearchCmd,
+    },
+    /// Answer an open question from sources, each claim with a checked quote.
+    Study(study::StudyArgs),
+    /// Make HAL better at your work: practise on test cases, keep what helps.
+    Improve {
+        #[command(subcommand)]
+        cmd: improve::ImproveCmd,
     },
     /// MCP servers: list their tools, and pin (trust) their definitions.
     #[command(subcommand)]
@@ -332,6 +358,9 @@ async fn run(cli: Cli) -> Result<i32> {
         Some(Cmd::Admin(cmd)) => gateway::admin(cmd).await,
         Some(Cmd::Jobs(cmd)) => jobs::jobs(cmd).await,
         Some(Cmd::Attach { run }) => jobs::attach(&run).await,
+        Some(Cmd::Research { cmd }) => research::cli(cmd, &cli.run).await,
+        Some(Cmd::Study(a)) => study::cli(a, &cli.run).await,
+        Some(Cmd::Improve { cmd }) => improve::cli(cmd, &cli.run).await,
         Some(Cmd::Mcp(cmd)) => mcp_cmd::run(cmd).await,
         Some(Cmd::Update { check }) => {
             let cfg = config::load(&workspace(&None)?)?;
@@ -447,6 +476,10 @@ async fn run(cli: Cli) -> Result<i32> {
                 intro_done = true;
             }
             let agent = build_agent(&cli.run, headless, true).await?;
+            let cases = match cli.print {
+                Some(_) => None,
+                None => capture::source(&agent, &config::load(&workspace(&cli.run.cwd)?)?),
+            };
             let agent_hidden = access::last().map(|a| a.hidden()).unwrap_or_default();
             match cli.print {
                 Some(prompt) => {
@@ -478,11 +511,13 @@ async fn run(cli: Cli) -> Result<i32> {
                             workspace(&cli.run.cwd)?,
                             config::load(&workspace(&cli.run.cwd)?)?,
                             access::last().unwrap_or_else(access::Access::individual),
+                            research::ModelArgs::of(&cli.run),
                         ))),
                         models: Some(Arc::new(models::CliModels::new(
                             config::load(&workspace(&cli.run.cwd)?)?,
                             access::last().unwrap_or_else(access::Access::individual),
                         ))),
+                        cases: cases.clone(),
                         budget: gateway::budget_source(),
                         sync: gateway::sync_source(
                             config::load(&workspace(&cli.run.cwd)?)?
@@ -572,6 +607,21 @@ pub async fn build_provider(
     }
 }
 
+/// The role's say on where a model runs: a connection, or a local server.
+pub fn require_provider(
+    access: &access::Access,
+    connection: bool,
+    kind: Option<hal_providers::ProviderKind>,
+) -> Result<()> {
+    if connection {
+        access.require("eco", "running on a connection (--provider)")
+    } else if kind == Some(hal_providers::ProviderKind::OpenAiCompat) {
+        access.require("local_models", "running local models")
+    } else {
+        Ok(())
+    }
+}
+
 /// A provider for an OpenAI-compatible server at `base` (`.../v1`): Ollama's
 /// native API with an auto-tuned context window when it's Ollama and there's
 /// no key, else plain OpenAI-compatible.
@@ -604,6 +654,7 @@ pub async fn local_provider(
             OllamaOpts {
                 tune,
                 think: cfg.local.think,
+                any_memory: cfg.local.memory_check == Some(false),
             },
         )
         .await
@@ -772,11 +823,7 @@ pub async fn build_agent_with(
         Some(p) => p,
         None => build_provider(args, &cfg, !args.json).await?,
     };
-    if args.provider.is_some() {
-        access.require("eco", "running on a connection (--provider)")?;
-    } else if provider.kind() == hal_providers::ProviderKind::OpenAiCompat {
-        access.require("local_models", "running local models")?;
-    }
+    require_provider(&access, args.provider.is_some(), Some(provider.kind()))?;
 
     let mut sandbox = SandboxConfig::new(&ws);
     sandbox.enabled = !args.no_sandbox && cfg.sandbox.unwrap_or(true);
@@ -834,18 +881,28 @@ pub async fn build_agent_with(
         None
     };
     let mut extra: Vec<std::sync::Arc<dyn hal_tools::Tool>> = vec![];
-    // MCP servers from the user's config; only tools whose pins hold.
-    let mut notes = vec![];
-    if let Some(servers) = cfg
-        .mcp
-        .servers
-        .as_ref()
-        .filter(|s| !s.is_empty() && access.can("mcp"))
-    {
-        let (tools, n) = hal_tools::mcp::load(servers, &hal_tools::mcp::Pins::load()).await;
-        extra.extend(tools);
-        notes = n;
+    // Web pages, one approved site at a time; with nobody there to approve,
+    // only the sites named up front.
+    if access.can("tools.web") && !guest && !(headless && domains.is_empty()) {
+        extra.push(std::sync::Arc::new(hal_tools::web::WebRead::new(
+            headless.then(|| domains.clone()),
+        )));
     }
+    // Searches ask each time, so somebody has to be there. `hal study` does
+    // its own, when told to.
+    if access.can("tools.web") && !guest && !headless {
+        extra.push(std::sync::Arc::new(hal_tools::search::Search::papers()));
+        match cfg.search.engine() {
+            Ok(e) => extra.push(std::sync::Arc::new(hal_tools::search::Search::web(e))),
+            Err(e) => eprintln!("hal: no web search: {e:#}"),
+        }
+    }
+    // MCP servers (only tools whose pins hold) and the user's connections
+    // (hal eco): list / ask / fetch.
+    let follow = connections::Follow::new(&ws, &access);
+    let connected = hal_core::connections::Connections::current(&follow).await;
+    extra.extend(connected.tools.iter().cloned());
+    let mut notes = connected.notes.clone();
     if let Some(c) = commons.as_ref().filter(|_| access.can("commons.read")) {
         ctx.commons = Some(c.clone());
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSearch::new()));
@@ -858,16 +915,6 @@ pub async fn build_agent_with(
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSearch::new()));
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsGet::new()));
         extra.push(std::sync::Arc::new(hal_tools::commons::CommonsSave::new()));
-    }
-    // The user's connections (hal eco): list / ask / fetch.
-    if access.can("eco") {
-        match eco::Eco::load() {
-            Ok(e) => extra.extend(eco_tools::tools(
-                std::sync::Arc::new(e),
-                access.can("bridge.claude_code"),
-            )),
-            Err(e) => notes.push(format!("connections unavailable: {e:#}")),
-        }
     }
     // Skills (findings/10 R7): built in, the user's, the project's; those
     // needing a function the role lacks are left out.
@@ -901,6 +948,14 @@ pub async fn build_agent_with(
             notes.push("org server unreachable: using your role's last known permissions".into());
         }
     }
+    // Helpers: the main agent can split a task across parallel sub-agents.
+    if access.can("agents") {
+        extra.push(std::sync::Arc::new(hal_core::delegate::Delegate::new()));
+    }
+    // Scored research runs: set up here, run in the background.
+    if access.can("research") && !headless && sandbox.active() {
+        extra.push(std::sync::Arc::new(research::ResearchStart::new(args)));
+    }
     // Correct once, lint forever: corrections become repo rules.
     if access.can("tools.edit") {
         extra.push(std::sync::Arc::new(hal_tools::verify::RuleAdd::new()));
@@ -908,12 +963,19 @@ pub async fn build_agent_with(
     let mut builtin_off = vec![];
     if !access.can("tools.shell") {
         builtin_off.push("bash");
+    } else if sandbox.active() {
+        // Bash first: with a sandboxed shell, searching goes through rg,
+        // grep and find, which combine with pipes and git in one call.
+        // Models pick dedicated search tools whenever they are offered,
+        // whatever the prompt says.
+        builtin_off.extend(["grep", "glob"]);
     }
     if !access.can("tools.edit") {
         builtin_off.extend(["write_file", "edit_file"]);
     }
     let mut policy = Policy::new(sandbox.masked.clone());
     policy.headless = headless && !args.yes;
+    policy.grants = hal_tools::web::grants(&domains);
 
     let mut acfg = AgentConfig::new(&model);
     acfg.effort = args
@@ -999,16 +1061,28 @@ pub async fn build_agent_with(
         agent.set_route(r);
     }
     agent.notes = notes;
+    agent.follow_connections(std::sync::Arc::new(follow), connected);
     agent.set_skills_index(skills_index);
-    // The team's playbook and routing switch, accepted in the console
-    // (findings/00 §8). Fetched once, so the prompt cache holds all session.
-    if let Some(team) = team {
-        if !team.playbook.is_empty() {
-            agent.set_playbook(team.playbook);
-        }
-        if let Some(r) = agent.route.as_mut() {
-            r.routine_local |= team.routine_local;
-        }
+    // Lessons: the team's, accepted in the console (findings/00 §8), or on
+    // the individual plan the ones adopted from `hal improve`. Read once, so
+    // the prompt cache holds all session.
+    let mut lessons = match &args.playbook {
+        Some(p) => improve::lessons(
+            &std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?,
+        ),
+        None if !access.org => improve::accepted(&model),
+        None => vec![],
+    };
+    if let Some(t) = &team {
+        lessons.splice(0..0, t.playbook.iter().cloned());
+    }
+    if !lessons.is_empty() {
+        agent.set_playbook(lessons);
+    }
+    if let Some(team) = team
+        && let Some(r) = agent.route.as_mut()
+    {
+        r.routine_local |= team.routine_local;
     }
     // The Claude Code engine (findings/00 §10).
     let engine = args
@@ -1020,6 +1094,8 @@ pub async fn build_agent_with(
         "hal" => {}
         "claude-code" | "claude_code" | "cc" => {
             access.require("bridge.claude_code", "the Claude Code engine")?;
+            // Claude Code brings its own tools; HAL's never reach it.
+            agent.connections = None;
             let claude = which("claude").context(
                 "--engine claude-code needs the `claude` CLI on PATH (https://claude.com/claude-code)",
             )?;
@@ -1056,6 +1132,15 @@ pub async fn build_agent_with(
             ));
         }
         o => bail!("unknown engine '{o}' (hal | claude-code)"),
+    }
+    // Read-only helpers on another model, if the user set one. Not for job
+    // runs: they carry their owner's identity, not this machine's.
+    if own_identity && agent.bridge.is_none() && agent.tools.get(hal_core::delegate::NAME).is_some()
+    {
+        match helper_lane::connect(args, &cfg, &access).await {
+            Ok(l) => agent.read_lane = l,
+            Err(note) => agent.notes.push(note),
+        }
     }
     if let Some(id) = agent.session_id() {
         if let Some(c) = &commons {

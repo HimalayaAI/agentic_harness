@@ -257,6 +257,16 @@ pub trait PanelSource: Send + Sync {
         let _ = (name, key, values);
         Err("this panel can't change anything".into())
     }
+    /// `/study LINE`: start one in the background, Ok(its id).
+    async fn study(&self, line: &str) -> Result<String, String> {
+        let _ = line;
+        Err("studies aren't available here".into())
+    }
+    /// Wait for it to end: the answer, as lines.
+    async fn study_result(&self, id: &str) -> Vec<String> {
+        let _ = id;
+        vec![]
+    }
 }
 
 /// A change that worked.
@@ -362,6 +372,15 @@ impl View {
         self.sel = self.sel.min(n.saturating_sub(1));
     }
 
+    /// Shows runs in progress, and nothing is being edited: reload it now
+    /// and then.
+    pub fn follows(&self) -> bool {
+        matches!(self.name.as_str(), "research" | "improve")
+            && self.panel.is_some()
+            && self.edit.is_none()
+            && !self.busy
+    }
+
     /// The result of a change: closes the editor when it worked.
     pub fn applied(&mut self, r: &Result<Applied, String>) {
         self.busy = false;
@@ -408,7 +427,11 @@ impl View {
 
     fn apply(&mut self, key: String, values: Vec<String>) -> PanelKey {
         self.busy = true;
-        self.status = Some(("saving…".into(), Tone::Dim));
+        let msg = match values.first() {
+            Some(v) if v.starts_with("sign in") => "finish signing in in your browser…",
+            _ => "working…",
+        };
+        self.status = Some((msg.into(), Tone::Dim));
         PanelKey::Apply { key, values }
     }
 

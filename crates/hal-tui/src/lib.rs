@@ -2,7 +2,9 @@
 //! events (adapted onto `hal_ui::model`'s bus in `live`) and draws `hal_ui`
 //! screens, so typing, scrolling and mode switches never wait on the model.
 
+pub mod cases;
 pub mod draw;
+mod helpers;
 mod input;
 pub mod live;
 pub mod models;
@@ -45,6 +47,8 @@ enum Cmd {
     Resume(Box<hal_core::SessionLog>, Vec<hal_proto::Message>),
     /// `/claude`: route the next task to Claude.
     Claude,
+    /// Take over MCP servers and connections that changed.
+    Connections,
 }
 
 /// Fetches the gateway budget; called at startup and after every turn.
@@ -77,6 +81,8 @@ pub struct TuiOpts {
     pub models: Option<Arc<dyn models::ModelSource>>,
     /// Live panels for slash commands (None: previews).
     pub panels: Option<Arc<dyn panels::PanelSource>>,
+    /// Makes test cases from turns (None: not here).
+    pub cases: Option<Arc<dyn cases::CaseSource>>,
 }
 
 /// Results of the picker's background work.
@@ -86,6 +92,13 @@ enum UiMsg {
     Added(Result<String, String>),
     Panel(String, panels::Panel),
     Applied(String, Result<panels::Applied, String>),
+    /// A test case is on offer, or no longer.
+    Case(Option<cases::Offer>),
+    CaseSaved(Result<String, String>),
+    /// A study started (its id), or why not.
+    StudyStarted(Result<String, String>),
+    /// The question and the answer.
+    Studied(String, Vec<String>),
 }
 
 /// `/home/u/code/x` → `~/code/x`.
@@ -288,6 +301,8 @@ fn replay(live: &mut Live, messages: &[hal_proto::Message]) {
 pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     let mode = agent.mode.clone();
     let model = agent.cfg.model.clone();
+    let research_on = agent.bridge.is_none() && agent.tools.get("research_start").is_some();
+    let batch_on = agent.bridge.is_none() && agent.tools.get(hal_core::delegate::NAME).is_some();
     let backend = agent.provider.label();
     let sandbox = agent.ctx.sandbox.active();
     let ws = agent.ctx.workspace.clone();
@@ -332,10 +347,14 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     app.treks = treks;
     app.ws = Some(ws.clone());
     app.hidden = opts.hidden.clone();
+    app.batch_on = batch_on;
+    app.research_on = research_on;
+    app.cases_on = opts.cases.is_some();
     app.models_on = opts.models.is_some();
     let panel_source = opts.panels.clone();
     app.panel_names = [
-        "skills", "settings", "commons", "mcp", "chiya", "admin", "verify",
+        "skills", "settings", "commons", "mcp", "eco", "research", "improve", "study", "chiya",
+        "admin", "verify",
     ]
     .into_iter()
     .filter(|n| panel_source.as_ref().is_some_and(|p| p.has(n)))
@@ -355,6 +374,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
             }
         }
     };
+    let connections = agent.connections.clone();
     app.current_log = agent.session_path().map(Path::to_path_buf);
     // ~/.hal/org/policy.toml (screen 14), else the example org policy.
     app.policy = std::env::var("HOME")
@@ -388,10 +408,26 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
 
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<Cmd>();
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
+    // Connect in the background; the agent takes the result between turns.
+    let refresh_connections = {
+        let tx = cmd_tx.downgrade();
+        move || {
+            if let Some(c) = connections.clone().filter(|c| c.changed()) {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    c.current().await;
+                    if let Some(tx) = tx.upgrade() {
+                        let _ = tx.send(Cmd::Connections);
+                    }
+                });
+            }
+        }
+    };
     let cancel: Arc<Mutex<CancellationToken>> = Arc::new(Mutex::new(CancellationToken::new()));
     let cancel2 = cancel.clone();
     let cost = Arc::new(Mutex::new(0.0f64));
     let cost2 = cost.clone();
+    let (cases, case_tx) = (opts.cases.clone(), ui_tx.clone());
     let agent_task = tokio::spawn(async move {
         let mut agent = agent;
         while let Some(cmd) = cmd_rx.recv().await {
@@ -399,14 +435,42 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                 Cmd::Submit(text) => {
                     let token = CancellationToken::new();
                     *cancel2.lock().unwrap() = token.clone();
-                    agent.run_turn(&text, &ev_tx, &token).await;
+                    if let Some(c) = &cases
+                        && c.begin(&text).await
+                    {
+                        let _ = case_tx.send(UiMsg::Case(None));
+                    }
+                    agent.sync_connections(&ev_tx, &token).await;
+                    let end = agent.run_turn(&text, &ev_tx, &token).await;
                     *cost2.lock().unwrap() = agent.session_cost;
+                    if let Some(c) = cases.clone() {
+                        c.end(end == hal_core::EndReason::Done, &agent.facts).await;
+                        let tx = case_tx.clone();
+                        tokio::spawn(async move {
+                            if let Some(o) = c.offer().await {
+                                let _ = tx.send(UiMsg::Case(Some(o)));
+                            }
+                        });
+                    }
+                }
+                Cmd::Connections => {
+                    agent
+                        .sync_connections(&ev_tx, &CancellationToken::new())
+                        .await;
                 }
                 Cmd::Clear => {
                     agent.messages.clear();
                     agent.ctx.todos.lock().unwrap().clear();
+                    if let Some(c) = &cases {
+                        c.reset();
+                    }
                 }
-                Cmd::Resume(log, messages) => agent.resume(*log, messages),
+                Cmd::Resume(log, messages) => {
+                    agent.resume(*log, messages);
+                    if let Some(c) = &cases {
+                        c.reset();
+                    }
+                }
                 Cmd::SetProvider(p, m) => agent.set_provider(p, m),
                 Cmd::SetEffort(e) => agent.set_effort(e),
                 Cmd::Claude => {
@@ -460,6 +524,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
     let mode_c = draw::ColorMode::detect();
     // The yeti runs at ~4 fps (the reference GIFs use 260 ms frames).
     let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut follow = tokio::time::interval(Duration::from_secs(3));
     let result: Result<()> = async {
         loop {
             let mut raws = vec![];
@@ -493,7 +558,7 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                     }
                     if let Some(text) = next {
                         app.begin_turn(&text);
-                        let _ = cmd_tx.send(Cmd::Submit(text));
+                        let _ = cmd_tx.send(Cmd::Submit(live::to_send(text)));
                     }
                 }
                 Some(Ok(ev)) = events.next() => {
@@ -512,6 +577,27 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                         Action::Submit(text) => {
                             app.begin_turn(&text);
                             let _ = cmd_tx.send(Cmd::Submit(text));
+                        }
+                        Action::Batch(task) => {
+                            app.begin_turn(&format!("/batch {task}"));
+                            let _ = cmd_tx.send(Cmd::Submit(live::to_send(format!("/batch {task}"))));
+                        }
+                        Action::Research(goal) => {
+                            app.begin_turn(&format!("/research {goal}"));
+                            let _ = cmd_tx.send(Cmd::Submit(live::to_send(format!("/research {goal}"))));
+                        }
+                        Action::Study(line) => {
+                            if let Some(src) = panel_source.clone() {
+                                let tx = ui_tx.clone();
+                                tokio::spawn(async move {
+                                    let r = src.study(&line).await;
+                                    let _ = tx.send(UiMsg::StudyStarted(r.clone()));
+                                    if let Ok(id) = r {
+                                        let a = src.study_result(&id).await;
+                                        let _ = tx.send(UiMsg::Studied(line, a));
+                                    }
+                                });
+                            }
                         }
                         Action::Interrupt => cancel.lock().unwrap().cancel(),
                         Action::Clear => { let _ = cmd_tx.send(Cmd::Clear); }
@@ -582,6 +668,12 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                                 });
                             }
                         }
+                        Action::SaveCase => {
+                            if let Some(c) = opts.cases.clone() {
+                                let tx = ui_tx.clone();
+                                tokio::spawn(async move { let _ = tx.send(UiMsg::CaseSaved(c.save().await)); });
+                            }
+                        }
                         Action::Effort(e) => { let _ = cmd_tx.send(Cmd::SetEffort(e)); }
                         Action::SavePrefs(p) => {
                             if let Some(src) = &model_source { src.save_prefs(&p); }
@@ -619,16 +711,21 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                             v.loaded(p);
                         }
                     }
+                    UiMsg::StudyStarted(r) => app.study_started(r),
+                    UiMsg::Studied(q, a) => app.arrived.push((q, a)),
                     UiMsg::Applied(name, r) => {
                         if let Ok(a) = &r
                             && let Some(e) = a.effort.clone()
                         {
                             let _ = cmd_tx.send(Cmd::SetEffort(e));
                         }
+                        refresh_connections();
                         if let Some(v) = app.panel.as_mut().filter(|v| v.name == name) {
                             v.applied(&r);
                         }
                     }
+                    UiMsg::Case(o) => app.offer_case(o),
+                    UiMsg::CaseSaved(r) => app.case_saved(r),
                     UiMsg::Added(Err(e)) => {
                         if let Some(f) = app.model_picker.as_mut().and_then(|p| p.form.as_mut()) {
                             f.busy = false;
@@ -636,7 +733,20 @@ pub async fn run(agent: Agent, opts: TuiOpts) -> Result<()> {
                         }
                     }
                 },
-                _ = tick.tick() => app.tick(),
+                _ = tick.tick() => {
+                    app.tick();
+                    // Changes made with `hal mcp` or `hal eco` elsewhere.
+                    refresh_connections();
+                }
+                _ = follow.tick() => {
+                    if let (Some(v), Some(src)) = (app.panel.as_ref().filter(|v| v.follows()), panel_source.clone()) {
+                        let (tx, name, arg) = (ui_tx.clone(), v.name.clone(), v.arg.clone());
+                        tokio::spawn(async move {
+                            let p = src.panel(&name, arg).await;
+                            let _ = tx.send(UiMsg::Panel(name, p));
+                        });
+                    }
+                }
                 // ~30 fps redraws while the stage grows or shrinks.
                 _ = tokio::time::sleep(Duration::from_millis(33)), if app.animating() => {}
             }

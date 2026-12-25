@@ -1,0 +1,7 @@
+prompt = "Fix median for lists of even length."
+check = """
+cp -rf "$HAL_TASK_DIR/tests/." . || exit 1
+python3 -m unittest -q test_stats"""
+timeout_s = 600
+budget_usd = 1.0
+tags = ["real"]

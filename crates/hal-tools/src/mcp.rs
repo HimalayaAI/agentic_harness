@@ -8,45 +8,178 @@
 //! Calls are external effects (the policy asks), and results are fenced as
 //! data, not instructions.
 
+use crate::mcp_auth::{self, Auth};
 use crate::{CallInfo, Tool, ToolCtx, ToolOutput, ToolSpec};
 use async_trait::async_trait;
 use hal_proto::{Effects, ToolDef};
 use rmcp::ServiceExt;
 use rmcp::service::{RoleClient, RunningService};
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::auth::AuthClient;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// One configured server (user config only).
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq)]
+/// One configured server (user config only): a program HAL starts
+/// (`command`), or a remote server (`url`, streamable HTTP).
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct ServerCfg {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Remote: read the API key from this environment variable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_env: Option<String>,
+    /// Remote: an app you registered with the server's sign-in, for servers
+    /// that don't let HAL register itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// Remote: the port in that app's redirect address
+    /// (`http://127.0.0.1:PORT/callback`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_port: Option<u16>,
+}
+
+impl ServerCfg {
+    /// The command line or address, without a URL's query (it can hold keys).
+    pub fn label(&self) -> String {
+        match &self.url {
+            Some(u) => u.split(['?', '#']).next().unwrap_or(u).to_string(),
+            None => format!("{} {}", self.command, self.args.join(" "))
+                .trim()
+                .to_string(),
+        }
+    }
+}
+
+/// Why a server can't be used.
+#[derive(Debug)]
+pub struct ConnectError {
+    msg: String,
+    /// It wants a sign-in (or a new one).
+    pub needs_login: bool,
+    pub(crate) challenge: Option<String>,
+}
+
+impl std::fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.msg)
+    }
+}
+impl std::error::Error for ConnectError {}
+
+impl From<String> for ConnectError {
+    fn from(msg: String) -> Self {
+        Self {
+            msg,
+            needs_login: false,
+            challenge: None,
+        }
+    }
 }
 
 pub struct Conn {
     pub server: String,
+    /// The remote server's host; None when it runs on this machine.
+    host: Option<String>,
     service: RunningService<RoleClient, ()>,
 }
 
-/// Start a server and complete the MCP handshake.
-pub async fn connect(name: &str, cfg: &ServerCfg) -> Result<Arc<Conn>, String> {
-    let mut cmd = tokio::process::Command::new(&cfg.command);
-    cmd.args(&cfg.args).envs(&cfg.env).kill_on_drop(true);
-    let transport = rmcp::transport::TokioChildProcess::new(cmd)
-        .map_err(|e| format!("{name}: can't start {}: {e}", cfg.command))?;
-    let service = tokio::time::timeout(Duration::from_secs(20), ().serve(transport))
-        .await
+/// Start or reach a server and complete the MCP handshake.
+pub async fn connect(name: &str, cfg: &ServerCfg) -> Result<Arc<Conn>, ConnectError> {
+    let secrets =
+        mcp_auth::Secrets::user().ok_or_else(|| format!("{name}: no config directory"))?;
+    connect_in(&secrets, name, cfg).await
+}
+
+pub(crate) async fn connect_in(
+    secrets: &mcp_auth::Secrets,
+    name: &str,
+    cfg: &ServerCfg,
+) -> Result<Arc<Conn>, ConnectError> {
+    let auth = match &cfg.url {
+        Some(_) => tokio::time::timeout(HANDSHAKE, secrets.auth(name, cfg))
+            .await
+            .map_err(|_| format!("{name}: no answer within 20 s"))?
+            .map_err(|e| format!("{name}: {e}"))?,
+        None => Auth::None,
+    };
+    connect_with(name, cfg, auth).await
+}
+
+const HANDSHAKE: Duration = Duration::from_secs(20);
+
+pub(crate) async fn connect_with(
+    name: &str,
+    cfg: &ServerCfg,
+    auth: Auth,
+) -> Result<Arc<Conn>, ConnectError> {
+    let mut host = None;
+    let served = match &cfg.url {
+        Some(_) if !cfg.command.is_empty() => {
+            return Err(format!("{name}: set `command` or `url`, not both").into());
+        }
+        None if cfg.command.is_empty() => {
+            return Err(format!("{name}: set `command` or `url`").into());
+        }
+        None => {
+            let mut cmd = tokio::process::Command::new(&cfg.command);
+            cmd.args(&cfg.args).envs(&cfg.env).kill_on_drop(true);
+            let transport = rmcp::transport::TokioChildProcess::new(cmd)
+                .map_err(|e| format!("{name}: can't start {}: {e}", cfg.command))?;
+            tokio::time::timeout(HANDSHAKE, ().serve(transport)).await
+        }
+        Some(url) => {
+            let u = mcp_auth::check_url(url).map_err(|e| format!("{name}: {e}"))?;
+            host = u.host_str().map(str::to_string);
+            let http = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+                .map_err(|e| format!("{name}: {e}"))?;
+            let mut c = StreamableHttpClientTransportConfig::with_uri(url.as_str());
+            match auth {
+                Auth::SignIn(m) => {
+                    let t =
+                        StreamableHttpClientTransport::with_client(AuthClient::new(http, *m), c);
+                    tokio::time::timeout(HANDSHAKE, ().serve(t)).await
+                }
+                Auth::Key(k) => {
+                    c = c.auth_header(k);
+                    let t = StreamableHttpClientTransport::with_client(http, c);
+                    tokio::time::timeout(HANDSHAKE, ().serve(t)).await
+                }
+                Auth::None => {
+                    let t = StreamableHttpClientTransport::with_client(http, c);
+                    tokio::time::timeout(HANDSHAKE, ().serve(t)).await
+                }
+            }
+        }
+    };
+    let service = served
         .map_err(|_| format!("{name}: no MCP handshake within 20 s"))?
-        .map_err(|e| format!("{name}: MCP handshake failed: {e}"))?;
+        .map_err(|e| {
+            if e.is_authorization_required() {
+                ConnectError {
+                    msg: format!("{name}: sign in first with `hal mcp login {name}` (or in /mcp)"),
+                    needs_login: true,
+                    challenge: e.auth_challenge().map(str::to_string),
+                }
+            } else {
+                format!("{name}: MCP handshake failed: {e}").into()
+            }
+        })?;
     Ok(Arc::new(Conn {
         server: name.to_string(),
+        host,
         service,
     }))
 }
@@ -120,7 +253,14 @@ impl Pins {
     pub fn save(&self) -> std::io::Result<()> {
         let p = Self::path().ok_or_else(|| std::io::Error::other("no data dir"))?;
         std::fs::create_dir_all(p.parent().unwrap())?;
-        std::fs::write(p, serde_json::to_string_pretty(self)?)
+        // In one step: a running session may be reading it.
+        let tmp = p.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(tmp, p)
+    }
+    /// Drop a removed server's pins: the name may come back as another server.
+    pub fn forget(&mut self, server: &str) {
+        self.0.remove(server);
     }
     /// Trust every tool the server lists now (replaces the server's pins).
     pub fn trust(&mut self, server: &str, tools: &[Value]) {
@@ -213,9 +353,14 @@ impl Tool for McpTool {
         let args = input.to_string();
         CallInfo {
             summary: format!(
-                "mcp {}.{}: {}",
+                "mcp {}.{}{}: {}",
                 self.conn.server,
                 self.tool,
+                self.conn
+                    .host
+                    .as_deref()
+                    .map(|h| format!(" (sends to {h})"))
+                    .unwrap_or_default(),
                 args.chars().take(80).collect::<String>()
             ),
             ..Default::default()
@@ -236,10 +381,18 @@ impl Tool for McpTool {
         let res = match self.conn.service.call_tool(params).await {
             Ok(r) => serde_json::to_value(r).unwrap_or(Value::Null),
             Err(e) => {
+                let hint = if e.auth_challenge().is_some() {
+                    format!(
+                        "the user has to sign in again: `hal mcp login {}`",
+                        self.conn.server
+                    )
+                } else {
+                    "the MCP server failed; try another approach".into()
+                };
                 return ToolOutput::err(
                     "MCP_ERROR",
                     format!("{}.{}: {e}", self.conn.server, self.tool),
-                    "the MCP server failed; try another approach",
+                    hint,
                 );
             }
         };
@@ -274,52 +427,119 @@ pub async fn load(
     servers: &BTreeMap<String, ServerCfg>,
     pins: &Pins,
 ) -> (Vec<Arc<dyn Tool>>, Vec<String>) {
-    let mut tools: Vec<Arc<dyn Tool>> = vec![];
-    let mut notes = vec![];
-    for (name, cfg) in servers {
-        let conn = match connect(name, cfg).await {
-            Ok(c) => c,
-            Err(e) => {
-                notes.push(format!("MCP {e}"));
-                continue;
-            }
-        };
-        let defs = match list_tools(&conn).await {
-            Ok(d) => d,
-            Err(e) => {
-                notes.push(format!("MCP {e}"));
-                continue;
-            }
-        };
-        let (mut new, mut changed) = (vec![], vec![]);
-        let mut seen: HashMap<String, ()> = HashMap::new();
-        for d in &defs {
-            match pin_state(pins, name, d) {
-                PinState::Trusted => {
-                    let t = McpTool::new(conn.clone(), d);
-                    if seen.insert(t.spec.def.name.clone(), ()).is_none() {
-                        tools.push(Arc::new(t));
-                    }
-                }
-                PinState::New => new.push(d["name"].as_str().unwrap_or("?").to_string()),
-                PinState::Changed => changed.push(d["name"].as_str().unwrap_or("?").to_string()),
-            }
+    let l = Live::default().refresh(servers, pins).await;
+    (l.tools.into_iter().map(|t| t.tool).collect(), l.notes)
+}
+
+/// The connections in use. A refresh keeps those whose settings didn't
+/// change; a dropped one ends its server process.
+#[derive(Default)]
+pub struct Live(BTreeMap<String, Used>);
+
+#[derive(Clone)]
+struct Used {
+    behind: String,
+    conn: Arc<Conn>,
+}
+
+pub struct Loaded {
+    pub tools: Vec<LoadedTool>,
+    pub notes: Vec<String>,
+}
+
+pub struct LoadedTool {
+    pub server: String,
+    /// The server's own name for it.
+    pub name: String,
+    /// See `behind`.
+    pub behind: String,
+    pub tool: Arc<dyn Tool>,
+}
+
+/// A hash of what a server's connection is made with: its settings and its
+/// key or sign-in. Refreshed tokens don't change it.
+pub fn behind(name: &str, cfg: &ServerCfg) -> String {
+    let who = mcp_auth::Secrets::user().and_then(|s| s.identity(name, cfg));
+    hex(&json!([cfg, who]).to_string())
+}
+
+pub(crate) fn hex(s: &str) -> String {
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Live {
+    async fn reach(&self, name: &str, cfg: &ServerCfg) -> Result<(Used, Vec<Value>), String> {
+        let behind = behind(name, cfg);
+        if let Some(u) = self.0.get(name)
+            && u.behind == behind
+            && !u.conn.service.is_closed()
+            && let Ok(defs) = list_tools(&u.conn).await
+        {
+            return Ok((u.clone(), defs));
         }
-        if !changed.is_empty() {
-            notes.push(format!(
-                "MCP {name}: BLOCKED {} (definition changed since you trusted it). Review with `hal mcp list`, then `hal mcp trust {name}` if the change is expected.",
-                changed.join(", ")
-            ));
-        }
-        if !new.is_empty() {
-            notes.push(format!(
-                "MCP {name}: {} not trusted yet ({}); `hal mcp trust {name}` to use them",
-                new.len(),
-                new.join(", ")
-            ));
-        }
+        let conn = connect(name, cfg).await.map_err(|e| e.to_string())?;
+        let defs = list_tools(&conn).await?;
+        Ok((Used { behind, conn }, defs))
     }
-    (tools, notes)
+
+    /// Match these servers and pins: connect, reconnect or let go.
+    pub async fn refresh(&mut self, servers: &BTreeMap<String, ServerCfg>, pins: &Pins) -> Loaded {
+        let mut tools = vec![];
+        let mut notes = vec![];
+        // All at once: one slow server doesn't add up with the others.
+        let reached =
+            futures::future::join_all(servers.iter().map(|(name, cfg)| self.reach(name, cfg)))
+                .await;
+        let mut used = BTreeMap::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for (name, r) in servers.keys().zip(reached) {
+            let (u, defs) = match r {
+                Ok(d) => d,
+                Err(e) => {
+                    notes.push(format!("MCP {e}"));
+                    continue;
+                }
+            };
+            let (mut new, mut changed) = (vec![], vec![]);
+            for d in &defs {
+                let tool = d["name"].as_str().unwrap_or("?").to_string();
+                match pin_state(pins, name, d) {
+                    PinState::Trusted => {
+                        let t = McpTool::new(u.conn.clone(), d);
+                        if seen.insert(t.spec.def.name.clone()) {
+                            tools.push(LoadedTool {
+                                server: name.clone(),
+                                name: tool,
+                                behind: u.behind.clone(),
+                                tool: Arc::new(t),
+                            });
+                        }
+                    }
+                    PinState::New => new.push(tool),
+                    PinState::Changed => changed.push(tool),
+                }
+            }
+            if !changed.is_empty() {
+                notes.push(format!(
+                    "MCP {name}: BLOCKED {} (definition changed since you trusted it). Review with `hal mcp list`, then `hal mcp trust {name}` if the change is expected.",
+                    changed.join(", ")
+                ));
+            }
+            if !new.is_empty() {
+                notes.push(format!(
+                    "MCP {name}: {} not trusted yet ({}); `hal mcp trust {name}` to use them",
+                    new.len(),
+                    new.join(", ")
+                ));
+            }
+            used.insert(name.clone(), u);
+        }
+        self.0 = used;
+        Loaded { tools, notes }
+    }
 }
 
 #[cfg(test)]

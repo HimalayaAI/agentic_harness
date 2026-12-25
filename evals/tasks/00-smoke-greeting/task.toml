@@ -4,3 +4,4 @@ check = "grep -q 'namaste' app.py && ! grep -q 'hello' app.py"
 timeout_s = 120
 budget_usd = 0.50
 tags = ["smoke", "edit"]
+held = false

@@ -84,6 +84,9 @@ Five public agent-skill stacks, read 2026-12-16, and the rules HAL takes from th
   - Eval checks are hidden from the agent and read-only (already true for `evals/tasks`).
   - Any self-improvement loop scores against checks it can't change.
   - Each change is kept only if no score drops.
+  - `/research` (`hal research`) is this loop for any repo: the evaluator is locked, the unchanged code is scored twice for noise, every attempt is recorded, the winner is checked on held-out data, and a person merges. The noise and held-out rules follow auto-hillclimb.
+  - `/improve` (`hal improve`) points the same loop at HAL, after Palantir's AutoResearch paper (2026; its figures are marked notional, so it is a design, not evidence). What maps: episode = eval case with a check; lighthouse set = held-back cases, fixed by name; thresholds = target pass rate and security cases that may not regress; failure modes feed the next recipe; approval gate = `adopt`; live operations = `hal improve case`. What doesn't: HAL tunes the playbook, not weights, data mixtures or training recipes.
+  - Two equal baseline passes over a few cases don't mean zero noise, so the noise is at least the standard error of the difference between two pass rates.
 
 **R12. Attack the premise; encode lessons in structure.** From pstack and gstack.
 - *In HAL:*

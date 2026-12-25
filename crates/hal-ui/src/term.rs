@@ -250,6 +250,12 @@ impl Term {
         bg: Option<Rgb>,
     ) {
         if let Some(b) = bg {
+            // A box with a ground of its own hides what is under it.
+            self.cover(x, y, w, h);
+            let blank = " ".repeat(w.max(0) as usize);
+            for yy in y..y + h {
+                self.put(x, yy, &blank, fg, None, false);
+            }
             self.fill(x, y, w, h, b);
         }
         let bar = "─".repeat((w - 2).max(0) as usize);
@@ -323,6 +329,14 @@ mod tests {
         assert_eq!(mix(NAVY, TURQ, 0.16), Rgb(19, 57, 84));
         assert_eq!(add_bg(), hx("#234144"));
         assert_eq!(del_bg(), hx("#2E166C"));
+    }
+
+    #[test]
+    fn a_box_with_a_ground_hides_what_is_under_it() {
+        let mut t = Term::new(20, 4);
+        t.put(0, 1, "abcdefghijklmnopqrst", FG, None, false);
+        t.boxed(2, 0, 10, 3, TURQ, None, TURQ, None, DIM, Some(BG));
+        assert_eq!(t.row_text(1), "ab│        │mnopqrst");
     }
 
     #[test]

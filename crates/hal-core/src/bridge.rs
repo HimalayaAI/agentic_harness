@@ -69,6 +69,7 @@ pub fn call_for(tool: &str, input: &Value, ctx: &ToolCtx) -> Call {
         in_workspace: paths.iter().all(|p| ctx.in_workspace(p)),
         paths,
         command,
+        host: None,
         // Claude Code runs tools in its own process, outside HAL's sandbox.
         sandboxed: false,
     }

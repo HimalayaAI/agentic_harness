@@ -5,6 +5,7 @@
 
 use crate::access::Access;
 use crate::config::FileConfig;
+use crate::eco::Kind;
 use async_trait::async_trait;
 use hal_tui::panels::{Applied, Panel, PanelSource, Section, Tone, cell, field, item};
 use serde_json::Value;
@@ -14,11 +15,23 @@ pub struct CliPanels {
     ws: PathBuf,
     cfg: FileConfig,
     access: Access,
+    /// The model `hal` was started with, for studies.
+    model: crate::research::ModelArgs,
 }
 
 impl CliPanels {
-    pub fn new(ws: PathBuf, cfg: FileConfig, access: Access) -> Self {
-        Self { ws, cfg, access }
+    pub fn new(
+        ws: PathBuf,
+        cfg: FileConfig,
+        access: Access,
+        model: crate::research::ModelArgs,
+    ) -> Self {
+        Self {
+            ws,
+            cfg,
+            access,
+            model,
+        }
     }
 
     /// The config as it is now (panels change it).
@@ -28,6 +41,45 @@ impl CliPanels {
 }
 
 const NEXT: &str = "from your next session";
+const CLAUDE_COACH: &str = "start, with Claude as the coach";
+const SIGN_IN: &str = "sign in (opens your browser)";
+
+const MAIN_SERVER: &str = "same as main";
+const CONNECTION: &str = "connection: ";
+
+/// Where read-only helpers can run, and the choice in effect.
+fn helper_servers(h: &crate::config::HelpersCfg) -> (Vec<String>, String) {
+    let mut all: Vec<String> = [MAIN_SERVER, "anthropic", "local"].map(String::from).into();
+    if let Ok(eco) = crate::eco::Eco::load() {
+        let servers = eco
+            .file
+            .adapter
+            .iter()
+            .filter(|(_, a)| a.kind.is_model_server());
+        all.extend(servers.map(|(n, _)| format!("{CONNECTION}{n}")));
+    }
+    let now = match (&h.provider, h.backend.as_deref()) {
+        (Some(p), _) => format!("{CONNECTION}{p}"),
+        (None, None) => MAIN_SERVER.into(),
+        (None, Some("claude" | "anthropic")) => "anthropic".into(),
+        (None, Some(_)) => "local".into(),
+    };
+    // A connection that was removed still shows as what's configured.
+    if !all.contains(&now) {
+        all.push(now.clone());
+    }
+    (all, now)
+}
+
+const KINDS: [Kind; 7] = [
+    Kind::Openai,
+    Kind::Ollama,
+    Kind::Anthropic,
+    Kind::ClaudeCode,
+    Kind::Codex,
+    Kind::Agent,
+    Kind::Data,
+];
 
 fn hint(cmd: &str, what: &str) -> (String, String) {
     (cmd.into(), what.into())
@@ -56,6 +108,9 @@ impl PanelSource for CliPanels {
         match name {
             "skills" | "settings" | "commons" | "verify" => true,
             "mcp" => self.access.can("mcp"),
+            "eco" => self.access.can("eco"),
+            "research" | "improve" => self.access.can("research"),
+            "study" => self.access.can("study"),
             "chiya" => self.access.can("jobs"),
             "admin" => true,
             _ => false,
@@ -68,6 +123,10 @@ impl PanelSource for CliPanels {
             "settings" => self.settings(),
             "commons" => self.commons(arg).await,
             "mcp" => self.mcp().await,
+            "eco" => self.eco(),
+            "research" => self.research(false),
+            "improve" => self.research(true),
+            "study" => self.studies(),
             "chiya" => self.chiya().await,
             "admin" => self.admin().await,
             "verify" => self.verify(),
@@ -80,6 +139,9 @@ impl PanelSource for CliPanels {
         let r = match name {
             "settings" => self.apply_settings(key, &v0),
             "mcp" => self.apply_mcp(key, &values).await,
+            "eco" => self.apply_eco(key, &values).await,
+            "research" | "improve" => self.apply_research(key, &v0).await,
+            "study" => self.apply_study(key, &v0),
             "verify" => self.apply_verify(key, &values),
             "commons" => self.apply_commons(key, &v0).await,
             "chiya" => self.apply_chiya(key, &v0).await,
@@ -88,9 +150,214 @@ impl PanelSource for CliPanels {
         };
         r.map_err(|e| format!("{e:#}"))
     }
+
+    async fn study(&self, line: &str) -> Result<String, String> {
+        self.access
+            .require("study", "studies (/study)")
+            .and_then(|_| crate::study::start(line, &self.ws, &self.model))
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    async fn study_result(&self, id: &str) -> Vec<String> {
+        crate::study::wait(id).await
+    }
 }
 
 impl CliPanels {
+    fn apply_study(&self, key: &str, what: &str) -> anyhow::Result<Applied> {
+        if let Some(id) = key.strip_prefix("ask\t") {
+            let what = what.trim();
+            if what.is_empty() {
+                return Ok(Applied::msg("nothing asked".to_string()));
+            }
+            // What is typed here is a question, not flags.
+            let line = format!("--follow {id} {}", what.trim_start_matches('-'));
+            let new = crate::study::start(&line, &self.ws, &self.model)?;
+            return Ok(Applied::msg(format!(
+                "started {new}; its answer appears here"
+            )));
+        }
+        let Some(id) = key.strip_prefix("study\t") else {
+            anyhow::bail!("unknown change {key}");
+        };
+        Ok(Applied::msg(match what {
+            "refresh" => "up to date".to_string(),
+            "stop it" => {
+                crate::study::find(id)?.request_stop()?;
+                format!("stopping {id}; what it has is kept")
+            }
+            "go on with it" => {
+                crate::study::resume(id)?;
+                format!("going on with {id}")
+            }
+            "write a report" | "as a Word file" | "as a web page" => {
+                let ext = match what {
+                    "as a Word file" => "docx",
+                    "as a web page" => "html",
+                    _ => "md",
+                };
+                let (md, bib) = crate::study::report::write(
+                    &crate::study::find(id)?,
+                    &self.ws.join(format!("study-{id}.{ext}")),
+                )?;
+                format!("wrote {} and {}", md.display(), bib.display())
+            }
+            "forget it" => {
+                crate::study::forget(id)?;
+                format!("forgot {id}")
+            }
+            o => anyhow::bail!("unknown action {o}"),
+        }))
+    }
+
+    /// Studies, newest first, with their answers.
+    fn studies(&self) -> Panel {
+        let mut sections = vec![];
+        let all = crate::study::all();
+        if all.is_empty() {
+            sections.push(Section::new("No studies yet").note(
+                "Type /study and a question, e.g. \"/study how does this repo handle retries?\". HAL reads this folder, your findings, the pages you name and the connection tools you allow, and answers only with claims whose quotes it found in a source.",
+            ));
+        }
+        for st in all.iter().take(10) {
+            let status = st.status();
+            let running = status == "running";
+            let tone = match status {
+                "running" => Tone::Accent,
+                "finished" => Tone::Good,
+                "failed" => Tone::Bad,
+                _ => Tone::Warn,
+            };
+            let mut s =
+                Section::new(st.question.clone()).note(format!("{} · {}", st.started, st.id));
+            s = s.kv("status", format!("{status} {}", st.now), tone);
+            if running {
+                s = s.kv("progress", st.progress(), Tone::Normal);
+            } else {
+                for l in crate::study::lines(st) {
+                    s = s.kv("", l, Tone::Normal);
+                }
+            }
+            let items = if running {
+                vec![
+                    item("refresh", None),
+                    item(
+                        "stop it",
+                        Some("Stop this study? What it has is kept.".into()),
+                    ),
+                ]
+            } else {
+                let mut v = vec![];
+                if status != "finished" {
+                    v.push(item("go on with it", None));
+                }
+                v.extend([
+                    item("write a report", None),
+                    item("as a Word file", None),
+                    item("as a web page", None),
+                    item(
+                        "forget it",
+                        Some("Delete this study's record? A saved finding stays.".into()),
+                    ),
+                ]);
+                v
+            };
+            if !running && status != "failed" {
+                s = s.row_with(
+                    vec![cell("› ask something more", Tone::Accent)],
+                    hal_tui::panels::Control::Text {
+                        key: format!("ask\t{}", st.id),
+                        value: String::new(),
+                        hint: "a question; the papers and pages it read are used again".into(),
+                    },
+                );
+            }
+            sections.push(s.row_with(
+                vec![cell("› actions", Tone::Accent)],
+                hal_tui::panels::Control::Menu {
+                    key: format!("study\t{}", st.id),
+                    items,
+                },
+            ));
+        }
+        Panel {
+            title: "Studies".into(),
+            subtitle: "questions answered from checked quotes".into(),
+            sections,
+            hints: vec![
+                hint("/study <question>", "start one"),
+                hint(
+                    "/study --papers <question>",
+                    "search papers too (--web: the web)",
+                ),
+                hint(
+                    "hal study --show last --source 2",
+                    "source 2 of the newest one, its quotes in place",
+                ),
+                hint(
+                    "hal study --compare ID ID",
+                    "what a later study found that an earlier one didn't",
+                ),
+                hint(
+                    "hal study --help",
+                    "another model as checker, limits, connection tools, sites",
+                ),
+            ],
+        }
+    }
+
+    async fn apply_research(&self, key: &str, what: &str) -> anyhow::Result<Applied> {
+        if key == "start" {
+            let args = crate::RunArgs {
+                cwd: Some(self.ws.clone()),
+                ..Default::default()
+            };
+            let mut coach = crate::improve::CoachArgs::default();
+            if what == CLAUDE_COACH {
+                coach.coach_backend = Some("anthropic".into());
+            }
+            let id = crate::improve::start_in_background(&args, &coach).await?;
+            return Ok(Applied::msg(format!("started {id}")));
+        }
+        if let Some(name) = key.strip_prefix("case\t") {
+            crate::improve::delete_case(name)?;
+            return Ok(Applied::msg(format!("deleted the case {name}")));
+        }
+        if let Some(model) = key.strip_prefix("lessons\t") {
+            let l = crate::improve::undo(model)?;
+            return Ok(Applied::msg(format!(
+                "{model} is back to {} lessons",
+                l.len()
+            )));
+        }
+        let Some(id) = key.strip_prefix("run\t") else {
+            anyhow::bail!("unknown change {key}");
+        };
+        Ok(Applied::msg(match what {
+            "refresh" => "up to date".to_string(),
+            "stop it" => {
+                crate::research::find(id)?.request_stop()?;
+                format!("stopping {id}")
+            }
+            "resume it" => {
+                crate::research::resume_in_background(id)?;
+                format!("resumed {id}")
+            }
+            "use it" => {
+                let (m, l) = crate::improve::adopt(id)?;
+                format!(
+                    "{m} uses these {} lessons from your next session on",
+                    l.len()
+                )
+            }
+            "forget it" => {
+                crate::research::forget(id)?;
+                format!("forgot {id}")
+            }
+            o => anyhow::bail!("unknown action {o}"),
+        }))
+    }
+
     fn verify(&self) -> Panel {
         use hal_tools::verify::Pipeline;
         use hal_tui::panels::Control;
@@ -527,6 +794,30 @@ impl CliPanels {
                 },
                 "USD a session may spend on Claude; empty: no limit",
             );
+        let (servers, server) = helper_servers(&cfg.helpers);
+        let names: Vec<&str> = servers.iter().map(String::as_str).collect();
+        let model = cfg.helpers.model.clone().unwrap_or_default();
+        models = models
+            .choice(
+                "helpers run on",
+                "helpers_server",
+                &names,
+                &server,
+                "for /batch helpers that only read",
+            )
+            .text(
+                "helper model",
+                "helpers_model",
+                &model,
+                if !model.is_empty() {
+                    &model
+                } else if cfg.helpers.is_empty() {
+                    "the main model"
+                } else {
+                    "that server's default"
+                },
+                "a cheaper model for them; helpers that change files keep the main one",
+            );
         if let Ok(eco) = crate::eco::Eco::load() {
             models = models.kv(
                 "connections",
@@ -570,6 +861,19 @@ impl CliPanels {
                 },
                 "off: only domains you approve, through HAL's proxy",
             );
+        if self.access.can("research") {
+            data = data.choice(
+                "offer test cases",
+                "offer_cases",
+                &["on", "off"],
+                if cfg.improve.offer_cases.unwrap_or(true) {
+                    "on"
+                } else {
+                    "off"
+                },
+                "after a turn that taught something; saved only when you say so, on this machine",
+            );
+        }
         if org {
             data = data.choice(
                 "session sync",
@@ -724,6 +1028,25 @@ impl CliPanels {
                 crate::config_edit::set(&["budget_usd"], Some(toml_edit::value(b)))?;
                 saved(&format!("budget ${b} a session"))
             }
+            "helpers_server" => {
+                let connection = v.strip_prefix(CONNECTION);
+                let backend = (connection.is_none() && v != MAIN_SERVER).then_some(v);
+                set_str(&["helpers", "provider"], connection)?;
+                set_str(&["helpers", "backend"], backend)?;
+                // A model name belongs to the server it was typed for.
+                set_str(&["helpers", "model"], None)?;
+                saved(&match (connection, backend) {
+                    (None, None) => "helpers on the main model".to_string(),
+                    _ => format!("read-only helpers on {v}, its default model"),
+                })
+            }
+            "helpers_model" => {
+                set_str(&["helpers", "model"], (!v.is_empty()).then_some(v))?;
+                saved(&match v {
+                    "" => "helper model cleared,".to_string(),
+                    m => format!("read-only helpers on {m}"),
+                })
+            }
             "mode" => {
                 crate::parse_mode(v)?;
                 set_str(&["mode"], Some(v))?;
@@ -742,6 +1065,10 @@ impl CliPanels {
             "network" => {
                 set_bool(&["allow_network"], v == "allowed")?;
                 saved(&format!("network {v}"))
+            }
+            "offer_cases" => {
+                set_bool(&["improve", "offer_cases"], on)?;
+                saved(&format!("offers of test cases {v}"))
             }
             "sync" => {
                 set_bool(&["sync", "sessions"], on)?;
@@ -953,14 +1280,21 @@ impl CliPanels {
         let mut sections = vec![];
         if servers.is_empty() {
             sections.push(Section::new("No MCP servers yet").note(
-                "An MCP server gives HAL more tools. Add one below, then trust it once you've read what its tools do: HAL blocks any tool whose definition changes after that.",
+                "An MCP server gives HAL more tools: a program on this machine, or a remote service like Linear or Notion. Add one below, then trust it once you've read what its tools do: HAL blocks any tool whose definition changes after that.",
             ));
         }
         for s in servers {
-            let mut sec = Section::new(s.name.clone()).note(s.command.clone());
+            let mut sec = Section::new(s.name.clone()).note(match s.auth {
+                Some(a) => format!("{} · {a}", s.command),
+                None => s.command.clone(),
+            });
             let mut items = vec![];
             match s.tools {
-                Err(e) => sec = sec.row(vec![cell(format!("✗ can't start: {e}"), Tone::Bad)]),
+                Err(_) if s.needs_login => {
+                    sec = sec.row(vec![cell("needs you to sign in", Tone::Warn)]);
+                    items.push(item(SIGN_IN, None));
+                }
+                Err(e) => sec = sec.row(vec![cell(format!("✗ {e}"), Tone::Bad)]),
                 Ok(tools) => {
                     let untrusted = tools.iter().filter(|(_, st)| *st != "trusted").count();
                     if untrusted > 0 {
@@ -983,6 +1317,15 @@ impl CliPanels {
                         sec = sec.row(vec![cell(t, Tone::Strong), cell(st, tone)]);
                     }
                 }
+            }
+            if s.remote && s.auth.is_some() {
+                if !s.needs_login && s.auth == Some("signed in") {
+                    items.push(item(SIGN_IN, None));
+                }
+                items.push(item(
+                    "forget its key or sign-in",
+                    Some(format!("Forget how HAL signs in to {}?", s.name)),
+                ));
             }
             items.push(item(
                 "remove it from your config",
@@ -1007,19 +1350,356 @@ impl CliPanels {
             vec![
                 field("name", "what to call it, e.g. docs"),
                 field(
-                    "command",
-                    "the command that starts it, e.g. npx -y @modelcontextprotocol/server-filesystem ~/notes",
+                    "URL or command",
+                    "https://mcp.linear.app/mcp, or npx -y some-mcp-server ~/notes",
                 ),
+                field(
+                    "API key",
+                    "remote servers only; leave empty to sign in with your browser",
+                )
+                .secret(),
             ],
         ));
         Panel {
             title: "MCP servers".into(),
-            subtitle: format!("your config · new servers load {NEXT}"),
+            subtitle: "your config · HAL uses trusted tools from your next message".into(),
             sections,
             hints: vec![hint(
                 "hal mcp list",
                 "each tool's description, before you trust it",
             )],
+        }
+    }
+
+    /// Research runs, newest first, or (`improve`) the runs that tune HAL itself.
+    fn research(&self, improve: bool) -> Panel {
+        use crate::research::Outcome;
+        let mut sections = vec![];
+        let mut runs = crate::research::runs();
+        runs.retain(|r| r.spec.suite.is_some() == improve);
+        if improve {
+            let mut start = vec![item(
+                "start",
+                Some("Start practising in the background with the model from your settings? Up to 5 rounds and $5.".into()),
+            )];
+            if let Some(host) = crate::improve::claude_as_coach(&self.cfg()) {
+                start.push(item(
+                    CLAUDE_COACH,
+                    Some(format!("Your local model practises and Claude writes its lessons. The practice tasks that fail, and what HAL said in them, are sent to {host}. Up to 5 rounds and $5. Start?")),
+                ));
+            }
+            sections.push(
+                Section::new("Practice")
+                    .note("HAL works through test cases, reads what went wrong, and rewrites its playbook: the short lessons it follows on this model. It keeps a playbook only if more cases pass than luck explains, and you decide whether to use it.")
+                    .row_with(
+                        vec![cell("› start a run", Tone::Accent)],
+                        hal_tui::panels::Control::Menu {
+                            key: "start".into(),
+                            items: start,
+                        },
+                    ),
+            );
+            for (model, lessons) in crate::improve::all_accepted() {
+                let mut s = Section::new(format!("In use on {model}"));
+                for l in lessons {
+                    s = s.kv("", l, Tone::Normal);
+                }
+                sections.push(s.row_with(
+                    vec![cell("› actions", Tone::Accent)],
+                    hal_tui::panels::Control::Menu {
+                        key: format!("lessons\t{model}"),
+                        items: vec![item(
+                            "undo",
+                            Some("Go back to the playbook from before the last change?".into()),
+                        )],
+                    },
+                ));
+            }
+            let mut s = Section::new("Your test cases").empty(
+                "None yet. HAL offers one after a turn that taught it something; `hal improve case` makes one by hand.",
+            );
+            for c in crate::improve::own_cases() {
+                let side = if c.held { "held back" } else { "practice" };
+                s = s.row_with(
+                    vec![
+                        cell(c.name.clone(), Tone::Accent),
+                        cell(side, Tone::Dim),
+                        cell(crate::eco::trunc(&c.check, 50), Tone::Normal),
+                    ],
+                    hal_tui::panels::Control::Menu {
+                        key: format!("case\t{}", c.name),
+                        items: vec![item(
+                            "delete",
+                            Some(format!(
+                                "Delete the case {}? It isn't kept anywhere else.",
+                                c.name
+                            )),
+                        )],
+                    },
+                );
+            }
+            sections.push(s);
+        } else if runs.is_empty() {
+            sections.push(Section::new("No research runs yet").note(
+                "Type /research and a goal that has a number, e.g. \"/research make the parser faster\". HAL works out how to score it and asks you before starting. Then it tries one change after another on its own, and keeps only what beats the score by more than the noise.",
+            ));
+        }
+        for r in runs.iter().take(10) {
+            let status = r.status();
+            let tone = match status {
+                "running" => Tone::Accent,
+                "finished" => Tone::Good,
+                "failed" => Tone::Bad,
+                _ => Tone::Warn,
+            };
+            let mut s = Section::new(r.state.id.clone()).note(format!(
+                "{} · {}",
+                r.spec.goal,
+                r.state.repo.display()
+            ));
+            s = match status {
+                "running" => s
+                    .kv("status", status, tone)
+                    .kv("now", r.doing(), Tone::Normal),
+                _ => s.kv("status", format!("{status} {}", r.state.now), tone),
+            };
+            if let Some(o) = r.outlook().filter(|_| status == "running") {
+                s = s.kv("", o, Tone::Dim);
+            }
+            if let Some(c) = &r.spec.coach {
+                s = s.kv("", c.line(), Tone::Normal);
+            }
+            for l in r.result() {
+                s = s.kv("", l, Tone::Normal);
+            }
+            for a in r.attempts.iter().rev().take(12).rev() {
+                let tone = match a.outcome {
+                    Outcome::Kept => Tone::Good,
+                    Outcome::Discarded | Outcome::NoChange => Tone::Dim,
+                    _ => Tone::Warn,
+                };
+                let score = a.score.map(|x| format!(" {x:.4}")).unwrap_or_default();
+                s = s.kv(
+                    &format!("round {}", a.round),
+                    format!("{}{score} · {}", a.outcome.label(), a.change),
+                    tone,
+                );
+            }
+            let mut items = match status {
+                "running" => vec![
+                    item("refresh", None),
+                    item(
+                        "stop it",
+                        Some("Stop this run? Its best result so far is kept.".into()),
+                    ),
+                ],
+                "interrupted" => vec![
+                    item("resume it", None),
+                    item("forget it", Some("Delete this run's record?".into())),
+                ],
+                _ => vec![item(
+                    "forget it",
+                    Some("Delete this run's record? Its branch stays.".into()),
+                )],
+            };
+            if improve && status == "finished" && matches!(r.state.confirmed, Some((_, _, true))) {
+                items.insert(
+                    0,
+                    item(
+                        "use it",
+                        Some("Use this playbook from your next session on?".into()),
+                    ),
+                );
+            }
+            sections.push(s.row_with(
+                vec![cell("› actions", Tone::Accent)],
+                hal_tui::panels::Control::Menu {
+                    key: format!("run\t{}", r.state.id),
+                    items,
+                },
+            ));
+        }
+        Panel {
+            title: if improve { "Improve HAL" } else { "Research" }.into(),
+            subtitle: "scored runs on this machine".into(),
+            sections,
+            hints: if improve {
+                vec![
+                    hint("/case", "keep the last turn that taught HAL something"),
+                    hint("hal improve case", "add a test case by hand"),
+                    hint("hal improve start --help", "cases, target, budget"),
+                ]
+            } else {
+                vec![
+                    hint("/research <goal>", "set up a new run"),
+                    hint("hal research show ID", "every attempt, with errors"),
+                ]
+            },
+        }
+    }
+
+    /// Connections: model servers, other agents, data services.
+    fn eco(&self) -> Panel {
+        use hal_proto::verdict::Verdict;
+        let mut sections = vec![];
+        let manage = self.access.can("eco.manage");
+        match crate::eco::Eco::load() {
+            Err(e) => sections.push(
+                Section::new("Couldn't read your connections")
+                    .row(vec![cell(format!("{e:#}"), Tone::Bad)]),
+            ),
+            Ok(eco) => {
+                if eco.file.adapter.is_empty() {
+                    sections.push(Section::new("No connections yet").note(
+                        "Connect model servers, other agents (Claude Code, Codex, or your own over HTTP) and data services. HAL can then ask them, with your approval for each call.",
+                    ));
+                }
+                let learned = eco.learned();
+                for (n, a) in &eco.file.adapter {
+                    let (v, why) = eco.status(n);
+                    let tone = match v {
+                        Verdict::Pass => Tone::Good,
+                        Verdict::Fail => Tone::Bad,
+                        _ => Tone::Warn,
+                    };
+                    let mut s = Section::new(format!("{n} · {}", a.kind.label()));
+                    if let Some(note) = &a.note {
+                        s = s.note(note.clone());
+                    }
+                    if let Some(u) = eco.url(n) {
+                        // A query can hold a key.
+                        let u = u.split(['?', '#']).next().unwrap_or("").to_string();
+                        s = s.kv("address", u, Tone::Normal);
+                    }
+                    let l = learned.get(n);
+                    let evidence = l
+                        .filter(|l| v != Verdict::Pass && l.config_hash == eco.config_hash(n))
+                        .map(|l| format!(": {}", crate::eco::trunc(&l.check.evidence, 160)))
+                        .unwrap_or_default();
+                    s = s.kv("status", format!("{} · {why}{evidence}", v.as_str()), tone);
+                    if let Some(l) = l.filter(|l| !l.models.is_empty()) {
+                        s = s.kv(
+                            "models",
+                            format!("{} (/model picks one)", l.models.len()),
+                            Tone::Normal,
+                        );
+                    }
+                    let mut items = vec![item("test it", None)];
+                    if manage {
+                        items.push(item(
+                            "remove it",
+                            Some(format!("Remove {n} and its saved key?")),
+                        ));
+                    }
+                    sections.push(s.row_with(
+                        vec![cell("› actions", Tone::Accent)],
+                        hal_tui::panels::Control::Menu {
+                            key: format!("conn\t{n}"),
+                            items,
+                        },
+                    ));
+                }
+            }
+        }
+        if manage {
+            let kinds: Vec<&str> = KINDS.iter().map(|k| k.label()).collect();
+            sections.push(Section::new("Add").form(
+                "+ add a connection",
+                "add",
+                "add a connection",
+                vec![
+                    field("name", "what to call it, e.g. lab"),
+                    field(
+                        "kind",
+                        "openai fits vLLM, LM Studio, OpenRouter · agent and data are your own HTTP services",
+                    )
+                    .options(&kinds),
+                    field("URL", "empty for claude-code and codex; ollama defaults to this machine"),
+                    field("API key", "only if it needs one").secret(),
+                    field("model", "the default model, optional"),
+                    field("note", "what it's for; the agent sees this"),
+                    field(
+                        "agent protocol",
+                        "agent kind only: OpenAI chat, or plain JSON in and out",
+                    )
+                    .options(&["openai-chat", "json"]),
+                    field("request field", "json agents: where the question goes, e.g. message"),
+                    field("response field", "json agents: where the answer is, e.g. reply"),
+                ],
+            ));
+        }
+        Panel {
+            title: "Connections".into(),
+            subtitle: "this plan's ecosystem · HAL uses changes from your next message".into(),
+            sections,
+            hints: vec![
+                hint("/mcp", "servers that give HAL more tools"),
+                hint("hal eco ask NAME \"…\"", "ask one yourself"),
+            ],
+        }
+    }
+
+    async fn apply_eco(&self, key: &str, values: &[String]) -> anyhow::Result<Applied> {
+        let get = |i: usize| {
+            values
+                .get(i)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let mut eco = crate::eco::Eco::load()?;
+        if key == "add" {
+            self.access.require("eco.manage", "adding connections")?;
+            let name = get(0).unwrap_or_default();
+            if eco.file.adapter.contains_key(&name) {
+                anyhow::bail!("there's already a connection named {name}");
+            }
+            let kind = get(1).unwrap_or_default();
+            let kind = *KINDS
+                .iter()
+                .find(|k| k.label() == kind)
+                .ok_or_else(|| anyhow::anyhow!("pick a kind"))?;
+            let agent = kind == Kind::Agent;
+            let json = agent && get(6).as_deref() == Some("json");
+            eco.add(
+                &name,
+                crate::eco::Adapter {
+                    kind,
+                    url: get(2),
+                    key_env: None,
+                    model: get(4),
+                    protocol: get(6).filter(|_| agent),
+                    request_field: get(7).filter(|_| json),
+                    response_field: get(8).filter(|_| json),
+                    note: get(5),
+                },
+                get(3).as_deref(),
+            )?;
+            return Ok(Applied::msg(format!(
+                "added {name}; HAL can use it from your next message. Test it to check it works"
+            )));
+        }
+        let Some(name) = key.strip_prefix("conn\t") else {
+            anyhow::bail!("unknown change {key}");
+        };
+        match get(0).as_deref() {
+            Some("test it") => {
+                let l = eco.test_and_record(name, &self.cfg()).await?;
+                let msg = format!(
+                    "{name}: {} · {}",
+                    l.check.verdict.as_str(),
+                    l.check.evidence
+                );
+                if l.check.verdict == hal_proto::verdict::Verdict::Fail {
+                    anyhow::bail!(msg);
+                }
+                Ok(Applied::msg(msg))
+            }
+            Some("remove it") => {
+                self.access.require("eco.manage", "removing connections")?;
+                eco.remove(name)?;
+                Ok(Applied::msg(format!("removed {name}")))
+            }
+            o => anyhow::bail!("unknown action {o:?}"),
         }
     }
 
@@ -1031,15 +1711,21 @@ impl CliPanels {
                 .unwrap_or_default()
         };
         if key == "add" {
-            let (name, line) = (get(0), get(1));
-            let mut parts = crate::config_edit::split_args(&line);
-            if parts.is_empty() {
-                anyhow::bail!("the command that starts the server is required");
+            let (name, line, key) = (get(0), get(1), get(2));
+            let mut s = hal_tools::mcp::ServerCfg::default();
+            if line.starts_with("https://") || line.starts_with("http://") {
+                s.url = Some(line);
+            } else {
+                if !key.is_empty() {
+                    anyhow::bail!("a key goes with a remote server's URL, not a command");
+                }
+                let mut parts = crate::config_edit::split_args(&line).into_iter();
+                s.command = parts.next().unwrap_or_default();
+                s.args = parts.collect();
             }
-            let command = parts.remove(0);
-            crate::config_edit::add_mcp_server(&name, &command, &parts)?;
+            crate::mcp_cmd::add(&name, &s, Some(key.as_str()).filter(|k| !k.is_empty()))?;
             return Ok(Applied::msg(format!(
-                "added {name}: trust it here once you've read its tools; it loads {NEXT}"
+                "added {name}: sign in if it asks, then trust it once you've read its tools"
             )));
         }
         let Some(server) = key.strip_prefix("server\t") else {
@@ -1048,10 +1734,22 @@ impl CliPanels {
         match get(0).as_str() {
             "trust its tools" => {
                 let n = crate::mcp_cmd::trust(&self.cfg(), server).await?;
-                Ok(Applied::msg(format!("trusted {n} tool(s) from {server}")))
+                Ok(Applied::msg(format!(
+                    "trusted {n} tool(s) from {server}; HAL loads them now"
+                )))
+            }
+            SIGN_IN => {
+                crate::mcp_cmd::login_quiet(&self.cfg(), server).await?;
+                Ok(Applied::msg(format!(
+                    "signed in to {server}: trust its tools once you've read them"
+                )))
+            }
+            "forget its key or sign-in" => {
+                crate::mcp_cmd::logout(server)?;
+                Ok(Applied::msg(format!("forgot how to sign in to {server}")))
             }
             "remove it from your config" => {
-                crate::config_edit::remove_mcp_server(server)?;
+                crate::mcp_cmd::remove(server)?;
                 Ok(Applied::msg(format!("removed {server}")))
             }
             o => anyhow::bail!("unknown action {o}"),
@@ -1294,6 +1992,7 @@ mod tests {
             ws.path().to_path_buf(),
             FileConfig::default(),
             Access::individual(),
+            Default::default(),
         );
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let panel = p.panel("verify", None).await;
@@ -1370,15 +2069,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn connections_are_added_and_removed_from_the_panel() {
+        let ws = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: only `Eco::load` reads it, through std.
+        unsafe { std::env::set_var("HAL_ECO_DIR", dir.path()) };
+        let p = CliPanels::new(
+            ws.path().to_path_buf(),
+            FileConfig::default(),
+            Access::individual(),
+            Default::default(),
+        );
+        let form = |kind: &str, url: &str| -> Vec<String> {
+            ["lab", kind, url, "s3cret", "", "GPU box", "json", "q", "a"]
+                .map(String::from)
+                .to_vec()
+        };
+        assert!(p.apply("eco", "add", form("agent", "")).await.is_err());
+        p.apply("eco", "add", form("agent", "http://lab/chat?token=t0p"))
+            .await
+            .unwrap();
+        assert!(
+            p.apply("eco", "add", form("agent", "http://x"))
+                .await
+                .is_err()
+        );
+        let shown = format!("{:?}", p.panel("eco", None).await);
+        assert!(shown.contains("GPU box") && shown.contains("http://lab/chat"));
+        assert!(!shown.contains("s3cret") && !shown.contains("t0p"));
+        let eco = crate::eco::Eco::load().unwrap();
+        assert_eq!(eco.key("lab").as_deref(), Some("s3cret"));
+        assert_eq!(eco.file.adapter["lab"].request_field.as_deref(), Some("q"));
+        p.apply("eco", "conn\tlab", vec!["remove it".into()])
+            .await
+            .unwrap();
+        let eco = crate::eco::Eco::load().unwrap();
+        assert!(eco.file.adapter.is_empty() && eco.key("lab").is_none());
+        // Model servers only: other kinds don't keep an agent's fields.
+        p.apply("eco", "add", form("openai", "http://lab/v1"))
+            .await
+            .unwrap();
+        let eco = crate::eco::Eco::load().unwrap();
+        assert_eq!(eco.file.adapter["lab"].protocol, None);
+        unsafe { std::env::remove_var("HAL_ECO_DIR") };
+    }
+
+    #[tokio::test]
     async fn every_panel_renders_without_panicking() {
         let ws = tempfile::tempdir().unwrap();
         let p = CliPanels::new(
             ws.path().to_path_buf(),
             FileConfig::default(),
             Access::individual(),
+            Default::default(),
         );
+        let (servers, now) = helper_servers(&crate::config::HelpersCfg {
+            provider: Some("removed".into()),
+            ..Default::default()
+        });
+        assert!(servers.contains(&now) && now == "connection: removed");
         for name in [
-            "skills", "settings", "commons", "mcp", "chiya", "admin", "verify",
+            "skills", "settings", "commons", "mcp", "eco", "research", "improve", "study", "chiya",
+            "admin", "verify",
         ] {
             let panel = p.panel(name, None).await;
             assert!(!panel.sections.is_empty(), "{name} is empty");

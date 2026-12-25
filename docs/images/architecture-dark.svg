@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" role="img" font-family="ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace"><title>How HAL fits together</title><defs><marker id="accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#40cfde"/></marker><marker id="stop" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f2a93b"/></marker></defs><rect width="960" height="520" rx="14" fill="#0a1730"/><path d="M33 24H927a9 9 0 0 1 9 9V179a9 9 0 0 1-9 9H683a9 9 0 0 0-9 9V487a9 9 0 0 1-9 9H33a9 9 0 0 1-9-9V33a9 9 0 0 1 9-9z" fill="none" stroke="#40cfde" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="40" y="50" font-size="12" fill="#40cfde" font-weight="700" text-anchor="start">YOUR MACHINE</text>
+<rect x="48" y="68" width="180" height="100" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5"/>
+<text x="62" y="93" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">You</text>
+<text x="62" y="114" font-size="12" fill="#9db2d6" text-anchor="start">terminal UI</text>
+<text x="62" y="132" font-size="12" fill="#9db2d6" text-anchor="start">hal -p, hal study</text>
+<text x="62" y="150" font-size="12" fill="#9db2d6" text-anchor="start">scheduled jobs</text>
+<rect x="268" y="68" width="380" height="100" rx="9" fill="#10234a" stroke="#40cfde" stroke-width="1.5"/>
+<text x="282" y="93" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Agent loop</text>
+<text x="282" y="114" font-size="12" fill="#9db2d6" text-anchor="start">plans, calls tools, runs your repo&#x27;s checks</text>
+<text x="282" y="132" font-size="12" fill="#9db2d6" text-anchor="start">every step is logged and can be resumed</text>
+<rect x="714" y="68" width="200" height="100" rx="9" fill="#10234a" stroke="#40cfde" stroke-width="1.5"/>
+<text x="728" y="93" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Local model</text>
+<text x="728" y="114" font-size="12" fill="#9db2d6" text-anchor="start">Ollama, vLLM,</text>
+<text x="728" y="132" font-size="12" fill="#9db2d6" text-anchor="start">llama.cpp</text>
+<rect x="268" y="208" width="380" height="64" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5"/>
+<text x="282" y="233" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Policy</text>
+<text x="282" y="254" font-size="12" fill="#9db2d6" text-anchor="start">allow · ask you first · never</text>
+<rect x="48" y="312" width="180" height="160" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5"/>
+<text x="62" y="337" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Findings</text>
+<text x="62" y="358" font-size="12" fill="#9db2d6" text-anchor="start">what HAL learned,</text>
+<text x="62" y="376" font-size="12" fill="#9db2d6" text-anchor="start">with its sources</text>
+<text x="62" y="394" font-size="12" fill="#9db2d6" text-anchor="start"></text>
+<text x="62" y="412" font-size="12" fill="#9db2d6" text-anchor="start">alone: SQLite</text>
+<text x="62" y="430" font-size="12" fill="#9db2d6" text-anchor="start">team: Postgres</text>
+<rect x="268" y="312" width="180" height="160" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5"/>
+<text x="282" y="337" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Sandbox</text>
+<text x="282" y="358" font-size="12" fill="#9db2d6" text-anchor="start">shell commands:</text>
+<text x="282" y="376" font-size="12" fill="#9db2d6" text-anchor="start">no network,</text>
+<text x="282" y="394" font-size="12" fill="#9db2d6" text-anchor="start">secrets hidden,</text>
+<text x="282" y="412" font-size="12" fill="#9db2d6" text-anchor="start">one folder writable</text>
+<rect x="468" y="312" width="180" height="160" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5"/>
+<text x="482" y="337" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Tools</text>
+<text x="482" y="358" font-size="12" fill="#9db2d6" text-anchor="start">files, PDFs</text>
+<text x="482" y="376" font-size="12" fill="#9db2d6" text-anchor="start">web pages, papers</text>
+<text x="482" y="394" font-size="12" fill="#9db2d6" text-anchor="start">MCP connections</text>
+<text x="482" y="412" font-size="12" fill="#9db2d6" text-anchor="start">helper agents</text>
+<rect x="714" y="212" width="222" height="64" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="728" y="237" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Claude</text>
+<text x="728" y="258" font-size="12" fill="#9db2d6" text-anchor="start">optional</text>
+<rect x="714" y="306" width="222" height="86" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="728" y="331" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">hald, for teams</text>
+<text x="728" y="352" font-size="12" fill="#9db2d6" text-anchor="start">your own server: roles,</text>
+<text x="728" y="370" font-size="12" fill="#9db2d6" text-anchor="start">budgets, shared findings</text>
+<rect x="714" y="410" width="222" height="86" rx="9" fill="#10234a" stroke="#2b4a80" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="728" y="435" font-size="14.5" fill="#eaf2ff" font-weight="700" text-anchor="start">Outside</text>
+<text x="728" y="456" font-size="12" fill="#9db2d6" text-anchor="start">sites, papers, services,</text>
+<text x="728" y="474" font-size="12" fill="#9db2d6" text-anchor="start">when you allow them</text>
+<polyline points="228,118 268,118" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)" marker-start="url(#accent)"/>
+<polyline points="648,104 714,104" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)" marker-start="url(#accent)"/>
+<polyline points="648,142 692,142 692,244 714,244" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)" marker-start="url(#accent)"/>
+<polyline points="825,306 825,276" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)"/>
+<polyline points="458,168 458,208" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)"/>
+<polyline points="358,272 358,312" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)"/>
+<polyline points="558,272 558,312" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)"/>
+<polyline points="268,240 138,240 138,312" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)"/>
+<polyline points="648,453 714,453" fill="none" stroke="#40cfde" stroke-width="2" marker-end="url(#accent)" marker-start="url(#accent)"/></svg>

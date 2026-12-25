@@ -78,6 +78,36 @@ pub const COMMANDS: &[SlashCmd] = &[
         choices: &[],
     },
     SlashCmd {
+        name: "research",
+        args: "<goal>",
+        desc: "improve a score over many tries, unattended",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "study",
+        args: "<question>",
+        desc: "answer a question from checked sources",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "improve",
+        args: "",
+        desc: "practise on test cases to get better on this model",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "case",
+        args: "",
+        desc: "keep the last turn that taught HAL something as a test case",
+        choices: &[],
+    },
+    SlashCmd {
+        name: "eco",
+        args: "",
+        desc: "connections: model servers, agents, data",
+        choices: &[],
+    },
+    SlashCmd {
         name: "skills",
         args: "",
         desc: "team skills and slash commands",
@@ -85,8 +115,8 @@ pub const COMMANDS: &[SlashCmd] = &[
     },
     SlashCmd {
         name: "batch",
-        args: "",
-        desc: "batch jobs, schedules, webhooks",
+        args: "<task>",
+        desc: "split a task across helpers in parallel",
         choices: &[],
     },
     SlashCmd {
@@ -97,8 +127,8 @@ pub const COMMANDS: &[SlashCmd] = &[
     },
     SlashCmd {
         name: "summit",
-        args: "",
-        desc: "send sherpas up in parallel",
+        args: "<task>",
+        desc: "same as /batch",
         choices: &[],
     },
     SlashCmd {
@@ -196,7 +226,10 @@ pub fn function_for(cmd: &str) -> Option<&'static str> {
         "commons" => Some("commons.read"),
         "claude" => Some("claude"),
         "mcp" => Some("mcp"),
-        "batch" => Some("jobs"),
+        "eco" => Some("eco"),
+        "research" | "improve" | "case" => Some("research"),
+        "study" => Some("study"),
+        "batch" | "summit" => Some("agents"),
         "admin" => Some("admin"),
         _ => None,
     }

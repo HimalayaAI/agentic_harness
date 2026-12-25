@@ -1,5 +1,6 @@
 //! Local inference: auto-tuned context windows and server discovery.
 
+pub mod memory;
 pub mod ollama;
 pub mod recipe;
 pub mod tune;

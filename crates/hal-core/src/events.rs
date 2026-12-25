@@ -90,12 +90,74 @@ pub enum AgentEvent {
         model: String,
         reason: String,
     },
+    /// The main agent handed parts of the task to helpers that run at the
+    /// same time (the `delegate` tool, `/batch`). `id` is the tool call's.
+    HelpersStarted {
+        id: String,
+        helpers: Vec<HelperInfo>,
+        /// How many run at once; the rest wait their turn.
+        parallel: usize,
+        /// Stops one helper while the others go on.
+        stops: crate::delegate::HelperStops,
+    },
+    /// A helper started a tool call (`steps` so far, the call's summary).
+    HelperProgress {
+        id: String,
+        index: usize,
+        steps: u32,
+        tool: String,
+        activity: String,
+    },
+    /// A helper's model answered: its totals so far. `session_cost_usd`
+    /// already includes every helper; the main agent's next `Usage` carries
+    /// the same total on.
+    HelperUsage {
+        id: String,
+        index: usize,
+        /// Its model, when it isn't the main one.
+        model: Option<String>,
+        cost_usd: f64,
+        tokens: u64,
+        session_cost_usd: f64,
+    },
+    HelpersFinished {
+        id: String,
+        results: Vec<HelperResult>,
+        ms: u64,
+    },
     TurnEnded {
         reason: EndReason,
         detail: Option<String>,
         /// What actually happened, recorded by HAL rather than the model.
         facts: TurnFacts,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperInfo {
+    pub label: String,
+    /// The first line of its brief.
+    pub task: String,
+    /// The files it may change; empty for a read-only helper.
+    pub files: Vec<String>,
+    /// Its model, when it isn't the main one.
+    pub model: Option<String>,
+    /// It starts once an earlier helper is done (one at a time on Ollama).
+    pub waits: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HelperResult {
+    pub label: String,
+    pub reason: EndReason,
+    pub steps: u32,
+    pub changed: Vec<String>,
+    pub cost_usd: f64,
+    pub tokens: u64,
+    /// Its model, when it wasn't the main one.
+    pub model: Option<String>,
+    /// The user stopped this one.
+    pub stopped: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +184,13 @@ pub struct TurnFacts {
     /// workspaces only). New files count all their lines as added.
     #[serde(default)]
     pub diffstat: Vec<FileStat>,
+    /// Checks (HAL's own, tests, builds) that passed on the files as they
+    /// ended up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passed: Vec<String>,
+    /// Those of them that had failed on this turn's changes before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -194,7 +263,7 @@ mod tests {
             }),
             tool_errors: 1,
             unverified: true,
-            diffstat: vec![],
+            ..Default::default()
         };
         assert_eq!(
             f.summary().unwrap(),

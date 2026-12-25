@@ -60,7 +60,8 @@ pub enum Decision {
 }
 
 /// A user grant for the rest of the session: tool name plus an optional
-/// command-prefix glob for bash (`cargo test*`) or path prefix for files.
+/// command-prefix glob for bash (`cargo test*`), path prefix for files, or
+/// site for web pages.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
     pub tool: String,
@@ -73,6 +74,13 @@ impl Grant {
             return false;
         }
         let Some(p) = &self.pattern else { return true };
+        if let Some(h) = &call.host {
+            // `docs.rs`, or `*.docs.rs` for the sites under it.
+            return match p.strip_prefix('*') {
+                Some(under) => under.starts_with('.') && h.ends_with(under),
+                None => h == p,
+            };
+        }
         let subject = call.command.clone().unwrap_or_else(|| {
             call.paths
                 .first()
@@ -88,6 +96,12 @@ impl Grant {
     /// Suggested grant for an approval prompt: the first word(s) of a command,
     /// e.g. `cargo test*`, never the whole free-form command line.
     pub fn suggest(call: &Call) -> Grant {
+        if call.host.is_some() {
+            return Grant {
+                tool: call.tool.clone(),
+                pattern: call.host.clone(),
+            };
+        }
         let pattern = call.command.as_ref().map(|c| {
             let words: Vec<&str> = c.split_whitespace().take(2).collect();
             format!("{}*", words.join(" "))
@@ -100,10 +114,16 @@ impl Grant {
 
     pub fn describe(&self) -> String {
         match &self.pattern {
+            Some(p) if self.tool == "web_read" => format!("web pages on {p}"),
+            Some(p) if searches(&self.tool) => format!("searches on {p}"),
             Some(p) => format!("{} `{}`", self.tool, p),
             None => format!("all {} calls", self.tool),
         }
     }
+}
+
+fn searches(tool: &str) -> bool {
+    matches!(tool, "paper_search" | "web_search")
 }
 
 /// What the policy needs to know about one call.
@@ -115,6 +135,8 @@ pub struct Call {
     /// Paths resolved against symlinks; true when inside the workspace.
     pub in_workspace: bool,
     pub command: Option<String>,
+    /// The site a web request goes to.
+    pub host: Option<String>,
     pub sandboxed: bool,
 }
 
@@ -188,6 +210,22 @@ impl Policy {
             // there (headless), "ask" becomes deny below.
             return Decision::Ask {
                 reason: format!("touches {name}, which looks like a secrets file"),
+            };
+        }
+
+        // 1c. A web address leaves this machine and can carry data with it:
+        //     every mode asks, once per site.
+        if let Some(h) = &call.host {
+            if self.grants.iter().any(|g| g.matches(call)) {
+                return Decision::Allow;
+            }
+            let what = if searches(&call.tool) {
+                "these words"
+            } else {
+                "this address"
+            };
+            return Decision::Ask {
+                reason: format!("sends {what} to {h} and reads the answer"),
             };
         }
 
@@ -362,18 +400,42 @@ pub fn hard_deny(cmd: &str) -> Option<&'static str> {
         .map(|(_, why)| *why)
 }
 
+/// Split a command line at `|`, `;`, `&` and newlines outside quotes, with
+/// the quotes removed. None when it redirects to a file or the quoting is
+/// unbalanced.
+fn split_commands(cmd: &str) -> Option<Vec<String>> {
+    let mut out = vec![String::new()];
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars();
+    while let Some(c) = chars.next() {
+        let last = out.last_mut()?;
+        match (quote, c) {
+            (Some('\''), c) if c != '\'' => last.push(c),
+            (_, '\\') => last.push(chars.next()?),
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => last.push(c),
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '>') => return None,
+            (None, '|' | ';' | '&' | '\n') => out.push(String::new()),
+            (None, c) => last.push(c),
+        }
+    }
+    quote.is_none().then_some(out)
+}
+
 /// True when every segment of a command line is a known read-only command.
 /// Conservative: anything with substitution or redirection to a file is not.
 pub fn is_read_only_command(cmd: &str) -> bool {
-    if cmd.contains("$(") || cmd.contains('`') || cmd.contains('>') || cmd.contains("<(") {
+    // Discarding or merging stderr writes no file.
+    let cmd = cmd.replace("2>/dev/null", " ").replace("2>&1", " ");
+    if cmd.contains("$(") || cmd.contains('`') || cmd.contains("<(") {
         return false;
     }
-    let segments = cmd
-        .split(['|', ';', '&', '\n'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let Some(segments) = split_commands(&cmd) else {
+        return false;
+    };
     let mut any = false;
-    for seg in segments {
+    for seg in segments.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
         any = true;
         let words: Vec<&str> = seg
             .split_whitespace()
@@ -383,16 +445,35 @@ pub fn is_read_only_command(cmd: &str) -> bool {
             return false;
         };
         let ok = match *first {
-            "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "which" | "tree" | "du"
-            | "df" | "uname" | "date" | "whoami" | "file" | "stat" | "rg" | "grep" | "sort"
-            | "uniq" | "cut" | "diff" | "true" | "basename" | "dirname" | "realpath" | "nl"
-            | "tr" | "jq" => true,
-            "find" => !words
-                .iter()
-                .any(|w| matches!(*w, "-delete" | "-exec" | "-execdir" | "-ok" | "-fprint")),
-            "sed" => !words
-                .iter()
-                .any(|w| w.starts_with("-i") || *w == "--in-place"),
+            "ls" | "cat" | "head" | "tail" | "wc" | "pwd" | "echo" | "which" | "du" | "df"
+            | "uname" | "date" | "whoami" | "file" | "stat" | "grep" | "cut" | "diff" | "true"
+            | "basename" | "dirname" | "realpath" | "nl" | "tr" | "jq" => true,
+            "find" => !words.iter().any(|w| {
+                matches!(
+                    *w,
+                    "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fls"
+                ) || w.starts_with("-fprint")
+            }),
+            "tree" => !words.iter().any(|w| w.starts_with("-o")),
+            // A second file name is where uniq writes.
+            "uniq" => words[1..].iter().filter(|w| !w.starts_with('-')).count() <= 1,
+            // `--pre` runs a program on every file.
+            "rg" => !words.iter().any(|w| w.starts_with("--pre")),
+            "sort" => !words.iter().any(|w| {
+                (w.starts_with('-') && !w.starts_with("--") && w.contains('o'))
+                    || w.starts_with("--o")
+                    || w.starts_with("--compress")
+            }),
+            // Printing line ranges only: sed scripts can also write files
+            // (`w`) and run commands (`e`).
+            "sed" => {
+                words.get(1) == Some(&"-n")
+                    && words.get(2).is_some_and(|w| {
+                        w.chars()
+                            .all(|c| c.is_ascii_digit() || matches!(c, ',' | '$' | ';' | 'p'))
+                    })
+                    && !words[3..].iter().any(|w| w.starts_with('-'))
+            }
             "git" => {
                 matches!(
                     words.get(1).copied(),
@@ -408,9 +489,10 @@ pub fn is_read_only_command(cmd: &str) -> bool {
                             | "remote"
                             | "describe"
                     )
-                ) && !words
-                    .iter()
-                    .any(|w| matches!(*w, "-D" | "-d" | "--delete" | "add" | "set-url"))
+                ) && !words.iter().any(|w| {
+                    matches!(*w, "-D" | "-d" | "--delete" | "add" | "set-url")
+                        || w.starts_with("--output")
+                })
             }
             "cargo" => matches!(
                 words.get(1).copied(),
@@ -425,6 +507,36 @@ pub fn is_read_only_command(cmd: &str) -> bool {
     any
 }
 
+/// Mode shared between the UI and a running agent, so a mode switch applies
+/// to the very next tool call even mid-turn.
+#[derive(Debug, Clone, Default)]
+pub struct ModeCell(std::sync::Arc<std::sync::atomic::AtomicU8>);
+
+impl ModeCell {
+    pub fn new(m: Mode) -> Self {
+        let c = Self::default();
+        c.set(m);
+        c
+    }
+    pub fn get(&self) -> Mode {
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Mode::AcceptEdits,
+            2 => Mode::Plan,
+            3 => Mode::Auto,
+            _ => Mode::Ask,
+        }
+    }
+    pub fn set(&self, m: Mode) {
+        let v = match m {
+            Mode::Ask => 0,
+            Mode::AcceptEdits => 1,
+            Mode::Plan => 2,
+            Mode::Auto => 3,
+        };
+        self.0.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,6 +548,7 @@ mod tests {
             paths: vec![],
             in_workspace: true,
             command: Some(cmd.into()),
+            host: None,
             sandboxed,
         }
     }
@@ -446,6 +559,7 @@ mod tests {
             paths: vec![p.into()],
             in_workspace: in_ws,
             command: None,
+            host: None,
             sandboxed: false,
         }
     }
@@ -515,6 +629,39 @@ mod tests {
             "bash ./scripts/build.sh",
         ] {
             assert_eq!(hard_deny(cmd), None, "should allow: {cmd}");
+        }
+    }
+
+    #[test]
+    fn read_only_searches_with_quotes_and_no_hidden_writes() {
+        for ok in [
+            r#"rg -n "foo|bar" src | head -40"#,
+            "grep -rn 'a > b; c' src 2>/dev/null",
+            "git log --oneline 2>&1 | wc -l",
+            "sed -n '10,20p' src/main.rs",
+            r"grep -rn foo\|bar src",
+        ] {
+            assert!(is_read_only_command(ok), "{ok}");
+        }
+        for bad in [
+            r#"echo "x" > f"#,
+            r#"rg "a" | tee out"#,
+            r#"cat 'a' ; rm -rf x"#,
+            r#"echo "unbalanced ; rm x"#,
+            r#"echo "a\" ; rm x; echo "b""#,
+            r#"find . -ex"ec" rm {} +"#,
+            "sed -n '1w out' f",
+            "sed '1e rm x' f",
+            "sed -n 1p f -i",
+            "sort -o f f",
+            "sort -uo f f",
+            "rg --pre ./x foo",
+            "git diff --output=f",
+            "find . -fprintf f x",
+            "tree -o f",
+            "uniq a b",
+        ] {
+            assert!(!is_read_only_command(bad), "{bad}");
         }
     }
 
@@ -696,35 +843,5 @@ mod tests {
             pol.decide(Mode::Ask, &bash("cargo publish", false)),
             Decision::Ask { .. }
         ));
-    }
-}
-
-/// Mode shared between the UI and a running agent, so a mode switch applies
-/// to the very next tool call even mid-turn.
-#[derive(Debug, Clone, Default)]
-pub struct ModeCell(std::sync::Arc<std::sync::atomic::AtomicU8>);
-
-impl ModeCell {
-    pub fn new(m: Mode) -> Self {
-        let c = Self::default();
-        c.set(m);
-        c
-    }
-    pub fn get(&self) -> Mode {
-        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => Mode::AcceptEdits,
-            2 => Mode::Plan,
-            3 => Mode::Auto,
-            _ => Mode::Ask,
-        }
-    }
-    pub fn set(&self, m: Mode) {
-        let v = match m {
-            Mode::Ask => 0,
-            Mode::AcceptEdits => 1,
-            Mode::Plan => 2,
-            Mode::Auto => 3,
-        };
-        self.0.store(v, std::sync::atomic::Ordering::Relaxed);
     }
 }

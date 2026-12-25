@@ -635,6 +635,7 @@ impl Tool for RuleAdd {
             ),
             paths: vec![Pipeline::dir(&ctx.workspace).join("rules.toml")],
             command: None,
+            host: None,
         }
     }
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {

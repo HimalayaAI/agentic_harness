@@ -93,6 +93,8 @@ pub struct Agent {
     system: Vec<SystemBlock>,
     /// Facts of the turn in progress.
     turn: TurnTracker,
+    /// What the last finished turn did.
+    pub facts: TurnFacts,
     /// The user's request for this turn, restated when a denial might come
     /// from injected instructions.
     turn_input: String,
@@ -126,6 +128,20 @@ pub struct Agent {
     skills_index: Option<String>,
     /// The current task's class, for the outcome record.
     turn_class: Option<TaskClass>,
+    /// What the last `delegate` call's helpers did (cost, files, grants),
+    /// folded into this turn once the call's batch finishes.
+    delegated: std::sync::Mutex<Option<crate::delegate::Delegated>>,
+    /// Another model for helpers that only read (the user's `[helpers]`).
+    pub read_lane: Option<crate::delegate::HelperLane>,
+    /// Set for helpers: whether their own task asks for changes (their
+    /// brief's boilerplate would fool the word check).
+    asks_change: Option<bool>,
+    /// Helpers have no log of their own: their usage and tool records are
+    /// kept here and written to the main session's log.
+    tee: Option<Vec<Record>>,
+    /// Tools that can change between turns (see `connections`).
+    pub connections: Option<Arc<dyn crate::connections::Connections>>,
+    pub(crate) connected: crate::connections::Connected,
 }
 
 const LOOP_LIMIT: u32 = 3;
@@ -160,6 +176,7 @@ impl Agent {
             log,
             system,
             turn: TurnTracker::default(),
+            facts: TurnFacts::default(),
             turn_input: String::new(),
             snapshot: None,
             lane: if provider_is_claude {
@@ -180,7 +197,114 @@ impl Agent {
             playbook: vec![],
             skills_index: None,
             turn_class: None,
+            delegated: Default::default(),
+            read_lane: None,
+            asks_change: None,
+            tee: None,
+            connections: None,
+            connected: Default::default(),
         }
+    }
+
+    /// A helper for the `delegate` tool: the same model, workspace, sandbox,
+    /// permissions and mode, a fresh context, no session log, and no checks
+    /// of its own (the main turn's gate covers its changes). `lane` puts it
+    /// on another model.
+    pub(crate) fn helper(
+        &self,
+        tools: Registry,
+        budget_usd: Option<f64>,
+        task: &str,
+        scope: Option<&hal_tools::scope::Scope>,
+        lane: Option<&crate::delegate::HelperLane>,
+    ) -> Agent {
+        // Commands see the whole repo but write only what the helper owns,
+        // plus build output (what git ignores).
+        let mut sandbox = self.ctx.sandbox.clone();
+        sandbox.workspace_ro = true;
+        if let Some(s) = scope {
+            sandbox
+                .extra_rw
+                .extend(s.writable_paths(&self.ctx.workspace));
+            sandbox.extra_rw.extend(build_dirs(&self.ctx.workspace));
+        }
+        let mut ctx = ToolCtx::new(&self.ctx.workspace, &self.ctx.artifacts_dir, sandbox);
+        ctx.commons = self.ctx.commons.clone();
+        let mut cfg = self.cfg.clone();
+        cfg.max_iterations = crate::delegate::HELPER_STEPS;
+        cfg.budget_usd = budget_usd;
+        cfg.interactive = false;
+        cfg.test_cmd = None;
+        cfg.verify = None;
+        let mut provider = self.provider.clone();
+        if let Some(l) = lane {
+            provider = l.provider.clone();
+            cfg.model = l.model.clone();
+            cfg.effort = l.effort.clone();
+        }
+        let mut a = Agent::new(provider, tools, ctx, self.policy.clone(), cfg, None, vec![]);
+        a.mode = self.mode.clone();
+        a.playbook = self.playbook.clone();
+        a.skills_index = self.skills_index.clone();
+        a.rebuild_system();
+        a.asks_change = Some(scope.is_some() && asks_for_change(task));
+        a.tee = Some(vec![]);
+        a
+    }
+
+    /// Files this agent's own edit tools changed this turn.
+    pub(crate) fn edited(&self) -> Vec<String> {
+        self.turn.changed.clone()
+    }
+
+    /// The usage and tool records of a helper, for the main session's log.
+    pub(crate) fn take_records(&mut self) -> Vec<Record> {
+        self.tee.take().unwrap_or_default()
+    }
+
+    /// Whether a last call costs little time and money: Claude reads the
+    /// conversation from its cache; a local model could take minutes.
+    pub(crate) fn cheap_to_ask(&self) -> bool {
+        self.provider.kind() == ProviderKind::Anthropic
+            && (1..50_000).contains(&self.last_usage.prompt_tokens())
+            && self.cfg.budget_usd.is_none_or(|b| self.session_cost < b)
+    }
+
+    /// One last call for a helper that was cut off (`why`): say what it has,
+    /// so the work so far isn't lost. Tool calls are ignored.
+    pub(crate) async fn wrap_up(
+        &mut self,
+        why: &str,
+        tx: &UnboundedSender<AgentEvent>,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        self.push_user(vec![Block::text(format!(
+            "<system-reminder>{why} Do not call any more tools. Reply now with your report: \
+             what you found or changed (paths and lines), what you checked, and what is left to do.</system-reminder>",
+        ))]);
+        let mut req = self.request();
+        self.fit_request(&mut req);
+        let sink = |_: StreamDelta| {};
+        let turn = tokio::select! {
+            r = send_with_retry(self.provider.as_ref(), &req, &sink, self.cfg.retry) => r.ok()?,
+            _ = cancel.cancelled() => return None,
+        };
+        let cost = pricing::cost_usd(&turn.model, &turn.usage);
+        self.session_cost += cost;
+        self.journal(Record::Usage {
+            model: turn.model.clone(),
+            usage: turn.usage,
+            cost_usd: cost,
+        });
+        let _ = tx.send(AgentEvent::Usage {
+            model: turn.model.clone(),
+            usage: turn.usage,
+            cost_usd: cost,
+            session_cost_usd: self.session_cost,
+            context_tokens: self.context_tokens(),
+        });
+        let text = turn.message.text().trim().to_string();
+        (!text.is_empty()).then_some(text)
     }
 
     /// The system prompt from its parts (core, project, skills, playbook).
@@ -198,6 +322,16 @@ impl Agent {
     pub fn set_skills_index(&mut self, index: Option<String>) {
         self.skills_index = index;
         self.rebuild_system();
+    }
+
+    /// Answer one request in text, under these instructions instead of the
+    /// agent's own: no tools, no push for file changes.
+    pub fn text_only(&mut self, instructions: &str) {
+        self.asks_change = Some(false);
+        self.system = vec![SystemBlock {
+            text: instructions.into(),
+            cache: None,
+        }];
     }
 
     /// Use the team's playbook (set before the first turn).
@@ -233,6 +367,7 @@ impl Agent {
         self.lane = if claude { Lane::Claude } else { Lane::Local };
         self.route = None;
         self.local_lane = None;
+        self.read_lane.take_if(|l| l.follows_main);
         self.force_claude = false;
         self.escalate_session = false;
         self.rebuild_system();
@@ -439,7 +574,7 @@ impl Agent {
         tx: &UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
     ) -> TaskClass {
-        let (class, why) = routing::classify(input);
+        let (class, why) = routing::classify(crate::delegate::user_task(input));
         let Some(route) = self.route.clone() else {
             return class;
         };
@@ -618,6 +753,7 @@ impl Agent {
                     .as_ref()
                     .is_some_and(|c| c.ok && c.command.trim() == cmd.trim());
             if already {
+                self.turn.checked(cmd, true);
                 passed.push(step.layer.label().into());
                 continue;
             }
@@ -648,6 +784,7 @@ impl Agent {
             });
             self.turn
                 .observe("bash", None, Some(cmd), out.is_error, &out.text);
+            self.turn.checked(cmd, !out.is_error);
             self.journal(Record::Note {
                 level: if step.layer == Layer::Tests {
                     "test_gate"
@@ -721,6 +858,11 @@ impl Agent {
     }
 
     fn journal(&mut self, rec: Record) {
+        if let Some(t) = &mut self.tee
+            && matches!(rec, Record::Usage { .. } | Record::ToolExec { .. })
+        {
+            t.push(rec.clone());
+        }
         if let Some(log) = &mut self.log
             && let Err(e) = log.append(rec)
         {
@@ -796,6 +938,7 @@ impl Agent {
         tx: &UnboundedSender<AgentEvent>,
         cancel: &CancellationToken,
     ) -> EndReason {
+        self.facts = TurnFacts::default();
         if let Some(why) = self.ended.clone() {
             return self.end(tx, EndReason::DenialLimit, Some(why));
         }
@@ -846,7 +989,12 @@ impl Agent {
                 detail,
                 facts: TurnFacts::default(),
                 lane: "claude".into(),
-                class: Some(routing::classify(input).0.label().into()),
+                class: Some(
+                    routing::classify(crate::delegate::user_task(input))
+                        .0
+                        .label()
+                        .into(),
+                ),
                 engine: "claude-code".into(),
             });
             return reason;
@@ -1066,7 +1214,9 @@ impl Agent {
                 // fix instead of applying it. One reminder, then accept.
                 if !done_nudged
                     && turn.stop_reason == StopReason::EndTurn
-                    && asks_for_change(input)
+                    && self
+                        .asks_change
+                        .unwrap_or_else(|| asks_for_change(crate::delegate::user_task(input)))
                     && !changed_something
                 {
                     done_nudged = true;
@@ -1121,6 +1271,9 @@ impl Agent {
                 // them. One reminder, then accept.
                 if turn.stop_reason == StopReason::EndTurn
                     && verify_failed.is_none()
+                    // Not for helpers: the repo is mid-edit while they run,
+                    // and the main turn checks everything afterwards.
+                    && self.tee.is_none()
                     && let Some(msg) = self.turn.reminder()
                 {
                     self.push_user(vec![Block::text(format!(
@@ -1208,6 +1361,9 @@ impl Agent {
                     .collect()
             } else {
                 let (results, invalid) = self.execute_calls(&calls, tx, cancel).await;
+                // Files a helper changed count as this turn's changes.
+                changed_something |= calls.iter().any(|c| c.name == crate::delegate::NAME)
+                    && !self.turn.changed.is_empty();
                 changed_something |= calls.iter().zip(&results).any(|(c, r)| {
                     matches!(c.name.as_str(), "write_file" | "edit_file" | "bash")
                         && matches!(r, Block::Known(hal_proto::KnownBlock::ToolResult { is_error: false, content, .. }) if !content.starts_with("USER_DECLINED"))
@@ -1336,7 +1492,12 @@ impl Agent {
         )
     }
 
-    fn notice(&mut self, tx: &UnboundedSender<AgentEvent>, level: NoticeLevel, text: String) {
+    pub(crate) fn notice(
+        &mut self,
+        tx: &UnboundedSender<AgentEvent>,
+        level: NoticeLevel,
+        text: String,
+    ) {
         self.journal(Record::Note {
             level: format!("{level:?}").to_lowercase(),
             text: text.clone(),
@@ -1360,6 +1521,7 @@ impl Agent {
             }
             facts.diffstat = diffstat(&self.ctx.workspace, &facts.changed);
         }
+        self.facts = facts.clone();
         let mut text = format!("{reason:?} {}", detail.clone().unwrap_or_default());
         if let Some(f) = facts.summary() {
             text.push_str(&format!(" | {f}"));
@@ -1448,6 +1610,7 @@ impl Agent {
                 in_workspace: info.paths.iter().all(|p| self.ctx.in_workspace(p)),
                 paths: info.paths.clone(),
                 command: info.command.clone(),
+                host: info.host.clone(),
                 sandboxed: c.name == "bash" && self.ctx.sandbox.active(),
             };
             match self.policy.decide(self.mode.get(), &call) {
@@ -1576,6 +1739,23 @@ impl Agent {
                 self.after_tool(&calls[idx], &out, ms, decisions[idx], tx);
                 results[idx] = Some(out);
             }
+            // Helpers' work joins this turn: their cost, the files they
+            // changed (so the verification gate runs), session grants.
+            let delegated = self.delegated.lock().unwrap().take();
+            if let Some(d) = delegated {
+                self.session_cost += d.cost;
+                for r in d.records {
+                    self.journal(r);
+                }
+                for p in &d.changed {
+                    self.turn.observe("edit_file", Some(p), None, false, "");
+                }
+                for g in d.grants {
+                    if !self.policy.grants.contains(&g) {
+                        self.policy.grants.push(g);
+                    }
+                }
+            }
         }
 
         let blocks = calls
@@ -1603,6 +1783,13 @@ impl Agent {
             summary,
         });
         let started = Instant::now();
+        if c.name == crate::delegate::NAME {
+            // Helpers stop on the same cancel token and still report what
+            // they got done, so this waits for them.
+            let (out, d) = self.run_delegate(&c.id, &c.input, tx, cancel).await;
+            *self.delegated.lock().unwrap() = Some(d);
+            return (out, started.elapsed().as_millis() as u64);
+        }
         // Bash enforces its own (longer) timeout; this is a backstop.
         let limit = tool.spec().timeout.max(Duration::from_secs(30))
             + Duration::from_secs(if c.name == "bash" { 600 } else { 10 });
@@ -1754,22 +1941,6 @@ fn looks_truncated(estimated: u64, reported: u64) -> bool {
     reported > 0 && estimated > 3_000 && (reported as f64) < estimated as f64 * 0.6
 }
 
-#[cfg(test)]
-mod truncation_tests {
-    use super::looks_truncated;
-
-    #[test]
-    fn flags_only_big_gaps() {
-        assert!(looks_truncated(9_000, 4_096));
-        assert!(!looks_truncated(5_000, 4_600));
-        assert!(
-            !looks_truncated(2_000, 500),
-            "small prompts are noisy; ignore"
-        );
-        assert!(!looks_truncated(9_000, 0), "no usage reported");
-    }
-}
-
 /// Tracks what a turn actually did, and whether its changes were checked.
 #[derive(Default)]
 struct TurnTracker {
@@ -1784,9 +1955,27 @@ struct TurnTracker {
     commands: u32,
     tool_errors: u32,
     nudged: bool,
+    /// Checks that passed since the last edit, and all that failed on this
+    /// turn's changes.
+    passed: Vec<String>,
+    failed: Vec<String>,
 }
 
 impl TurnTracker {
+    /// A check ran on this turn's changes.
+    fn checked(&mut self, command: &str, ok: bool) {
+        let c = command.trim().to_string();
+        self.passed.retain(|p| *p != c);
+        let list = if ok {
+            &mut self.passed
+        } else {
+            &mut self.failed
+        };
+        if !list.contains(&c) {
+            list.push(c);
+        }
+    }
+
     /// HAL's own checks passed for the current state of the files.
     fn mark_verified(&mut self, summary: &str) {
         self.unchecked.clear();
@@ -1816,6 +2005,7 @@ impl TurnTracker {
                 let p = path.unwrap_or("").to_string();
                 self.edits += 1;
                 self.last_check = None;
+                self.passed.clear();
                 if !self.changed.contains(&p) {
                     self.changed.push(p.clone());
                 }
@@ -1827,6 +2017,9 @@ impl TurnTracker {
                 self.commands += 1;
                 if !self.changed.is_empty() {
                     self.unchecked.clear();
+                    if let Some(c) = command.filter(|c| looks_like_check(c)) {
+                        self.checked(c, !is_error);
+                    }
                     self.last_check = Some(Check {
                         command: command.unwrap_or("").to_string(),
                         ok: !is_error,
@@ -1854,6 +2047,13 @@ impl TurnTracker {
             tool_errors: self.tool_errors,
             unverified: self.unverified(),
             diffstat: vec![],
+            passed: self.passed.clone(),
+            fixed: self
+                .passed
+                .iter()
+                .filter(|c| self.failed.contains(c))
+                .cloned()
+                .collect(),
         }
     }
 
@@ -1953,10 +2153,10 @@ fn announces_next_step(text: &str) -> bool {
 
 /// Git's view of the workspace: dirty paths and a hash of each one's
 /// content and mode, so a chmod or a shell edit shows up as a change.
-struct WorkspaceSnapshot(HashMap<String, u64>);
+pub(crate) struct WorkspaceSnapshot(HashMap<String, u64>);
 
 impl WorkspaceSnapshot {
-    fn take(ws: &std::path::Path) -> Option<Self> {
+    pub(crate) fn take(ws: &std::path::Path) -> Option<Self> {
         let out = std::process::Command::new("git")
             .args(["status", "--porcelain=v1", "-z", "-uall"])
             .current_dir(ws)
@@ -1980,7 +2180,7 @@ impl WorkspaceSnapshot {
     }
 
     /// Paths that became dirty, or whose content or mode changed, since the snapshot.
-    fn changed_since(&self, ws: &std::path::Path) -> Vec<String> {
+    pub(crate) fn changed_since(&self, ws: &std::path::Path) -> Vec<String> {
         let Some(now) = Self::take(ws) else {
             return vec![];
         };
@@ -1996,6 +2196,36 @@ impl WorkspaceSnapshot {
         out.sort();
         out
     }
+}
+
+/// Build output at the top of the workspace: known directories that exist
+/// and that git ignores (a tracked `build/` is source).
+fn build_dirs(ws: &std::path::Path) -> Vec<std::path::PathBuf> {
+    const DIRS: [&str; 10] = [
+        "target",
+        "node_modules",
+        "build",
+        "dist",
+        ".next",
+        ".venv",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".turbo",
+    ];
+    DIRS.iter()
+        .filter(|d| {
+            let p = ws.join(d);
+            p.is_dir()
+                && !p.is_symlink()
+                && std::process::Command::new("git")
+                    .args(["check-ignore", "-q", d])
+                    .current_dir(ws)
+                    .status()
+                    .is_ok_and(|s| s.success())
+        })
+        .map(|d| ws.join(d))
+        .collect()
 }
 
 /// `git diff --numstat HEAD` for the given files; untracked files count all
@@ -2266,6 +2496,27 @@ mod nudge_tests {
     }
 
     #[test]
+    fn a_check_is_fixed_when_it_failed_on_this_turns_changes_and_passes_now() {
+        let mut v = TurnTracker::default();
+        let run = |v: &mut TurnTracker, cmd, bad| v.observe("bash", None, Some(cmd), bad, "");
+        run(&mut v, "pytest -q", true); // before any change: not HAL's doing
+        v.observe("edit_file", Some("a.py"), None, false, "");
+        run(&mut v, "pytest -q", false);
+        assert_eq!(
+            (v.facts().passed, v.facts().fixed),
+            (vec!["pytest -q".to_string()], vec![])
+        );
+        run(&mut v, "make lint", true);
+        run(&mut v, "ls", false);
+        v.observe("edit_file", Some("a.py"), None, false, "");
+        assert!(v.facts().passed.is_empty(), "the files changed since");
+        run(&mut v, "make lint", false);
+        assert_eq!(v.facts().fixed, ["make lint"]);
+        run(&mut v, "make lint", true);
+        assert!(v.facts().fixed.is_empty());
+    }
+
+    #[test]
     fn verify_skips_prose_and_declined_edits() {
         let mut v = TurnTracker::default();
         v.observe("write_file", Some("answer.txt"), None, false, "created");
@@ -2283,5 +2534,21 @@ mod nudge_tests {
         assert!(asks_for_change("Rename calc_total to compute_total"));
         assert!(!asks_for_change("What does this function do?"));
         assert!(!asks_for_change("Explain the prefix cache"));
+    }
+}
+
+#[cfg(test)]
+mod truncation_tests {
+    use super::looks_truncated;
+
+    #[test]
+    fn flags_only_big_gaps() {
+        assert!(looks_truncated(9_000, 4_096));
+        assert!(!looks_truncated(5_000, 4_600));
+        assert!(
+            !looks_truncated(2_000, 500),
+            "small prompts are noisy; ignore"
+        );
+        assert!(!looks_truncated(9_000, 0), "no usage reported");
     }
 }

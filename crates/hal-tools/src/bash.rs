@@ -20,8 +20,10 @@ impl Bash {
             def: ToolDef {
                 name: "bash".into(),
                 description: "Run a bash command in the workspace and return exit code, stdout and stderr. \
-                    Use it for builds, tests, git and other CLIs. Prefer read_file/grep/glob/edit_file for \
-                    reading, searching and editing files. Commands run in a sandbox: the workspace is \
+                    This is the default tool for exploring and searching the repo, git, builds, tests and \
+                    other CLIs: chain related steps with && and pipes so one call does the work of several. \
+                    Change files with edit_file/write_file instead, and use read_file on a file you are \
+                    about to edit. Commands run in a sandbox: the workspace is \
                     writable, the rest of the filesystem is read-only, secrets are hidden, and there is \
                     no network unless the user allowed it. Long output is truncated (full log saved to a \
                     file). Each call is a fresh shell: cd and exported variables do not persist."
@@ -57,6 +59,7 @@ impl Tool for Bash {
             summary: format!("bash: {}", first_line(&cmd)),
             paths: vec![ctx.workspace.clone()],
             command: Some(cmd),
+            host: None,
         }
     }
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {

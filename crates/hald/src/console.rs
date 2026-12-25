@@ -1009,30 +1009,6 @@ async fn requests_page(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn money_and_axes() {
-        assert_eq!(usd(1_234_567), "$1.23");
-        assert_eq!(usd(4_000), "$0.0040");
-        assert_eq!(usd(0), "$0.00");
-        assert_eq!(nice_max(0), 10_000);
-        assert_eq!(nice_max(1_300_000), 2_000_000);
-        assert_eq!(nice_max(7_000_000), 10_000_000);
-        assert_eq!(parse_usd("$25"), Ok(Some(25_000_000)));
-        assert_eq!(parse_usd("none"), Ok(None));
-        assert!(parse_usd("-3").is_err());
-        assert_eq!(pct(50, Some(100)), 50);
-        assert_eq!(pct(500, Some(100)), 100);
-        assert_eq!(group(1_409_125), "1,409,125");
-        assert_eq!(group(999), "999");
-        assert_eq!(usd_axis(500_000_000), "$500");
-        assert_eq!(usd_axis(5_000), "$0.0050");
-    }
-}
-
 // ------------------------------------------------- device approval (RFC 8628)
 
 #[derive(Template)]
@@ -1518,5 +1494,29 @@ async fn user_role(
     match crate::roles::set_user_role(&s.db, &email, &f.role).await {
         Ok(()) => flash(true, format!("{email} is now {}.", f.role)),
         Err(e) => flash(false, role_msg(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn money_and_axes() {
+        assert_eq!(usd(1_234_567), "$1.23");
+        assert_eq!(usd(4_000), "$0.0040");
+        assert_eq!(usd(0), "$0.00");
+        assert_eq!(nice_max(0), 10_000);
+        assert_eq!(nice_max(1_300_000), 2_000_000);
+        assert_eq!(nice_max(7_000_000), 10_000_000);
+        assert_eq!(parse_usd("$25"), Ok(Some(25_000_000)));
+        assert_eq!(parse_usd("none"), Ok(None));
+        assert!(parse_usd("-3").is_err());
+        assert_eq!(pct(50, Some(100)), 50);
+        assert_eq!(pct(500, Some(100)), 100);
+        assert_eq!(group(1_409_125), "1,409,125");
+        assert_eq!(group(999), "999");
+        assert_eq!(usd_axis(500_000_000), "$500");
+        assert_eq!(usd_axis(5_000), "$0.0050");
     }
 }

@@ -1,275 +1,108 @@
 # HAL
 
-An open-source research agent for your terminal, written in Rust. Connect your own ecosystem to it (model servers, other agent harnesses, MCP servers, data services) and do research through it. It remembers what it finds, including how to use each thing you connected. HAL runs on your own machines: alone on a laptop, or on-prem for a whole organization. Nothing is hosted for you and nothing phones home. Licensed under [Apache-2.0](LICENSE).
+An open-source research agent for your terminal, written in Rust. Ask it a question and it finds sources, quotes them, and checks that each quote says what it claims. Point it at a repo and it works on the code. Connect your own model servers, MCP servers and data services, and it remembers what it learns about them.
 
-HAL owns a small agent loop on the Claude Messages API, and the same loop drives local models (Ollama, llama-swap, vLLM) through an OpenAI-compatible adapter. The design and the research behind every decision are in [`findings/`](findings/README.md); start with [`findings/00-execution-playbook.md`](findings/00-execution-playbook.md).
+HAL runs on your own machines, alone on a laptop or on-prem for a whole organization, with local models or Claude. Nothing is hosted for you and nothing phones home. [Apache-2.0](LICENSE).
 
-## Status: the MVP slice of every week in the build plan (findings/00 §12) is built
+![A question typed into HAL. It finds papers and answers with numbered sources, each claim with the quote it rests on.](docs/images/study.gif)
 
-The table lists what exists; what each part deferred is in the playbook's status sections (§15–§25). Running it on-prem for an organization: [`docs/operations.md`](docs/operations.md).
+*`/study` with `qwen3:8b` on a laptop: a real run, waiting cut.*
 
-| Area | State |
-|---|---|
-| Agent loop | Streaming. Parallel read-only tools, serial writes. Approvals, doom-loop detection, todo re-injection, budget stop, refusal handling, escalation hint for local models |
-| Claude client | Raw HTTP + SSE (there is no official Rust SDK), API `2026-10-21`. Adaptive thinking, explicit effort, 1h system cache + automatic transcript cache, eager tool streaming, server-side compaction, retries with jitter. Thinking and compaction blocks are replayed verbatim |
-| Local client | **Ollama is auto-tuned**: HAL reads the model architecture and GPU memory, picks the largest context that stays fully on the GPU, sets it on each request, checks the real load (`/api/ps`), shrinks the context on CPU spill or out-of-memory, and remembers per model and GPU. Other OpenAI-compatible servers (llama.cpp, vLLM) report their context window, and HAL fits each request into it. Chat-only fallback for models without tool support |
-| Tools | `bash` (sandboxed), `read_file`, `write_file`, `edit_file` (read-before-edit and staleness checks), `grep`, `glob`, `todo_write`. Results are capped, and overflow goes to `.hal/out/` |
-| Sandbox | bubblewrap: read-only root, writable workspace, private `/tmp`, secrets masked, no network. **Egress proxy:** allowlisted domains (`network.allow` in your user config or `--allow-domain`) reachable through HAL's proxy; private and metadata IPs refused after DNS; a repo's own config can't grant network access |
-| Local-model reliability | Per-model recipes (Qwen3: thinking off, vendor sampling, thinking on while a check fails), tool-argument repair, verify-before-done, harness-run `test_cmd` gate, unattended mode with `NeedsInput`, run facts (what actually changed and ran) beside the model's claims. See playbook §16 |
-| Gateway (`hald`) | Virtual tokens, users/teams, monthly budgets with reserve/settle, micro-dollar ledger, Anthropic passthrough that injects the org key, invite-code login and **device login** (`hal login <url>` shows a code; approve it at `/console/device`), `hal admin`, a web console (askama + vendored htmx; CSRF on every change), **Cedar** policy decisions (`policies/hal.cedar`, override with `HALD_POLICY`), **session sync** (each session's log, line-keyed and idempotent, team-scoped, 30-day retention; `[sync] sessions = false` opts out), and **OTel** spans per request when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (metadata only). Not yet: passkeys/Rauthy, WIF |
-| Policy | ask / accept-edits / plan / auto. Auto skips questions inside the boundary (workspace edits, sandboxed commands) but still asks before crossing it (writes outside the workspace, unsandboxed or destructive commands). Hard denies (`rm -rf /`, `curl \| sh`, force push…), secret paths, session grants. Secrets files in the workspace (`.env`, `*.key`, `*.pem`…) always need a human. Headless runs turn every "ask" into a deny |
-| Hybrid routing | A local session with Claude credentials gets a Claude lane. Requests are classed trivial / routine / hard / bulk by fixed rules. Hard tasks, 2 malformed tool calls, the same check failing twice, a loop, context beyond the local window, or `/claude` bring up "route up to Claude?": the reason, both lanes with cost, what leaves the machine, and once / this session / keep local / never for this repo. Claude starts from a compact brief, not the local transcript, and the task stays on Claude until it ends. Every decision is logged. See playbook §19 |
-| Context fitting | For fixed-window backends, each request is trimmed to fit: old tool outputs are masked first, then old exchanges dropped, and the stored transcript is never changed |
-| Sessions | Append-only JSONL per session. `--resume` rebuilds the transcript and answers dangling tool calls |
-| TUI | Matches the design in `UI/hal-cli-ui` character for character: `hal-ui` ports the reference renderer (character grid, widgets, the yeti's 19 poses, the 3D logo boot) and all 38 screens, each tested cell by cell against grids exported from the reference code. The live app maps the agent loop's events onto a typed UI event bus: transcript blocks, a stage panel with the pose for the current tool, the permission card, the end-of-task card. Reflows below 112 columns, truecolor → 256 colours → `NO_COLOR`, `/yeti off`, `HAL_REDUCE_MOTION=1` |
-| Evals | `hal eval` runs a fresh workspace per trial, deterministic checks, pass@1 and pass^k, run facts per trial, JSON results. 10 tasks, each validated to fail untouched and pass a reference fix |
-| Guests | `hal admin user add x@uni.edu --role guest --days 14`, then `hal admin invite`. Guest accounts always end, logins last 8 hours with no refresh, and the org's Claude is off unless `hal admin user claude <email> on`. On the guest's machine: always sandboxed, no network, local models by default, their own Anthropic key goes straight to Anthropic (never the org), and 3 denials in a row or 20 in total end the session. See playbook §20 |
-| Commons | Team findings in Postgres + pgvector (`hald`), used by the agent's `commons_search` / `commons_get` / `commons_save` tools when logged in. Every finding has a UUIDv7 id, a byte-exact body with its sha256 (saving the same body again returns the same id), a documented `context_hash`, pinned sources, and embeddings stored per (finding, field, model). Retrieval: exact context tier, then English + Nepali full text, trigram and vectors fused with RRF; each hit is REUSE, VERIFY or MISS by the nine rules of findings/06 §5.4. Forced row-level security, guests see only the org-wide shelf, secrets refused, injection quarantined, hash-chained audit log. See playbook §22 |
-| Jobs | `hal jobs add nightly-eval --prompt … --repo <git url> --cron "0 2 * * *" --budget 2`, `hal jobs run|list|disable|inbox`, `hal attach <run>`. Runner machines (`hal runner`, a `runner`-role token) claim runs from a `SKIP LOCKED` queue, clone the repo and run HAL headless and sandboxed with nobody to ask; each run spends through a short-lived token minted for the job's owner, so budgets apply; results go to the owner's inbox. See playbook §23 |
-| MCP | `[mcp.servers.<name>]` in your user config (a repo can't add servers). `hal mcp trust <name>` pins each tool's name, description and schema; a tool whose definition later changes is blocked. Calls ask, and results are fenced as data |
-| Claude Code bridge | `hal --engine claude-code` runs turns on the `claude` CLI: `--bare`, an empty strict MCP config, a per-session config dir, routed through the gateway (key from `apiKeyHelper` = `hal token`), with HAL's policy answering Claude Code's permission requests and the stream mirrored into HAL's UI and log. See playbook §24 |
-| Self-improving loop | Sessions record structured outcomes; each team's nightly dream proposes playbook lines (checks that confirmed work in 3+ sessions), routing changes (routine tasks local at ≥80% over ≥30 tasks, automatic rollback under 70%) and Commons re-verifications. Admins accept them on the console's Review page; accepted lines go into the team's next sessions' cached system prompt |
-| Releases | CI on every push (fmt, clippy as errors, the full suite on Postgres + bubblewrap); nightly capability evals when an API key secret is set; tagged releases build and minisign-sign `hal`/`hald` with a `latest.json` you can mirror; `install.sh` builds from source in a checkout, otherwise it and `hal update` install only from the manifest URL you configure (there is no built-in release server), and only binaries whose sha256 and signature match the key pinned in your config |
+## Start in five minutes
 
-## First boot: plan, theme, accent
+You need Linux, [Rust](https://rustup.rs), `bubblewrap` (the sandbox), `ripgrep`, and `poppler` or `poppler-utils` (to read PDFs). The five minutes don't count the first build and the model's download.
 
-The first time you run `hal` on a terminal it shows the logo, then asks three things:
-
-- **Plan.**
-  - *Individual*: everything stays on this machine in a local database. There are no accounts and no restrictions.
-  - *Organization*: you join your org's HAL server (`hald`, running on the org's own machines) with the invite link your admin sends you (`https://<server>/join/<CODE>`). Roles and what each role can use and see come from that server.
-- **Dark or light.**
-- **An accent colour.** The presets are turquoise, blue, violet, green, amber and rose, or any `#RRGGBB`.
-
-Every choice is previewed live on the whole screen. Your answers go to `~/.config/hal/profile.toml`.
-
-The two plans each keep their own connection and data, and switching never mixes them:
-
-| Plan | Data | Credentials |
-|---|---|---|
-| Individual | `~/.local/share/hal/individual/` | none |
-| Organization | `~/.local/share/hal/orgs/<server>/` (one folder per org) | `~/.config/hal/orgs/<server>/credentials` |
+**1. Install.** This builds HAL and puts it in `~/.local/bin`:
 
 ```bash
-hal setup                                    # change anything, interactively
-hal setup --mode individual                  # switch plans; the org connection is remembered
-hal setup --mode organization --invite https://hal.acme.internal/join/ABCD-EFGH-JKLM
-hal setup --theme light --accent violet
+git clone https://github.com/HimalayaAI/agentic_harness && cd agentic_harness
+./install.sh
 ```
 
-## Findings, skills and roles
-
-**Findings** are what HAL has established and checked: measurements, analyses, decisions. The agent searches them before redoing work (`commons_search`) and offers to save new ones (`commons_save`; you approve the exact text). Both plans use the same identity and reuse rules (`crates/hal-findings`). An answer is reused without re-checking only when the question and context match exactly, it was verified, and the files it depends on haven't changed.
-
-- *Individual*: a local SQLite store (`~/.local/share/hal/individual/findings.db`) with full-text search, plus optional embeddings from any OpenAI-compatible endpoint:
-
-  ```toml
-  # ~/.config/hal/config.toml (user config only)
-  [findings]
-  embed_url = "http://127.0.0.1:11434/v1"   # e.g. Ollama
-  embed_model = "nomic-embed-text"
-  ```
-
-  ```bash
-  hal findings list | search "question" | show ID
-  hal findings verify ID --how "re-ran the benchmark"   # trust t3, pinned to this commit
-  hal findings invalidate ID --because "dataset was wrong"
-  hal findings lint     # contradictions, changed/missing sources, expired, never verified; changes nothing
-  hal findings log      # the append-only ledger of every change
-  ```
-- *Organization*: the org server's Commons (shared, team-scoped, reviewed in the console).
-
-**Connections** (`hal eco`) are the rest of your ecosystem: model servers (OpenAI-compatible, Anthropic, Ollama), other agent harnesses (Claude Code and Codex, run read-only), HTTP agents (OpenAI-chat or plain JSON) and read-only data services. Each plan keeps its own list in its config folder, with keys in a separate `eco.keys` (mode 0600, hidden from the sandbox).
+**2. Choose a model.** One of:
 
 ```bash
-hal eco add tarka --kind openai --url https://tarka.example/v1 --key - <<< "$KEY"
-hal eco add laptop --kind ollama --note "GPU box"
-hal eco add himmy --kind agent --url http://himmy.local/chat --protocol json --request-field message --response-field reply
-hal eco add evals --kind data --url http://evals.local/api
-hal eco test tarka        # verdict + what was learned (models, latency), pinned to the config's hash
-hal eco list | models NAME | ask NAME "question" | remove NAME
-hal --provider tarka --model some-model     # run HAL itself on a connection
+ollama pull qwen3:8b && hal --backend local --model qwen3:8b   # on your machine; about 8 GB of GPU memory
+export ANTHROPIC_API_KEY=... && hal                            # Claude
 ```
 
-In the TUI, `/model` opens the model picker: search, a Recent list, your favorites (`ctrl+f`), and every model grouped by provider (Claude when you have access, your local server, and each model-server connection). `ctrl+a` connects a new provider: you give it a name, the kind (OpenAI-compatible, Anthropic or Ollama), a URL and an API key. The key is masked on screen and stored like `hal eco add`. HAL keeps the provider only if it answers. The model you choose is used from the next message on.
-
-A test's verdict holds only for the config it tested: change the URL, model or key and it becomes *unverified* until you test again. On the individual plan, what a test learned is also saved as a finding (checked by script, t2), so the agent knows how to use each connection. The agent gets `eco_list`, `eco_ask` and `eco_fetch`. Every answer from another system comes back fenced and labelled as a claim to check, not proof, and each call asks for your approval.
-
-**Skills** are short playbooks the agent loads when a task calls for one. The built-in set comes from several open agent "stacks" ([findings/10](findings/10-agent-stack-principles.md)): investigate, plan-review, review, prove-it, research, wiki and retro. Add your own as `~/.config/hal/skills/<name>/SKILL.md` or `<repo>/.hal/skills/<name>/SKILL.md`. A skill can carry a `check:` command; its exit code is the verdict (0 pass, 77 unverified, 126/127 blocked, anything else fail), and it runs only in the sandbox. `hal skills` lists what's loaded.
-
-**Roles** (organization plan). Admins decide what each role may use: every function is *on*, *off* (shown but refused, with the reason) or *hidden*. The built-in roles are admin, member, guest and runner, and admins can add their own:
-
-```bash
-hal admin role list | show NAME | functions
-hal admin role add researcher --from member --description "no shell"
-hal admin role set researcher tools.shell off
-hal admin user role sita@example.org researcher
-```
-
-They can also do this on the console's **Roles** page. The server enforces its own functions on every request. The hal client drops tools a role can't use before the agent ever sees them, and keeps the role's last known grants so the limits still apply offline.
-
-## Verification: what "done" means
-
-HAL doesn't take the agent's word that a change works. After any turn that changed files, it runs the repo's own checks, cheapest first, and sends the first failure back to the agent:
-
-1. **repo rules** (`.hal/rules.toml`): corrections made permanent, checked against the lines the change adds. This includes import bans per folder and, optionally, no new comments.
-2. **static analysis** and 3. **tests** (`.hal/verify.toml`, plus `test_cmd`).
-4. **feature proofs** (`.hal/features.toml`): for each feature the change touches, the command that proves it still works.
-5. **runtime checks**: drive the real thing.
-
-After `max_attempts` (default 3) the turn ends with "Not verified: … needs your review" instead of claiming success. The commands run only in the sandbox. Unattended runs (`-p` with `--yes` or auto mode, and org jobs) are refused in a repo with no checks unless you pass `--unverified`.
-
-```bash
-hal verify init          # writes .hal/verify.toml from the lint/test setup it finds
-hal verify show          # the checks, in the order HAL runs them
-hal verify run           # run them on your uncommitted changes
-hal verify rule no-print --pattern 'print\(' --message "use logging" --path 'src/**'
-```
-
-When you correct how the agent writes code, it offers to save the correction as a rule (`rule_add`). The rule is kept only if it catches the example. In the TUI, `/verify` shows all of this. The details are in [findings/12](findings/12-verification-pyramid.md).
-
-## Build and run
-
-```bash
-./install.sh                         # from a checkout: builds hal + hald, installs to ~/.local/bin
-hal doctor                           # backends, sandbox, paths
-
-# Claude through your org's gateway (token from your admin)
-hal login https://hal.example.internal hal_vt_...
-# …or directly with a key
-export ANTHROPIC_API_KEY=...
-hal                                  # TUI
-hal -p "fix the failing test"        # headless; answer on stdout, progress on stderr
-hal -p "..." --json                  # one JSON event per line
-
-# Local models (Ollama must have the model pulled first; --model takes an
-# exact `ollama list` name, and is optional if only one model is pulled)
-ollama pull qwen3:8b                    # once
-hal --backend local --model qwen3:8b   # default URL http://localhost:11434/v1
-
-hal --resume                          # continue the latest session here
-hal eval --backend anthropic          # run evals/tasks, results in evals/results/
-```
-
-Useful flags: `--mode ask|accept-edits|plan|auto`, `--effort low..max`, `--budget 2.00`, `--no-sandbox`, `--allow-network`, `-C <dir>`, `--yes` (headless: approve prompts once each; hard denies still apply).
-
-Config files are layered, with later ones winning: `~/.config/hal/config.toml`, then `<workspace>/.hal/config.toml`.
+The first start asks for a plan (*Individual* needs no account), then light or dark, then a colour. `hal doctor` says what is missing, if anything. To keep a local model as your default:
 
 ```toml
-backend = "anthropic"          # or "local"
-mode = "accept-edits"
-budget_usd = 5.0
-[anthropic]
-model = "claude-opus-5-5"
-effort = "medium"
+# ~/.config/hal/config.toml
+backend = "local"
 [local]
-base_url = "http://gpu-01.internal:8080/v1"
-model = "qwen3-coder"
-# Optional; the context is auto-tuned to the GPU by default.
-# num_ctx = 16384           # fix the context window
-# max_ctx = 32768           # cap for auto-tuning (prefill time grows with context)
-# kv_cache_type = "q8_0"    # match the server (OLLAMA_KV_CACHE_TYPE); ~2x the context of f16
-# think = false             # turn off thinking for speed
-[routing]                   # local primary + Claude credentials (findings/00 §6)
-# enabled = false           # turn the Claude lane off
-# auto = true               # follow the class table without asking (default: ask)
-# routine_local = true      # keep routine tasks local
-# claude_model = "claude-sonnet-5-5"
+model = "qwen3:8b"
 ```
 
-`hal doctor` prints the local plan, e.g. `ctx 18432 (on GPU, f16 KV) · fits RTX 4070 Laptop 7 GiB, limited by memory`. What HAL learns about each model and GPU is stored in `~/.cache/hal/local-calibration.json`.
-
-Project instructions: put `HAL.md` (or `AGENTS.md` / `CLAUDE.md`) at the repo root. It goes into the cached system prompt.
-
-## Gateway (`hald`)
+**3. Ask something.** In a session, or as commands:
 
 ```bash
-# On a machine inside your network: postgres + hald + caddy. Fill in deploy/.env first.
-cp deploy/.env.example deploy/.env
-docker compose -f deploy/compose.yaml up -d --build
-docker compose -f deploy/compose.yaml run --rm hald bootstrap --email you@example.org   # prints an admin token once
-
-hal login https://hal.example.internal <admin-token>
-hal admin team add nlp --budget 200          # USD per month
-hal admin user add sita@example.org
-hal admin team member nlp sita@example.org
-hal admin invite sita@example.org --team nlp         # one-time code; they run `hal login <url> --invite CODE`
-hal admin budget set --user sita@example.org 50
-hal admin usage
+hal study --papers "How does the slope of a trail change walking speed?"   # an answer with checked quotes
+hal study "How does this repo handle retries?"                             # from your files only
+hal -p "fix the failing test"                                              # work on the code
 ```
 
-**Web console:** `https://<gateway>/console`. Sign in with an admin token. It has five pages:
-- **Overview:** spend per day, teams against their caps, top users.
-- **Users:** add, budget, invite, disable.
-- **Teams:** create, set caps, add members.
-- **Tokens:** list and revoke.
-- **Requests:** the per-request audit trail.
+## How it fits together
 
-Invites mean an admin never sees a member's token: the member's own machine turns the one-time code into one.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
+  <img alt="How HAL fits together. On your machine: you, the agent loop, a local model, the policy that allows, asks or refuses, findings, the sandbox and the tools. Outside it, only when used: Claude, a team server, and sites you allow." src="docs/images/architecture-light.svg" width="960">
+</picture>
 
-Members never hold the Anthropic key: `hald` drops any credential the client sends and injects the org key. Each request reserves its worst-case cost against the user's and the team's monthly caps (in one transaction), then settles to the real cost from the response's usage. When a cap is used up, HAL pauses the turn with the reason instead of erroring.
+## See it work
 
-## The UI
+**It works on your code, and checks itself.** Here the model says it is done; HAL runs the repo's tests anyway, they fail, and the model has to fix it. *(Real run, sped up.)*
 
-```bash
-hal                     # the TUI (3D boot first on interactive terminals; --no-intro skips it)
-hal demo 03             # any mockup, played through the real UI with the mock backend
-hal demo all            # every screen: → / space next, ← back, q quits
-hal yeti                # the mascot sheet, every pose animating
-```
+![HAL edits a file after asking, runs the tests, sees them fail, fixes the code and the tests pass.](docs/images/task.gif)
 
-The design lives in `UI/hal-cli-ui` (mockups, the reference renderer and the spec), and the reference code is never edited. `UI/tools/export_grids.py` runs it and exports what each screen draws; `cargo test -p hal-ui` compares every screen and animation frame against those grids. Screens that have no live data yet (MCP, Commons, the Claude Code bridge, batch, skills, admin) open from their slash commands as clearly labelled previews with sample data.
+**`/study` shows where every answer comes from.**
 
-Who may see what (roles, teams, sealed teams, guests) is decided in one place, `hal_ui::policy`, from `~/.hal/org/policy.toml`; see `crates/hal-ui/assets/policy.example.toml`.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/study-dark.svg">
+  <img alt="How /study works: question, sources, claims with exact quotes, a program looks up each quote, a separate request checks each claim, answer. Claims that fail are set apart or cut down to their quote and checked again." src="docs/images/study-light.svg" width="960">
+</picture>
 
-## TUI keys
+<details>
+<summary><b><code>/research</code></b>: try changes against a score, keep what helps (GIF)</summary>
 
-`enter` sends; while working, `enter` queues the message. `\`+`enter`, `alt+enter` or `ctrl+j` inserts a newline. `esc` interrupts. `shift+tab` cycles the mode. `ctrl+o` expands tool output and thinking. `/model` picks the model (`ctrl+f` favorite, `ctrl+a` connect a provider).
+*A real run, waiting cut: the error of a walking-time estimate falls from 91.7 to 19.6, and the gain holds on data it never saw.*
 
-Slash commands that show your real data: `/skills` (what's loaded and from where), `/settings` (plan, models, privacy, file paths; also `ctrl+g`), `/commons [words]` (your findings, or a search of the org Commons), `/mcp` (servers and each tool's pin state), `/chiya` (an org's background jobs), `/admin` (an org's users and roles) and `/verify` (the checks HAL runs before a turn may end). `/effort low|medium|high|max` sets how hard Claude thinks. `/summit`, `/pack` and `/batch` aren't built yet and say so. `hal demo` still plays the design mockups. `pgup`/`pgdn` scroll. `ctrl+c` twice, or `ctrl+d`, exits.
+![Rounds of an experiment: each tries one change, is scored, and is kept or discarded.](docs/images/research.gif)
 
-The panels are editable in place. `↑↓` selects a row, `←→` changes a choice (it saves at once), and `enter` edits a value, opens a row's actions or opens a form. Each change is written to your config, keeping your comments, and checked before it's saved. Then the panel reloads to show it. What you can change:
-- `/settings`: theme and accent (applied at once), backend, effort (applies to the running session), local server URL, escalation to Claude, the session budget, the mode HAL starts in, sandbox, network, embeddings, and on the org plan session sync and switching plans.
-- `/mcp`: add a server, trust its tools, remove it.
-- `/verify`: set up checks, add or remove checks, rules and features, and set the attempt count.
-- `/commons`: mark a finding verified, or retire it.
-- `/chiya`: run a job now, or stop its schedule.
-- `/admin`: change someone's role.
+</details>
 
-Changes HAL can't apply to a running session (backend, sandbox, new MCP servers) say "from your next session".
+<details>
+<summary><b><code>/batch</code></b>: split a big job among helper agents (GIF)</summary>
 
-Approvals: `1` (or `enter`) allows once. `2` allows for this session, and the dialog shows the exact pattern being granted. `3` or `esc` declines; type first to tell HAL what to do instead.
+*A scripted example, not a recording: it shows what the screen looks like.*
 
-## Layout
+![Four helpers climb a mountain as they work, each with its own files and cost; the main agent joins the results.](docs/images/batch.gif)
 
-```
-crates/
-  hal-proto      message/event types; unknown blocks are kept verbatim
-  hal-providers  Anthropic SSE client, OpenAI-compatible client, retry, pricing, mock
-  hal-tools      tool registry and built-in tools, truncation, validation
-  hal-sandbox    bubblewrap wrapper
-  hal-policy     allow/ask/deny decisions, hard denies, grants, modes
-  hal-core       agent loop, session log, prompts, events
-  hal-tui        terminal UI
-  hal-findings   what a finding is: identity hashes, reuse rules, secret/injection scan
-  hal-cli        `hal` binary: CLI, headless, eval runner, config, login/admin, local findings store
-  hald           control plane: tokens, budgets, ledger, gateway (axum + sqlx/Postgres)
-deploy/          docker compose for hald (postgres, caddy)
-evals/tasks/     eval tasks (task.toml + repo/ + hidden checks)
-findings/        research and the execution playbook
-```
+</details>
 
-## Tests
+## What it does
 
-```bash
-cargo test --workspace        # ~250 tests: SSE, replay, policy, sandbox + egress, tools, skills, findings, agent loop, TUI, gateway, roles
-# Gateway tests need Postgres (they skip when HALD_TEST_DATABASE_URL is unset, and fail if it's set but down):
-docker run -d --name hald-dev-pg -e POSTGRES_USER=hald -e POSTGRES_PASSWORD=hald -p 127.0.0.1:55432:5432 pgvector/pgvector:pg16
-HALD_TEST_DATABASE_URL=postgres://hald:hald@127.0.0.1:55432/hald cargo test -p hald
-cargo clippy --workspace --all-targets
-```
+| | |
+|---|---|
+| [`/study`](docs/studies.md) | Answers a question from papers, the web and your files. Code looks up every quote; a second request checks every claim; disagreements and gaps are shown. Reports as Markdown, Word or HTML with references |
+| [`/research`](docs/research.md) | Runs experiments against a number you want better: propose, change, measure, keep or undo |
+| [`/improve`](docs/research.md#hal-improves-itself-improve) | Tunes HAL's own instructions for your model, and keeps only what measurably helps |
+| [`/batch`](docs/working.md#helper-agents-batch) | Splits a job among helper agents, and joins what they did |
+| [Checks](docs/working.md) | Work counts as done when your repo's own checks pass, not when the model says so |
+| [Findings](docs/findings.md) | What HAL learned, with sources, searchable, and shared by role in an organization |
+| [Sandbox](docs/development.md) | Commands run without network and can't read your secrets; anything beyond the workspace asks first |
 
-The agent loop is tested against a scripted provider (`hal_providers::mock`). The real HTTP path was exercised end to end against a mock Messages API server: cache layout, thinking replay, append-only transcript, and 529 retry.
+## Read on
+
+- [Setting HAL up](docs/setup.md): plans, models, configuration, the organization server
+- [Studies](docs/studies.md) · [Research runs](docs/research.md) · [Findings and roles](docs/findings.md) · [Checks and helpers](docs/working.md) · [The terminal UI and its keys](docs/ui.md)
+- [Running it for an organization](docs/operations.md)
+- [Working on HAL](docs/development.md): what exists, the code's layout, tests. The research behind the design is in [`findings/`](findings/README.md)
+
+## Limits worth knowing
+
+A checked quote proves that a source says something, not that it is true. The checker is a model too: with `qwen3:8b`, HAL's own test finds a wrong statement now and then. Answers are saved as unverified until you verify them. `hal study --score` measures your model on questions with known answers.
 
 ## License
 
